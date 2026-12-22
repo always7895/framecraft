@@ -4,7 +4,7 @@ from conftest import moving, needs_ffmpeg
 from pydantic import ValidationError
 
 from framecraft.media import contrast, decode, luminance, probe, sha256_file
-from framecraft.post.master_assembler import Card, CardLayer, Cut, Timeline, assemble, find_font, wrap
+from framecraft.post.master_assembler import TARGET_CONTRAST, Card, CardLayer, Cut, Timeline, assemble, find_font, wrap
 
 W, H = 360, 640
 try:
@@ -64,8 +64,8 @@ def test_backing_reaches_contrast_and_is_minimal(color, bg):
     card = Card(text="雲端影像 STUDIO", first=0, last=0, color=color)
     layer = CardLayer(card, tl([cut("a", 0, 0)], 1), FONT)
     frame = np.full((H, W, 3), bg, np.uint8)
-    assert layer.solve([frame]) >= 4.5
-    assert layer.alpha == 0 or layer.worst(frame, layer.alpha - 0.05) < 4.65
+    assert layer.solve([frame]) >= TARGET_CONTRAST
+    assert layer.alpha == 0 or layer.worst(frame, layer.alpha - 0.05) < TARGET_CONTRAST
     layer.draw(frame)
     x0, y0, x1, y1 = layer.lines[0]
     region, ink = frame[y0:y1, x0:x1, ::-1], layer.text[y0:y1, x0:x1]

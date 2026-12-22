@@ -6,7 +6,7 @@ from conftest import moving, needs_ffmpeg
 from test_assembler import FONT, needs_font
 
 from framecraft.media import decode
-from framecraft.post.master_assembler import Card, Cut, Timeline, assemble
+from framecraft.post.master_assembler import TARGET_CONTRAST, Card, Cut, Timeline, assemble
 from framecraft.qa import viral_retention_gate as vg
 from framecraft.qa.declarative_eval import PRESETS, load_suite, run
 
@@ -93,6 +93,20 @@ def test_three_text_layers_are_measured_on_the_finished_film(make_video, tmp_pat
     with pytest.raises(ValueError, match="does not describe"):
         vg.run_gate(src, timeline=tl.model_copy(update={"fps": 30}))
     assert len(list(decode(out, W, H))) == 90
+
+
+@needs_ffmpeg
+@needs_font
+@pytest.mark.parametrize("color", ["#FFFFFF", "#F2C14E", "#1A1C1E"])
+def test_text_keeps_its_contrast_through_h264(make_video, tmp_path, color):
+    """Small text on a bright, busy picture. The loss depends on the font, so the margin must hold on every platform."""
+    src = make_video([np.clip(f.astype(int) + 60, 0, 255).astype(np.uint8) for f in moving(32, W, H)])
+    cards = [Card(text=t, first=2, last=30, position=p, size=0.1, color=color) for t, p in (("鉤子", "top"), ("說明", "center"), ("行動", "bottom"))]
+    tl = Timeline(width=W, height=H, total_frames=32, cuts=[Cut(id="a", first=0, last=31, source=src)], cards=cards)
+    r = assemble(tl, tmp_path / "m.mp4", FONT)
+    assert min(c["contrast"] for c in r["cards"]) >= TARGET_CONTRAST
+    got = vg.text_contrast(tmp_path / "m.mp4", tl, FONT)
+    assert set(got) == {"top", "center", "bottom"} and min(got.values()) >= 4.5, got
 
 
 def test_hook_matrix_changes_one_thing_at_a_time(tmp_path, capsys):

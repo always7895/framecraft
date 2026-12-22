@@ -131,7 +131,7 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
     for card in tl.cards:
         layer = CardLayer(card, tl, font or find_font())
         low = np.inf
-        reach, rim = max(1, layer.window // 20), max(1, layer.window // 7)  # skip the blurred glyph edge; include the solid backing around it
+        reach, rim = max(1, layer.window // 20), layer.rim  # skip the blurred glyph edge; include the solid backing around it
         near = cv2.dilate((layer.text > 0).astype(np.uint8), np.ones((2 * reach + 1,) * 2, np.uint8)) > 0
         for f in decode(video, tl.width, tl.height, start=card.first, count=card.last - card.first + 1):
             for x0, y0, x1, y1 in layer.lines:

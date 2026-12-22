@@ -29,16 +29,16 @@
     ]
   },
   "release": {
-    "tag": "v1.0.0",
+    "tag": "v1.0.1",
     "target": "main",
-    "title": "FrameCraft v1.0.0",
+    "title": "FrameCraft v1.0.1",
     "draft": false,
     "prerelease": false,
     "assets": [
-      "dist/framecraft-v1.0.0.zip",
-      "dist/framecraft-v1.0.0.tar.gz",
+      "dist/framecraft-v1.0.1.zip",
+      "dist/framecraft-v1.0.1.tar.gz",
       "dist/SHA256SUMS.txt"
     ],
-    "notes": "## 繁體中文\n\nFrameCraft 首次公開版本：跨領域影音製作引擎，雲端、本機、程式化後端共用同一份工作規格，不強制需要本機顯示卡。\n\n- 8 個後端：Flow、Colab、遠端與本機 ComfyUI、Diffusers、Blender、Three.js / GLSL（可載入 GLB）、Manim，另附 Remotion 範本\n- 首尾幀工作流：Wan、LTX-Video、CogVideoX；靜態圖：FLUX.1 schnell\n- 本機 LLM 路由：llama.cpp、Ollama、vLLM\n- 5 組規則預設包、技術檢查、留存結構閘門、A/B 鉤子矩陣\n- 逐幀守恆組裝與成片實測字卡對比\n- 5 組給 AI 代理用的 Skills\n\n觀看數與留存率預估一律標註 `UNVERIFIED`；閘門只量結構。Remotion 與部分模型權重有自己的授權，商用前請看 NOTICE.md。\n\n下載後可用 `SHA256SUMS.txt` 核對。\n\n## English\n\nFirst public release of FrameCraft, a video production engine for any genre. Cloud, local and programmatic backends share one job format, and no local GPU is required.\n\n- 8 backends: Flow, Colab, remote and local ComfyUI, Diffusers, Blender, Three.js / GLSL (loads GLB) and Manim, plus a Remotion template\n- First/last-frame workflows for Wan, LTX-Video and CogVideoX; stills with FLUX.1 schnell\n- Local LLM router for llama.cpp, Ollama and vLLM\n- 5 rule presets, technical checks, a retention structure gate and an A/B hook matrix\n- Frame-exact assembly with text contrast measured on the finished film\n- 5 skills for AI agents\n\nView and retention forecasts are always marked `UNVERIFIED`; the gate measures structure only. Remotion and some model weights have their own licenses, so read NOTICE.md before commercial use.\n\nVerify downloads with `SHA256SUMS.txt`.\n"
+    "notes": "## 繁體中文\n\nv1.0.1 修正字卡跨平台的 H.264 對比餘裕：編碼前目標提高到 5.2，成片維持 4.5 以上。達不到 5.2 的文字顏色會直接報錯。\n\nFrameCraft：跨領域影音製作引擎，雲端、本機、程式化後端共用同一份工作規格，不強制需要本機顯示卡。\n\n- 8 個後端：Flow、Colab、遠端與本機 ComfyUI、Diffusers、Blender、Three.js / GLSL（可載入 GLB）、Manim，另附 Remotion 範本\n- 首尾幀工作流：Wan、LTX-Video、CogVideoX；靜態圖：FLUX.1 schnell\n- 本機 LLM 路由：llama.cpp、Ollama、vLLM\n- 5 組規則預設包、技術檢查、留存結構閘門、A/B 鉤子矩陣\n- 逐幀守恆組裝與成片實測字卡對比\n- 5 組給 AI 代理用的 Skills\n\n觀看數與留存率預估一律標註 `UNVERIFIED`；閘門只量結構。Remotion 與部分模型權重有自己的授權，商用前請看 NOTICE.md。\n\n下載後可用 `SHA256SUMS.txt` 核對。\n\n## English\n\nv1.0.1 fixes the cross-platform H.264 contrast margin for text cards: the target before encoding is now 5.2, so the finished film stays at 4.5 or better. Text colors that cannot reach 5.2 raise an error.\n\nFrameCraft is a video production engine for any genre. Cloud, local and programmatic backends share one job format, and no local GPU is required.\n\n- 8 backends: Flow, Colab, remote and local ComfyUI, Diffusers, Blender, Three.js / GLSL (loads GLB) and Manim, plus a Remotion template\n- First/last-frame workflows for Wan, LTX-Video and CogVideoX; stills with FLUX.1 schnell\n- Local LLM router for llama.cpp, Ollama and vLLM\n- 5 rule presets, technical checks, a retention structure gate and an A/B hook matrix\n- Frame-exact assembly with text contrast measured on the finished film\n- 5 skills for AI agents\n\nView and retention forecasts are always marked `UNVERIFIED`; the gate measures structure only. Remotion and some model weights have their own licenses, so read NOTICE.md before commercial use.\n\nVerify downloads with `SHA256SUMS.txt`.\n"
   }
 }

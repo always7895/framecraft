@@ -1,7 +1,8 @@
 """Frame-exact assembly with safe-area cards whose contrast is measured line by line on the real picture.
 
 Every master frame comes from exactly one source frame: cuts must cover the timeline without gaps, overlaps, retiming or looping.
-A card gets the weakest soft backing that keeps every window of every line at WCAG 4.5 or better in every frame it covers.
+A card gets the weakest soft backing that keeps every window of every line at 5.2 or better in every frame it covers,
+so that the encoded film stays at WCAG 4.5 or better.
 """
 from __future__ import annotations
 
@@ -19,7 +20,8 @@ from framecraft.backends.base import SHA256, Strict
 from framecraft.backends.threejs_fx import HEX, SafeArea, rgb
 from framecraft.media import Encoder, contrast, decode, luminance, probe, sha256_file
 
-MIN_CONTRAST = 4.5
+MIN_CONTRAST = 4.5  # on the finished film
+TARGET_CONTRAST = 5.2  # before encoding: yuv420p H.264 costs small text about 0.2 to 0.5, thin strokes up to 0.7
 FONTS = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
          "C:/Windows/Fonts/msjhbd.ttc", "/System/Library/Fonts/PingFang.ttc")
 
@@ -157,6 +159,7 @@ class CardLayer:
         ys, xs = np.nonzero((self.backing > 0.004) | (self.text > 0))
         self.crop = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
         self.window = size  # about one character
+        self.rim = max(1, size // 7)  # solid backing around the glyphs that is measured too
         self.alpha = 0.0
 
     def worst(self, frame_bgr: np.ndarray, alpha: float) -> float:
@@ -164,6 +167,7 @@ class CardLayer:
         text = luminance(self.color)
         low = np.inf
         for x0, y0, x1, y1 in self.lines:
+            x0, y0, x1, y1 = max(x0 - self.rim, 0), max(y0 - self.rim, 0), x1 + self.rim, y1 + self.rim
             bg = np.rint(frame_bgr[y0:y1, x0:x1, ::-1] * (1 - alpha) + self.under * alpha)
             lum = luminance(bg)
             for x in range(0, max(1, x1 - x0 - self.window // 2), max(1, self.window // 2)):
@@ -174,13 +178,13 @@ class CardLayer:
     def solve(self, frames) -> float:
         """Raise alpha until all frames pass. One value for the whole card, so the backing never flickers. Returns the final contrast."""
         kept = list(frames)
-        for step in range(20):
+        for step in range(21):
             a = step * 0.05
             low = min(self.worst(f, a) for f in kept)
-            if low >= MIN_CONTRAST + 0.15:  # margin for chroma subsampling and compression
+            if low >= TARGET_CONTRAST:
                 self.alpha = a
                 return low
-        raise ValueError(f"card {self.card.text!r} cannot reach contrast {MIN_CONTRAST} with color {self.card.color}")
+        raise ValueError(f"card {self.card.text!r} cannot reach contrast {TARGET_CONTRAST} with color {self.card.color}")
 
     def draw(self, frame: np.ndarray) -> None:
         part = frame[self.crop].astype(np.float32)
