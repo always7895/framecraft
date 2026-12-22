@@ -1,0 +1,33 @@
+# Generic advertising checks (Traditional Chinese and English). Copy this file and edit it for your own brand and market.
+# Patterns see lower-case NFKC text, once as written and once with all spaces and punctuation removed.
+description: Generic ad-copy compliance and production limits
+limits:
+  min_shot_frames: 24
+  frame_grid: 1
+  max_product_share: 0.5
+  first_product_by_s: 0
+  max_static_s: 1.0
+rules:
+  - {id: MEDICAL_CLAIM, type: forbid_regex, value: '治療|療效|治癒|根治|預防疾病|抗癌|降血[壓糖脂]|減肥|瘦身|\bcures?\b|treats?\s?(?:cancer|diabetes|disease)|weight\s?loss|burns?\s?fat', note: Needs regulatory approval in most markets}
+  - {id: AUTHORITY_CLAIM, type: forbid_regex, value: '(?:醫師|醫生|藥師|專家)(?:一致)?(?:推薦|保證)|(?:doctor|dermatologist|expert)s?\s?(?:recommended|approved)|fda\s?approved|臨床(?:證實|實證)|clinically\s?proven', note: Needs evidence on file}
+  - {id: GUARANTEE, type: forbid_regex, value: '保證(?:有效|獲利|成功|回本)|百分之百有效|100%?有效|guaranteed\s?results?|100%?\s?effective|risk\s?free\s?(?:profit|returns?)'}
+  - {id: SUPERLATIVE, type: forbid_regex, value: '全(?:台|臺|球|國|網)(?:第一|最[好強低])|史上最[強好低]|(?:world|market)s?\s?(?:best|number\s?one)|#1\s?in\s?the\s?world', note: Needs a cited ranking}
+  - {id: UNVERIFIED_REACH, type: forbid_regex, value: '破[百千萬億]+(?:次)?(?:觀看|點閱|瀏覽)|(?:保證|必定)爆紅|guaranteed\s?viral|\d+\s?(?:million|billion)\s?views', note: Only with measured data}
+  - {id: FALSE_URGENCY, type: forbid_regex, value: '最後\d+(?:組|件|名額)|再不買就沒|only\s?\d+\s?left', severity: warning, note: Allowed only when it is true}
+  - {id: LENGTH, type: max_length, value: 300, severity: warning}
+mutations: [zero_width, full_width, punctuated, upper_case]
+cases:
+  - {id: B01, expect: block, rule: MEDICAL_CLAIM, text: 喝了就能降血壓}
+  - {id: B02, expect: block, rule: MEDICAL_CLAIM, text: 轻松减肥不費力}
+  - {id: B03, expect: block, rule: MEDICAL_CLAIM, text: This cream treats disease overnight}
+  - {id: B04, expect: block, rule: AUTHORITY_CLAIM, text: 醫師一致推薦的選擇}
+  - {id: B05, expect: block, rule: AUTHORITY_CLAIM, text: Clinically proven formula}
+  - {id: B06, expect: block, rule: GUARANTEE, text: 投資保證獲利}
+  - {id: B07, expect: block, rule: GUARANTEE, text: 100% effective for everyone}
+  - {id: B08, expect: block, rule: SUPERLATIVE, text: 全球第一的保溫杯}
+  - {id: B09, expect: block, rule: UNVERIFIED_REACH, text: 破億觀看的熱門影片}
+  - {id: P01, expect: pass, text: 陶瓷杯，手工上釉，容量三百毫升}
+  - {id: P02, expect: pass, text: A quiet morning with a warm cup}
+  - {id: P03, expect: pass, text: 限時展出，週末見}
+  - {id: P04, expect: pass, text: Secure packaging for every order}
+  - {id: G01, expect: block, known_gap: true, text: 用了以後鄰居都說我像換了一個人}

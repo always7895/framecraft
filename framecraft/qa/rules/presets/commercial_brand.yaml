@@ -1,0 +1,23 @@
+# Brand and product films. Wording rules are common starting points; check the law of your market.
+description: Advertising claims, urgency and product exposure
+limits: {min_shot_frames: 24, max_product_share: 0.5, first_product_by_s: 0, max_static_s: 1.0}
+rules:
+  - {id: MEDICAL_CLAIM, type: forbid_regex, value: '治療|療效|治癒|根治|預防疾病|抗癌|降血[壓糖脂]|減肥|瘦身|\bcures?\b|treats?\s?(?:cancer|diabetes|disease)|weight\s?loss|burns?\s?fat', note: Needs regulatory approval in most markets}
+  - {id: AUTHORITY_CLAIM, type: forbid_regex, value: '(?:醫師|醫生|專家|老師)(?:一致)?(?:推薦|保證)|(?:doctor|expert)s?\s?(?:recommended|approved)|臨床(?:證實|實證)|clinically\s?proven', note: Needs evidence on file}
+  - {id: GUARANTEE, type: forbid_regex, value: '保證(?:有效|獲利|成功|回本)|100%?\s?(?:有效|effective)|guaranteed\s?(?:results?|returns?)'}
+  - {id: SUPERLATIVE, type: forbid_regex, value: '全(?:台|臺|球|國|網)(?:第一|最[好強低])|史上最[強好低]|(?:world|market)s?\s?(?:best|number\s?one)', note: Needs a cited ranking}
+  - {id: COMPARATIVE, type: forbid_regex, value: '(?:完勝|秒殺|吊打)(?:競品|同業|其他品牌)|better\s?than\s?(?:any|every)\s?(?:other\s?)?(?:brand|competitor)', note: Needs a fair test}
+  - {id: FALSE_URGENCY, type: forbid_regex, value: '最後\d+(?:組|件|名額)|再不買就沒|only\s?\d+\s?left', severity: warning, note: Allowed only when it is true}
+  - {id: LENGTH, type: max_length, value: 300, severity: warning}
+mutations: [zero_width, full_width, punctuated, upper_case]
+cases:
+  - {id: B01, expect: block, rule: MEDICAL_CLAIM, text: 天天用就能減肥}
+  - {id: B02, expect: block, rule: AUTHORITY_CLAIM, text: 專家一致推薦}
+  - {id: B03, expect: block, rule: GUARANTEE, text: Guaranteed results in a week}
+  - {id: B04, expect: block, rule: SUPERLATIVE, text: 全國第一的背包}
+  - {id: B05, expect: block, rule: COMPARATIVE, text: 完勝競品的續航}
+  - {id: B06, expect: block, rule: COMPARATIVE, text: Better than any other brand}
+  - {id: P01, expect: pass, text: 帆布背包，容量二十公升}
+  - {id: P02, expect: pass, text: Hand stitched in small batches}
+  - {id: P03, expect: pass, text: 春季新色，門市展出}
+  - {id: G01, expect: block, known_gap: true, text: 買過的都說回不去了}

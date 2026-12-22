@@ -1,0 +1,19 @@
+# Factual work. A statistic or a study needs its source in the same text.
+description: Documentary, sourcing and absolute claims
+limits: {min_shot_frames: 24, max_product_share: 0.1, max_static_s: 1.0}
+rules:
+  - {id: UNSOURCED_STUDY, type: forbid_regex, value: '^(?!.*(?:來源|出處|source)).*(?:研究|調查|統計)(?:指出|顯示|證實|發現)|^(?!.*(?:來源|出處|source)).*stud(?:y|ies)\s?(?:shows?|proves?|finds?|found)', note: 'Add the source, for example (來源：...)'}
+  - {id: VAGUE_AUTHORITY, type: forbid_regex, value: '有人說|專家(?:都)?(?:認為|表示)|據說|experts\s?(?:say|agree)|it\s?is\s?said\s?that', severity: warning, note: Name the person}
+  - {id: ABSOLUTE, type: forbid_regex, value: '史上唯一|從來沒有人|所有人都(?:知道|同意)|no\s?one\s?has\s?ever|everyone\s?(?:knows|agrees)'}
+  - {id: CONSPIRACY_FRAME, type: forbid_regex, value: '他們不(?:想|敢)(?:讓)?你知道|不為人知的真相|what\s?they\s?don.?t\s?want\s?you\s?to\s?know'}
+  - {id: LENGTH, type: max_length, value: 300, severity: warning}
+mutations: [zero_width, full_width, punctuated, upper_case]
+cases:
+  - {id: B01, expect: block, rule: UNSOURCED_STUDY, text: 研究指出睡眠變短了}
+  - {id: B02, expect: block, rule: UNSOURCED_STUDY, text: Studies show people sleep less}
+  - {id: B03, expect: block, rule: ABSOLUTE, text: 從來沒有人走過這條路}
+  - {id: B04, expect: block, rule: CONSPIRACY_FRAME, text: 不為人知的真相}
+  - {id: P01, expect: pass, text: 研究指出睡眠變短了（來源：訪談紀錄第三頁）}
+  - {id: P02, expect: pass, text: The bridge opened in 1931}
+  - {id: P03, expect: pass, text: 她在這裡修了四十年的鐘}
+  - {id: G01, expect: block, known_gap: true, text: 數字不會說謊}

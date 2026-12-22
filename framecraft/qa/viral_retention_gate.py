@@ -1,0 +1,232 @@
+"""Measurable retention structure: hook motion, dead frames, cut rhythm, audio-visual sync, text contrast, and an A/B hook matrix.
+
+  python -m framecraft.qa.viral_retention_gate VIDEO [--timeline TIMELINE.json] [--suite PRESET] [--json]
+  python -m framecraft.qa.viral_retention_gate --matrix AXES.json [--suite PRESET]
+
+UNVERIFIED: this gate measures structure. It does not predict views, watch time or reach, and no threshold here was fitted to
+platform data. Every result carries that note. Only a live test with real viewers can show an effect.
+"""
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+from pydantic import Field
+
+from framecraft.backends.base import Strict
+from framecraft.media import contrast, decode, luminance, probe, run, tool
+from framecraft.post.master_assembler import MIN_CONTRAST, CardLayer, Timeline, find_font
+
+from .declarative_eval import Suite, load_suite
+from .vqa_gate import SMALL, static_runs
+
+RATE = 16000
+FORECAST = {"status": "UNVERIFIED", "views": None, "retention": None,
+            "note": "Structure only. Views and retention are unknown until measured on a live audience."}
+
+
+class RetentionPolicy(Strict):
+    """Editorial starting points, not findings from platform data. Set min_shots to 1 for a one-take film."""
+    hook_s: float = Field(default=2.0, gt=0)
+    motion_mad: float = Field(default=0.8, gt=0)            # mean gray change that counts as a moving frame
+    min_hook_density: float = Field(default=0.6, ge=0, le=1)  # share of hook frames that move
+    max_first_motion_s: float = Field(default=0.25, ge=0)
+    max_static_s: float = Field(default=1.0, gt=0)
+    static_mad: float = 0.6
+    min_shots: int = Field(default=3, ge=1)
+    min_rhythm_cv: float = Field(default=0.15, ge=0)        # spread of shot lengths; 0 is a metronome
+    sync_tolerance_frames: int = Field(default=2, ge=0)
+    min_sync: float = Field(default=0.5, ge=0, le=1)
+    min_sync_lift: float = Field(default=0.15, ge=0, le=1)  # above what random timing would score
+
+
+# ---------- picture ----------
+def motion(gray: np.ndarray) -> np.ndarray:
+    """Mean gray change of each frame to the one before. Frame 0 is 0."""
+    d = [0.0] + [float(np.abs(b.astype(np.int16) - a).mean()) for a, b in zip(gray, gray[1:])]
+    return np.array(d)
+
+
+def similarity(a: np.ndarray, b: np.ndarray) -> float:
+    """Best correlation of the centre of b anywhere near its place in a, so camera and subject motion still count as the same picture."""
+    a, b = (cv2.resize(x, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for x in (a, b))
+    m = min(b.shape) // 8
+    inner = b[m:-m, m:-m]
+    if a.std() < 1 or inner.std() < 1:  # a flat picture has no layout to compare
+        return float(abs(a.mean() - b.mean()) < 3)
+    return float(cv2.matchTemplate(a, inner, cv2.TM_CCOEFF_NORMED).max())
+
+
+def detect_cuts(gray: np.ndarray) -> list[int]:
+    """First frame of every shot after the first: a frame unlike the one before, in a neighbourhood where frames resemble each other.
+    Dissolves are not detected; pass a timeline when you have one."""
+    sim = np.array([1.0] + [similarity(a, b) for a, b in zip(gray, gray[1:])])
+    out = []
+    for i in range(1, len(gray)):
+        around = np.r_[sim[max(1, i - 3):i], sim[i + 1:i + 4]]
+        if sim[i] < 0.6 and sim[i] < (np.median(around) if len(around) else 1) - 0.25:
+            out.append(i)
+    return out
+
+
+def hook(d: np.ndarray, cuts: list[int], fps: float, p: RetentionPolicy) -> dict:
+    n = min(len(d), round(p.hook_s * fps))
+    moving = np.flatnonzero(d[1:n] > p.motion_mad) + 1
+    return {"frames": n, "density": round(len(moving) / max(1, n - 1), 3), "first_motion_s": round((moving[0] - 1) / fps, 3) if len(moving) else None,
+            "mean_motion": round(float(d[1:n].mean()), 2) if n > 1 else 0.0, "cuts": sum(c < n for c in cuts)}
+
+
+def rhythm(cuts: list[int], total: int, fps: float) -> dict:
+    lengths = np.diff([0, *cuts, total])
+    return {"shots": len(lengths), "lengths_s": [round(x / fps, 2) for x in lengths.tolist()],
+            "cv": round(float(lengths.std() / lengths.mean()), 3), "curve": [round(fps / x, 2) for x in lengths.tolist()]}  # curve: cuts per second, shot by shot
+
+
+# ---------- sound ----------
+def onsets(video, fps: float, total: int) -> list[int]:
+    """Frames where the sound jumps: spectral flux peaks well above their surroundings."""
+    raw = run([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(video), "-map", "0:a:0", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"]).stdout
+    x = np.frombuffer(raw, np.int16).astype(np.float64) / 32768
+    size, hop = 512, 128
+    x = np.pad(x, (size, size))  # so a sound on frame 0 is also a rise
+    spec = np.stack([np.abs(np.fft.rfft(x[i:i + size] * np.hanning(size))) for i in range(0, len(x) - size, hop)])
+    flux = np.r_[0, np.maximum(np.diff(np.log1p(100 * spec), axis=0), 0).mean(axis=1)]
+    power = (spec**2).sum(axis=1) + 1e-6
+    out: list[int] = []
+    reach = round(0.4 * RATE / hop)
+    for i in np.argsort(-flux, kind="stable"):
+        around = flux[max(0, i - reach):i + reach + 1]
+        if flux[i] < max(0.05, np.median(around) + 4 * np.median(np.abs(around - np.median(around)))) or flux[i] < 0.25 * flux.max():
+            continue
+        if power[min(i + 3, len(power) - 1)] < 1.5 * power[max(i - 3, 0)]:  # a sound that stops also splashes over the spectrum
+            continue
+        f = int(np.floor(max(0, i * hop - size / 2) / RATE * fps))
+        if f < total and all(abs(f - o) > 0.08 * fps for o in out):
+            out.append(f)
+    return sorted(out)
+
+
+def sync(cuts: list[int], sounds: list[int], total: int, tol: int) -> dict:
+    """Share of cuts with a sound onset within tol frames, next to the share a random cut would reach. Dense sound alone earns no lift."""
+    covered = np.zeros(total, bool)
+    for o in sounds:
+        covered[max(0, o - tol):o + tol + 1] = True
+    hits = [c for c in cuts if covered[c]]
+    score, chance = len(hits) / len(cuts) if cuts else 0.0, float(covered.mean())
+    return {"cuts": len(cuts), "onsets": len(sounds), "score": round(score, 3), "chance": round(chance, 3), "lift": round(score - chance, 3),
+            "missed": [c for c in cuts if c not in hits]}
+
+
+# ---------- text ----------
+def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, float | None]:
+    """Lowest contrast per layer (top, center, bottom), measured on the finished film. None: layer not used.
+
+    The card spec gives the glyph shapes; both colours are read from the film, so a card that was never drawn fails too."""
+    out: dict[str, float | None] = {"top": None, "center": None, "bottom": None}
+    for card in tl.cards:
+        layer = CardLayer(card, tl, font or find_font())
+        low = np.inf
+        reach, rim = max(1, layer.window // 20), max(1, layer.window // 7)  # skip the blurred glyph edge; include the solid backing around it
+        near = cv2.dilate((layer.text > 0).astype(np.uint8), np.ones((2 * reach + 1,) * 2, np.uint8)) > 0
+        for f in decode(video, tl.width, tl.height, start=card.first, count=card.last - card.first + 1):
+            for x0, y0, x1, y1 in layer.lines:
+                x0, y0, x1, y1 = max(x0 - rim, 0), max(y0 - rim, 0), x1 + rim, y1 + rim
+                lum = luminance(f[y0:y1, x0:x1, ::-1])
+                core, back = layer.text[y0:y1, x0:x1] > 0.98, ~near[y0:y1, x0:x1]
+                ink = np.median(lum[core]) if core.any() else 0.5
+                for x in range(0, max(1, x1 - x0 - layer.window // 2), max(1, layer.window // 2)):
+                    part = lum[:, x:x + layer.window][back[:, x:x + layer.window]]
+                    if part.size:
+                        low = min(low, float(contrast(ink, np.percentile(part, 95 if layer.under == 0 else 5))))
+        low = round(low, 2) if np.isfinite(low) else 0.0
+        out[card.position] = low if out[card.position] is None else min(out[card.position], low)
+    return out
+
+
+# ---------- gate ----------
+def run_gate(video, policy: RetentionPolicy | None = None, timeline: Timeline | None = None, font: str | None = None) -> dict:
+    """PASS, FAIL or INCOMPLETE. INCOMPLETE: nothing failed, but the listed checks could not be measured."""
+    p, info = policy or RetentionPolicy(), probe(video)
+    num, den = map(int, info["fps"].split("/"))
+    fps, total = num / den, info["frames"]
+    if timeline and (timeline.total_frames, timeline.width, timeline.height, timeline.fps) != (total, info["width"], info["height"], fps):
+        raise ValueError("the timeline does not describe this video")
+    gray = np.stack(list(decode(video, *(SMALL if info["width"] <= info["height"] else SMALL[::-1]), gray=True)))
+    cuts = [c.first for c in timeline.cuts[1:]] if timeline else detect_cuts(gray)
+    h = hook(motion(gray), cuts, fps, p)
+    r = {"video": Path(video).name, "frames": total, "fps": fps, "cut_source": "timeline" if timeline else "detected", "hook": h,
+         "static": static_runs(gray, round(p.max_static_s * fps), p.static_mad), "rhythm": rhythm(cuts, total, fps)}
+    fails, unmeasured = [], []
+    if h["density"] < p.min_hook_density:
+        fails.append(f"hook: {h['density']:.0%} of the first {p.hook_s:g} s moves, minimum {p.min_hook_density:.0%}")
+    if h["first_motion_s"] is None or h["first_motion_s"] > p.max_first_motion_s:
+        fails.append(f"hook: first motion at {h['first_motion_s']} s, maximum {p.max_first_motion_s:g} s")
+    if r["static"]:
+        fails.append(f"static longer than {p.max_static_s:g} s: {r['static']}")
+    if r["rhythm"]["shots"] < p.min_shots:
+        fails.append(f"rhythm: {r['rhythm']['shots']} shots, minimum {p.min_shots}")
+    elif len(cuts) >= 2 and r["rhythm"]["cv"] < p.min_rhythm_cv:
+        fails.append(f"rhythm: shot length variation {r['rhythm']['cv']}, minimum {p.min_rhythm_cv}")
+    if info["channels"] and cuts:
+        r["sync"] = s = sync(cuts, onsets(video, fps, total), total, p.sync_tolerance_frames)
+        if s["score"] < p.min_sync or s["lift"] < p.min_sync_lift:
+            fails.append(f"sync: {s['score']:.0%} of cuts land on a sound, {s['chance']:.0%} expected by chance")
+    else:
+        unmeasured.append("sync: no audio" if not info["channels"] else "sync: no cuts")
+    if timeline and timeline.cards:
+        r["contrast"] = text_contrast(video, timeline, font)
+        fails += [f"contrast: {k} layer {v}, minimum {MIN_CONTRAST}" for k, v in r["contrast"].items() if v is not None and v < MIN_CONTRAST]
+    else:
+        unmeasured.append("contrast: needs a timeline with cards")
+    return r | {"fails": fails, "unmeasured": unmeasured, "verdict": "FAIL" if fails else "INCOMPLETE" if unmeasured else "PASS", "forecast": dict(FORECAST)}
+
+
+# ---------- A/B hooks ----------
+def hook_matrix(axes: dict[str, list[str]], suite: Suite | None = None, *, full: bool = False, limit: int = 64) -> list[dict]:
+    """Hook variants to produce and test. The first value of each axis is the control. By default each variant changes one axis, so a
+    difference can be traced to it; full=True gives every combination. Text that breaks a rule is marked, not dropped."""
+    if not axes or any(not v or len(set(v)) != len(v) for v in axes.values()):
+        raise ValueError("each axis needs at least one value and no duplicates")
+    suite, names = suite or load_suite(), list(axes)
+    control = {k: v[0] for k, v in axes.items()}
+    combos = [dict(zip(names, c)) for c in itertools.product(*axes.values())] if full else \
+        [control, *({**control, k: x} for k in names for x in axes[k][1:])]
+    if len(combos) > limit:
+        raise ValueError(f"{len(combos)} variants, limit {limit}")
+    return [{"id": f"H{i:02d}", "axes": c, "changed": [k for k in names if c[k] != control[k]],
+             "copy_errors": suite.errors(" ".join(c.values())), "forecast": dict(FORECAST)} for i, c in enumerate(combos)]
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("video", nargs="?", type=Path)
+    ap.add_argument("--timeline", type=Path)
+    ap.add_argument("--policy", type=Path, help="JSON with RetentionPolicy fields")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--matrix", type=Path, help='JSON such as {"visual": ["a", "b"], "text": ["c", "d"]}')
+    ap.add_argument("--full", action="store_true", help="every combination instead of one change at a time")
+    ap.add_argument("--suite", default="general_creative", help="preset name or YAML path: copy rules for --matrix, static limit for a video")
+    a = ap.parse_args(argv)
+    if (a.video is None) == (a.matrix is None):
+        ap.error("give a video or --matrix")
+    suite = load_suite(a.suite)
+    if a.matrix:
+        rows = hook_matrix(json.loads(a.matrix.read_text(encoding="utf-8")), suite, full=a.full)
+        print(json.dumps(rows, ensure_ascii=False, indent=1))
+        return 1 if any(r["copy_errors"] for r in rows) else 0
+    policy = {"max_static_s": suite.limits.max_static_s or 1.0} | (json.loads(a.policy.read_bytes()) if a.policy else {})
+    r = run_gate(a.video, RetentionPolicy(**policy),
+                 Timeline.model_validate_json(a.timeline.read_bytes()) if a.timeline else None)
+    print(json.dumps(r, ensure_ascii=False, indent=1) if a.json else
+          "\n".join([f"{r['verdict']} {r['video']}", *r["fails"], *(f"not measured: {x}" for x in r["unmeasured"]), f"forecast: {FORECAST['status']}. {FORECAST['note']}"]))
+    return 1 if r["fails"] else 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main())

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<title>Deterministic scene engine</title>
+<style>html,body{margin:0;background:#000}canvas{display:block}</style>
+<script type="module">
+// Contract: await window.engineReady, await window.loadModel() if the subject is a GLB, then window.renderFrame(frameIdx, totalFrames, params).
+// params is the scene spec from framecraft/backends/threejs_fx.py. A frame depends only on its arguments, never on call order.
+import * as THREE from "./vendor/three.module.min.js";
+import { GLTFLoader } from "./vendor/GLTFLoader.min.js";
+import { mulberry32, timeline, particleAttributes, causticsVertex, causticsFragment, shaftVertex, shaftFragment,
+  particleVertex, particleFragment } from "./shaders.js";
+
+let renderer, world, key, model;
+
+const GEOMETRY = {
+  sphere: () => new THREE.SphereGeometry(0.85, 128, 64),
+  cylinder: () => new THREE.LatheGeometry(roundedProfile(0.62, 1.7, 0.06), 128),
+  torus: () => new THREE.TorusKnotGeometry(0.55, 0.2, 256, 48),
+};
+
+function roundedProfile(r, h, b) {
+  const pts = [new THREE.Vector2(0, -h / 2)];
+  for (const [cy, from] of [[-h / 2 + b, -90], [h / 2 - b, 0]])
+    for (let i = 0; i <= 8; i++) {
+      const a = THREE.MathUtils.degToRad(from + i * 11.25);
+      pts.push(new THREE.Vector2(r - b + Math.cos(a) * b, cy + Math.sin(a) * b));
+    }
+  pts.push(new THREE.Vector2(0, h / 2));
+  return pts;
+}
+
+/** GLB subject: scaled to the size of the built-in shapes, centred, standing on y = -1. */
+function modelSubject() {
+  if (!model) throw new Error("call loadModel() before renderFrame()");
+  const pivot = new THREE.Group();
+  model.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
+  model.position.set(0, 0, 0);
+  model.scale.setScalar(1);
+  const box = new THREE.Box3().setFromObject(model, true), size = box.getSize(new THREE.Vector3()), mid = box.getCenter(new THREE.Vector3());
+  if (box.isEmpty() || !(Math.max(size.x, size.y, size.z) > 0)) throw new Error("the GLB has no visible geometry");
+  const k = 1.7 / Math.max(size.x, size.y, size.z);
+  model.scale.setScalar(k);
+  model.position.set(-mid.x * k, -box.min.y * k, -mid.z * k);
+  pivot.add(model);
+  pivot.position.y = -1;
+  return pivot;
+}
+
+function shapeSubject(s) {
+  const subject = new THREE.Mesh(GEOMETRY[s.shape](), new THREE.MeshPhysicalMaterial({
+    color: s.color, roughness: s.roughness, metalness: s.metalness, clearcoat: s.clearcoat, clearcoatRoughness: 0.08 }));
+  subject.castShadow = subject.receiveShadow = true;
+  subject.geometry.computeBoundingBox();
+  subject.position.y = -1 - subject.geometry.boundingBox.min.y; // stands on the floor
+  return subject;
+}
+
+/** Softbox studio used only as the reflection environment. */
+function studioEnvironment(p) {
+  const room = new THREE.Scene();
+  room.add(new THREE.Mesh(new THREE.BoxGeometry(20, 12, 20), new THREE.MeshBasicMaterial({ color: 0x14161a, side: THREE.BackSide })));
+  for (const [x, y, z, w, h, power, color] of [[-7, 3, 4, 4, 7, 9, p.palette.key], [7, 2, 2, 2, 8, 5, p.palette.accent], [0, 5.8, 0, 7, 7, 4, "#ffffff"]]) {
+    const box = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(power), side: THREE.DoubleSide }));
+    box.position.set(x, y, z);
+    box.lookAt(0, 0, 0);
+    room.add(box);
+  }
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const target = pmrem.fromScene(room, 0.03);
+  pmrem.dispose();
+  return target.texture;
+}
+
+const additive = (vertexShader, fragmentShader, uniforms, extra = {}) => new THREE.ShaderMaterial({
+  vertexShader, fragmentShader, uniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, ...extra });
+
+function build(p) {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(p.palette.background);
+  scene.fog = new THREE.Fog(p.palette.background, 7, 16);
+  scene.environment = studioEnvironment(p);
+  scene.environmentIntensity = 0.7;
+
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: p.palette.background, roughness: 0.5, metalness: 0.1 }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -1;
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  const subject = p.subject.glb_sha256 ? modelSubject() : shapeSubject(p.subject);
+  scene.add(subject);
+
+  const spot = (color, power, x, y, z, shadow) => {
+    const l = new THREE.SpotLight(color, power, 0, 0.5, 0.7, 2);
+    l.position.set(x, y, z);
+    l.castShadow = shadow;
+    if (shadow) { l.shadow.mapSize.set(2048, 2048); l.shadow.bias = -0.0004; l.shadow.normalBias = 0.02; l.shadow.radius = 5; }
+    scene.add(l, l.target);
+  };
+  spot(p.palette.key, 190, -3.2, 5, 3.6, true);
+  spot(p.palette.accent, 90, 3.6, 2.6, -3.2, false);
+
+  const fx = p.effects, time = { value: 0 };
+  const color = (c) => ({ value: new THREE.Color(c) });
+  if (fx.caustics > 0) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), additive(causticsVertex, causticsFragment,
+      { uTime: time, uStrength: { value: fx.caustics }, uColor: color(p.palette.key) }));
+    m.rotation.x = -Math.PI / 2;
+    m.position.y = -0.995;
+    scene.add(m);
+  }
+  if (fx.volumetric > 0) {
+    const m = new THREE.Mesh(new THREE.ConeGeometry(1.9, 6.5, 96, 1, true), additive(shaftVertex, shaftFragment,
+      { uTime: time, uStrength: { value: fx.volumetric * 0.5 }, uColor: color(p.palette.key) }, { side: THREE.DoubleSide }));
+    m.position.set(-0.9, 2, -3); // behind the subject: an intersection would show as a hard edge
+    m.rotation.z = -0.28;
+    scene.add(m);
+  }
+  if (fx.particles > 0) {
+    const g = new THREE.BufferGeometry(), a = particleAttributes(p.seed, fx.particles);
+    g.setAttribute("position", new THREE.BufferAttribute(a.position, 3));
+    g.setAttribute("traits", new THREE.BufferAttribute(a.traits, 2));
+    const m = new THREE.Points(g, additive(particleVertex, particleFragment,
+      { uTime: time, uScale: { value: p.height * 0.11 }, uGlow: { value: fx.glow }, uColor: color(p.palette.accent) }));
+    m.frustumCulled = false; // the vertex shader moves points outside the static bounds
+    scene.add(m);
+  }
+
+  const camera = new THREE.PerspectiveCamera(32, p.width / p.height, 0.1, 60);
+  const overlay = new THREE.Scene();
+  const canvas = Object.assign(document.createElement("canvas"), { width: p.width, height: p.height });
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  overlay.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map: texture, transparent: true, premultipliedAlpha: true, depthTest: false, toneMapped: false })));
+  return { scene, camera, subject, time, overlay, canvas, texture, ortho: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), captionKey: null };
+}
+
+/** Greedy wrap that may break between CJK characters and at spaces. */
+function wrap(ctx, text, width) {
+  const lines = [];
+  for (const para of text.split("\n")) {
+    let line = "";
+    for (const token of para.match(/[\x21-\x7e]+|./gu) ?? []) {
+      if (line && ctx.measureText(line + token).width > width) { lines.push(line.trimEnd()); line = ""; }
+      if (line || token !== " ") line += token;
+    }
+    lines.push(line.trimEnd());
+  }
+  return lines;
+}
+
+function drawCaptions(w, p, frame) {
+  const active = p.captions.filter((c) => frame >= c.start && frame <= c.end)
+    .map((c) => ({ ...c, alpha: c.fade ? Math.min(1, (frame - c.start + 1) / c.fade, (c.end - frame + 1) / c.fade) : 1 }));
+  const k = JSON.stringify(active);
+  if (k === w.captionKey) return active.length;
+  w.captionKey = k;
+  const ctx = w.canvas.getContext("2d"), sa = p.safe_area;
+  const box = { x: sa.left * p.width, y: sa.top * p.height, w: (1 - sa.left - sa.right) * p.width, h: (1 - sa.top - sa.bottom) * p.height };
+  ctx.clearRect(0, 0, p.width, p.height);
+  for (const c of active) {
+    const size = c.size * Math.min(p.width, p.height), pad = size * 0.4, lh = size * 1.7;
+    ctx.font = `600 ${size}px ${p.font_family}`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const lines = wrap(ctx, c.text, box.w - 2 * pad), h = lines.length * lh;
+    const wide = Math.max(...lines.map((l) => ctx.measureText(l).width));
+    if (h > box.h || wide > box.w - 2 * pad + 1) throw new Error(`caption does not fit the safe area: ${c.text}`);
+    const top = c.position === "top" ? box.y : c.position === "center" ? box.y + (box.h - h) / 2 : box.y + box.h - h;
+    ctx.globalAlpha = c.alpha;
+    lines.forEach((line, i) => {
+      const w2 = ctx.measureText(line).width / 2 + pad, y = top + (i + 0.5) * lh, x = box.x + box.w / 2;
+      // Soft backing: solid alpha under the glyphs, blurred only outside them.
+      ctx.fillStyle = c.backing;
+      ctx.shadowColor = c.backing;
+      ctx.shadowBlur = size * 0.35;
+      ctx.beginPath();
+      ctx.roundRect(x - w2, y - size * 0.72, w2 * 2, size * 1.44, size * 0.3);
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.fillStyle = c.color;
+      ctx.fillText(line, x, y);
+    });
+  }
+  ctx.globalAlpha = 1;
+  w.texture.needsUpdate = true;
+  return active.length;
+}
+
+function dispose(w) {
+  w.scene.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); o.shadow?.map?.dispose(); });
+  w.scene.environment.dispose();
+  w.texture.dispose();
+}
+
+window.renderFrame = (frameIdx, totalFrames, params) => {
+  const p = params, t = timeline(frameIdx, totalFrames, p.fps);
+  const k = JSON.stringify(p);
+  if (k !== key) {
+    const rnd = mulberry32(p.seed);
+    if (p.rng_probe.some((v) => v !== rnd())) throw new Error("rng_probe mismatch: Python and JavaScript generators disagree");
+    if (world) dispose(world);
+    renderer ??= new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(1);
+    renderer.setSize(p.width, p.height, false);
+    renderer.shadowMap.enabled = true;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.autoClear = false;
+    document.body.append(renderer.domElement);
+    world = build(p);
+    key = k;
+  }
+  const w = world, c = p.camera;
+  w.time.value = t.seconds;
+  w.subject.rotation.y = THREE.MathUtils.degToRad(c.spin_deg) * t.eased;
+  const a = THREE.MathUtils.degToRad(c.orbit_deg) * (t.eased - 0.5);
+  const fit = p.width < p.height ? 1 : 0.72; // portrait needs more distance for the same subject width
+  const d = 8.2 * fit * (1 - c.dolly * t.eased);
+  w.camera.position.set(Math.sin(a) * d, c.height, Math.cos(a) * d);
+  w.camera.lookAt(0, 0, 0);
+  const captions = drawCaptions(w, p, frameIdx);
+  renderer.clear();
+  renderer.render(w.scene, w.camera);
+  if (captions) renderer.render(w.overlay, w.ortho);
+  if (renderer.getContext().isContextLost()) throw new Error("WebGL context lost");
+  return { frame: frameIdx, seconds: t.seconds, captions };
+};
+window.loadModel = async () => { model = (await new GLTFLoader().loadAsync("./model.glb")).scene; };
+window.captureFrame = () => renderer.domElement.toDataURL("image/png");
+window.rendererName = () => {
+  const gl = renderer.getContext(), ext = gl.getExtension("WEBGL_debug_renderer_info");
+  return gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+};
+window.engineReady = document.fonts.ready.then(() => true);
+</script>
+</html>

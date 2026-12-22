@@ -1,0 +1,11 @@
+{
+ "aspect": "9:16",
+ "fps": 24,
+ "total_frames": 72,
+ "seed": 20260101,
+ "subject": {"shape": "cylinder", "color": "#C9D2D6"},
+ "captions": [
+  {"text": "雲端算圖，零本機顯卡", "start": 6, "end": 65, "position": "bottom"},
+  {"text": "Deterministic light", "start": 6, "end": 65, "position": "top", "color": "#1A1C1E"}
+ ]
+}

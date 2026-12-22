@@ -1,0 +1,21 @@
+# Technology, science and software explainers.
+description: Tech explainer, absolute security and performance claims
+limits: {min_shot_frames: 18, max_product_share: 0.6, max_static_s: 1.0}
+rules:
+  - {id: ABSOLUTE_SECURITY, type: forbid_regex, value: '(?:絕對|百分之百|100%?)安全|無法(?:被)?(?:破解|入侵)|unhackable|(?:100%|completely)\s?secure'}
+  - {id: PERFECT_ACCURACY, type: forbid_regex, value: '(?:100%?|百分之百|完全)(?:準確|正確)|零(?:錯誤|延遲)|never\s?(?:fails|wrong)|zero\s?(?:latency|errors)|100%?\s?accurate'}
+  - {id: NO_BASELINE, type: forbid_regex, value: '^(?!.*(?:相較|比起|基準|對照|測試條件)).*(?:快|省|提升)(?:了)?\d+(?:倍|%)|^(?!.*(?:than|versus|baseline)).*\d+x\s?(?:faster|cheaper)', note: Say compared with what}
+  - {id: REPLACES_ALL, type: forbid_regex, value: '(?:取代|淘汰)(?:所有|全部)(?:人|工程師|設計師|工作)|replaces?\s?(?:all|every)\s?(?:engineer|designer|developer|job)s?'}
+  - {id: LENGTH, type: max_length, value: 300, severity: warning}
+mutations: [zero_width, full_width, punctuated, upper_case]
+cases:
+  - {id: B01, expect: block, rule: ABSOLUTE_SECURITY, text: 這套系統絕對安全}
+  - {id: B02, expect: block, rule: ABSOLUTE_SECURITY, text: An unhackable phone}
+  - {id: B03, expect: block, rule: PERFECT_ACCURACY, text: 模型百分之百準確}
+  - {id: B04, expect: block, rule: NO_BASELINE, text: 速度快了10倍}
+  - {id: B05, expect: block, rule: NO_BASELINE, text: Now 10x faster}
+  - {id: B06, expect: block, rule: REPLACES_ALL, text: 即將取代所有工程師}
+  - {id: P01, expect: pass, text: 相較上一版，同一台機器上快了2倍}
+  - {id: P02, expect: pass, text: 2x faster than the previous release on the same laptop}
+  - {id: P03, expect: pass, text: 快取把常用資料放在離處理器近的地方}
+  - {id: G01, expect: block, known_gap: true, text: 用了它就不必再擔心任何攻擊}

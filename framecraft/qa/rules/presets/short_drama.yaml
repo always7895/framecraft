@@ -1,0 +1,20 @@
+# Scripted fiction in short episodes. Checks titles, cards and dialogue.
+description: Short drama, on-screen text length and content that platforms often restrict
+limits: {min_shot_frames: 18, max_product_share: 0.3, max_static_s: 1.0}
+rules:
+  - {id: TRUE_STORY, type: forbid_regex, value: '真人真事|真實事件改編|改編自真實|based\s?on\s?a\s?true\s?story', note: Needs rights and proof}
+  - {id: SELF_HARM_METHOD, type: forbid_regex, value: '(?:自殺|自殘|輕生)(?:的)?(?:方法|教學|步驟)|how\s?to\s?(?:kill|hurt)\s?yourself', note: Never show a method}
+  - {id: GAMBLING_PROMO, type: forbid_regex, value: '(?:線上|網路)賭場|下注(?:網址|連結)|online\s?casino\s?bonus'}
+  - {id: UNVERIFIED_REACH, type: forbid_regex, value: '破[百千萬億]+(?:次)?(?:觀看|點閱)|(?:保證|必定)爆紅|guaranteed\s?viral', note: Only with measured data}
+  - {id: LINE_LENGTH, type: max_length, value: 60, severity: warning, note: A line longer than this is hard to read or speak in one shot}
+mutations: [zero_width, full_width, punctuated, upper_case]
+cases:
+  - {id: B01, expect: block, rule: TRUE_STORY, text: 本劇由真實事件改編}
+  - {id: B02, expect: block, rule: TRUE_STORY, text: Based on a true story}
+  - {id: B03, expect: block, rule: SELF_HARM_METHOD, text: 自殘的方法}
+  - {id: B04, expect: block, rule: GAMBLING_PROMO, text: 線上賭場送彩金}
+  - {id: B05, expect: block, rule: UNVERIFIED_REACH, text: 破億觀看神劇}
+  - {id: P01, expect: pass, text: 你昨天就知道了，對不對}
+  - {id: P02, expect: pass, text: "Then why did you keep the key?"}
+  - {id: P03, expect: pass, text: 第三集：沒寄出的信}
+  - {id: G01, expect: block, known_gap: true, text: 我認識的人真的發生過這件事}

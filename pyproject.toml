@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "framecraft"
+version = "1.0.0"
+description = "Video production engine for any genre: cloud, local and programmatic backends (Flow, Colab, ComfyUI, Diffusers, Blender, Three.js, Remotion, Manim), scheduling, QA and frame-exact assembly"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE.md", "framecraft/backends/web_renderer/vendor/THREE_LICENSE"]
+authors = [{ name = "FrameCraft Contributors" }]
+keywords = ["video", "comfyui", "threejs", "manim", "blender", "diffusers", "ffmpeg", "vqa"]
+dependencies = [
+  "numpy>=2.0",
+  "opencv-python-headless>=4.10",
+  "Pillow>=10.4",
+  "pydantic>=2.8",
+  "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+render = ["playwright>=1.48"]
+manim = ["manim>=0.19"]
+diffusers = ["torch>=2.6", "diffusers>=0.35", "transformers>=4.51", "accelerate>=1.0", "ftfy", "sentencepiece"]
+dev = ["pytest>=8", "ruff>=0.8", "scikit-image>=0.24"]
+
+[project.scripts]
+framecraft = "framecraft.cli:main"
+
+[project.urls]
+Repository = "https://github.com/always7895/framecraft"
+
+[tool.setuptools.packages.find]
+include = ["framecraft*"]
+
+[tool.setuptools.package-data]
+"framecraft.backends" = ["colab_templates/*.ipynb", "web_renderer/*.html", "web_renderer/*.js", "web_renderer/vendor/*", "web_renderer/remotion_template/*.json", "web_renderer/remotion_template/src/*"]
+"framecraft.qa" = ["rules/*.yaml", "rules/presets/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -p no:cacheprovider"
+
+[tool.ruff]
+line-length = 180
+extend-exclude = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["B905", "E741"]

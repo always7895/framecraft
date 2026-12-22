@@ -1,0 +1,111 @@
+"""Backend-neutral job, frame-lock and result types."""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from framecraft.media import sha256_file
+
+SHA256 = r"^[0-9a-f]{64}$"
+SAFE_ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"  # ids become file names
+
+
+class BackendError(RuntimeError):
+    """The job was refused or failed. The message says why."""
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class StartEndFrameSpec(Strict):
+    """Files are pinned by hash so a replaced keyframe can never be rendered by mistake."""
+    start: Path
+    start_sha256: str = Field(pattern=SHA256)
+    end: Path | None = None
+    end_sha256: str | None = Field(default=None, pattern=SHA256)
+
+    @model_validator(mode="after")
+    def _pair(self):
+        if (self.end is None) != (self.end_sha256 is None):
+            raise ValueError("end and end_sha256 must be given together")
+        if self.end_sha256 == self.start_sha256:
+            raise ValueError("start and end frames are identical")
+        return self
+
+    @classmethod
+    def lock(cls, start, end=None) -> StartEndFrameSpec:
+        return cls(start=start, start_sha256=sha256_file(start), end=end, end_sha256=sha256_file(end) if end else None)
+
+    def errors(self) -> list[str]:
+        out = []
+        for slot, path, want in (("start", self.start, self.start_sha256), ("end", self.end, self.end_sha256)):
+            if path is None:
+                continue
+            if not path.is_file():
+                out.append(f"{slot} frame missing: {path.name}")
+            elif sha256_file(path) != want:
+                out.append(f"{slot} frame hash mismatch: {path.name}")
+        return out
+
+
+class JobSpec(Strict):
+    id: str = Field(pattern=SAFE_ID)
+    project: str = Field(pattern=SAFE_ID)
+    kind: Literal["video", "image", "image_edit", "scene3d", "fx"]
+    prompt: str = ""
+    negative_prompt: str = ""
+    frames: StartEndFrameSpec | None = None
+    edit_from: Path | None = None
+    edit_from_sha256: str | None = Field(default=None, pattern=SHA256)
+    width: int = Field(default=1080, ge=16, le=4096, multiple_of=2)
+    height: int = Field(default=1920, ge=16, le=4096, multiple_of=2)
+    fps: int = Field(default=24, ge=1, le=60)
+    num_frames: int = Field(default=96, ge=1)
+    seed: int = Field(default=0, ge=0, le=2**32 - 1)
+    params: dict[str, Any] = {}
+
+    @model_validator(mode="after")
+    def _edit(self):
+        if (self.kind == "image_edit") != (self.edit_from is not None) or (self.edit_from is None) != (self.edit_from_sha256 is None):
+            raise ValueError("image_edit needs edit_from and edit_from_sha256; other kinds must not set them")
+        return self
+
+    def errors(self) -> list[str]:
+        out = self.frames.errors() if self.frames else []
+        if self.edit_from and (not self.edit_from.is_file() or sha256_file(self.edit_from) != self.edit_from_sha256):
+            out.append(f"edit_from missing or hash mismatch: {self.edit_from.name}")
+        return out
+
+
+class RenderResult(Strict):
+    job_id: str
+    backend: str
+    status: Literal["planned", "submitted", "succeeded"]  # failures raise BackendError
+    outputs: tuple[Path, ...] = ()
+    credits_spent: int = 0
+    metadata: dict[str, Any] = {}
+
+
+class RenderBackend(ABC):
+    name: str
+    kinds: frozenset[str]
+
+    def validate(self, job: JobSpec) -> list[str]:
+        """All problems at once. Subclasses extend this list."""
+        return ([] if job.kind in self.kinds else [f"{self.name} cannot render kind {job.kind}"]) + job.errors()
+
+    def check(self, job: JobSpec) -> None:
+        if errors := self.validate(job):
+            raise BackendError(f"{job.id}: " + "; ".join(errors))
+
+    @abstractmethod
+    def plan(self, job: JobSpec) -> RenderResult:
+        """Validate and describe the work. Never touches the network or spends credits."""
+
+    @abstractmethod
+    def submit(self, job: JobSpec) -> RenderResult:
+        """Do the work or hand it to the cloud."""

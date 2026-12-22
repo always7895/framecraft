@@ -1,0 +1,52 @@
+# Notices
+
+The code in this repository is MIT licensed. The items below keep their own terms.
+
+## Bundled
+
+| Item | Version | License | Location |
+|---|---|---|---|
+| three.js | 0.187.0 | MIT | `framecraft/backends/web_renderer/vendor/three.module.min.js` |
+| three.js GLTFLoader | 0.187.0 | MIT | `framecraft/backends/web_renderer/vendor/GLTFLoader.min.js` |
+
+The file is the npm package `three@0.187.0` (`build/three.module.js`) minified with
+`esbuild@0.25.0 --bundle --minify --format=esm --legal-comments=inline`.
+SHA-256: `5c67c718f2a168c43396e4b74de40eca3cc9cf880472eab3c934d4c3b1651cad`
+
+GLTFLoader is `examples/jsm/loaders/GLTFLoader.js` of the same package, bundled the same way with `three` external; the import path was
+then changed to `./three.module.min.js`. SHA-256: `7be663bd721b89e8fc0f74e731bcbc7d4d76b8b2a5edd592986fc79600481305`
+
+## Remotion: check your license before commercial use
+
+`framecraft/backends/web_renderer/remotion_template/` is our own MIT code, but it runs on Remotion, which is **not** MIT and is not bundled.
+Individuals and small teams can use Remotion free of charge; larger companies need a paid company license. The limits can change, so read
+https://www.remotion.dev/license before you render commercial work. The Three.js and Manim backends do not use Remotion.
+
+Remotion 不是 MIT 授權，也不隨本庫散布。個人與小型團隊可免費使用，超過規模門檻的公司須購買授權。商用前請先讀上方官方條款。
+
+## Used but not bundled
+
+| Item | Used by | Terms to check |
+|---|---|---|
+| Blender | `blender_3d_studio.ipynb`, `blender_local.py` | GPL. Your renders are yours |
+| ComfyUI | `comfyui_cloud_start_end.ipynb`, `comfy_remote.py`, `comfy_local.py` | GPL-3.0. Runs as a separate program |
+| ComfyUI-CogVideoXWrapper | optional, engine `cogvideox` | Apache-2.0 |
+| Manim Community | `manim_fx.py`, `manim_scenes.py` | MIT |
+| Diffusers, Transformers | `diffusers_local.py` | Apache-2.0 |
+| Wan 2.1 / 2.2 and FLUX.1 schnell weights | ComfyUI, Diffusers | Apache-2.0 at the source; read the model card |
+| LTX-Video, HunyuanVideo, CogVideoX-5b weights | ComfyUI, Diffusers | Their own model licenses, some with regional or commercial limits; read the model card |
+| llama.cpp, Ollama, vLLM | `local_llm_router.py` | Their own licenses, plus the license of the model you load |
+| FFmpeg, Chromium, Playwright | rendering and QA | Their own licenses |
+| Google Flow, Google Colab | adapters | Google's terms of service. Unattended automation may be restricted |
+
+## Ideas
+
+Written from scratch. No code was copied from the projects that inspired the design:
+
+- Remotion and Motion Canvas: a frame is a function of time
+- promptfoo and Inspect AI: declarative evaluation with test cases
+- ffmpeg-quality-metrics: per-frame quality metrics
+- papermill: a tagged parameter cell in a notebook
+- Anthropic Agent Skills: the `SKILL.md` layout
+
+Product names belong to their owners. This project is not affiliated with or endorsed by any of them.

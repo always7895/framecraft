@@ -1,0 +1,9 @@
+{
+ "kind": "bars",
+ "title": "每日通勤時間",
+ "labels": ["步行", "單車", "公車"],
+ "values": [32, 14, 21],
+ "unit": " 分",
+ "source": "demo data, not a real survey",
+ "frames": 72
+}

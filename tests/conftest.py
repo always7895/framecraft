@@ -1,0 +1,50 @@
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+
+from framecraft.media import Encoder, run, tool, write_image  # noqa: E402
+
+needs_ffmpeg = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg not installed")
+
+
+def moving(n, w, h, start=0):
+    """Textured picture that scrolls 4 px per frame."""
+    rng = np.random.default_rng(7)
+    big = np.kron(rng.integers(40, 200, (h // 8 + 1, w // 8 + 80, 3), np.uint8), np.ones((8, 8, 1), np.uint8))
+    return [big[:h, 4 * i:4 * i + w].copy() for i in range(start, start + n)]
+
+
+@pytest.fixture(scope="session")
+def make_video(tmp_path_factory):
+    """make_video(frames, fps, audio=lavfi expression) -> path under a CJK folder name."""
+    folder = tmp_path_factory.mktemp("影片")
+    count = iter(range(10**6))
+
+    def make(frames, fps=24, audio=None):
+        n, (h, w) = next(count), frames[0].shape[:2]
+        wav = None
+        if audio:
+            wav = folder / f"聲音{n}.wav"
+            run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", audio, "-t", str(len(frames) / fps), "-ar", "48000", "-c:a", "pcm_s16le", str(wav)])
+        out = folder / f"片段{n}.mp4"
+        with Encoder(out, w, h, fps, audio=wav, frames=len(frames)) as e:
+            for f in frames:
+                e.write(f.tobytes())
+        return out
+
+    return make
+
+
+@pytest.fixture
+def frame_files(tmp_path):
+    out = []
+    for name, v in (("首幀.png", 60), ("尾幀.png", 180)):
+        write_image(tmp_path / name, np.full((64, 36, 3), v, np.uint8))
+        out.append(tmp_path / name)
+    return out

@@ -1,0 +1,18 @@
+# Baseline for any film: art, music video, vlog, event, education. Traditional Chinese and English.
+description: General creative work, few rules, nothing specific to one trade
+limits: {min_shot_frames: 12, max_product_share: 1, max_static_s: 1.0}
+rules:
+  - {id: UNVERIFIED_REACH, type: forbid_regex, value: '破[百千萬億]+(?:次)?(?:觀看|點閱|瀏覽)|(?:保證|必定)爆紅|guaranteed\s?viral|\d+\s?(?:million|billion)\s?views', note: Only with measured data}
+  - {id: GUARANTEE, type: forbid_regex, value: '保證(?:有效|獲利|成功|學會)|100%?\s?(?:有效|effective)|guaranteed\s?(?:results?|success)'}
+  - {id: PERSONAL_DATA, type: forbid_regex, value: '(?<!\d)09\d{2}-?\d{3}-?\d{3}(?!\d)|身分證字號|social\s?security\s?number', note: Do not show contact or identity data of private people}
+  - {id: LENGTH, type: max_length, value: 300, severity: warning}
+mutations: [zero_width, full_width, punctuated, upper_case]
+cases:
+  - {id: B01, expect: block, rule: UNVERIFIED_REACH, text: 破百萬觀看的舞蹈}
+  - {id: B02, expect: block, rule: UNVERIFIED_REACH, text: Guaranteed viral dance}
+  - {id: B03, expect: block, rule: GUARANTEE, text: 三天保證學會}
+  - {id: B04, expect: block, rule: PERSONAL_DATA, text: 請撥 0912-345-678}
+  - {id: P01, expect: pass, text: 雨停之後，街道開始發光}
+  - {id: P02, expect: pass, text: A dancer crosses the empty station}
+  - {id: P03, expect: pass, text: 第 09 集，1234 個瞬間}
+  - {id: G01, expect: block, known_gap: true, text: 看過的人都停不下來}

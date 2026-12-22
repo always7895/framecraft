@@ -1,0 +1,87 @@
+import json
+import re
+import tomllib
+
+import numpy as np
+import pytest
+from conftest import ROOT
+
+import framecraft
+from framecraft import cli
+from framecraft.backends import JobSpec
+from framecraft.media import write_image
+
+
+def test_backends_lists_every_backend(capsys):
+    assert cli.main(["backends"]) == 0
+    assert set(json.loads(capsys.readouterr().out)) == set(cli.BACKENDS)
+    for name in cli.BACKENDS:
+        assert cli.backend(name, ROOT / "out").name == name
+
+
+def test_lock_then_plan(tmp_path, capsys):
+    for name, v in (("a.png", 10), ("b.png", 200)):
+        write_image(tmp_path / name, np.full((16, 16, 3), v, np.uint8))
+    assert cli.main(["lock", str(tmp_path / "a.png"), str(tmp_path / "b.png")]) == 0
+    frames = json.loads(capsys.readouterr().out)
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"id": "s1", "project": "demo", "kind": "video", "prompt": "a door opens in the wind", "width": 704, "height": 1280,
+                               "num_frames": 81, "frames": frames}), encoding="utf-8")
+    for name in ("flow", "colab", "comfy_remote", "comfy_local", "diffusers_local"):
+        assert cli.main(["plan", name, str(job), "--out", str(tmp_path / "out")]) == 0, name
+        assert json.loads(capsys.readouterr().out)["status"] == "planned"
+    assert cli.main(["plan", "manim", str(job)]) == 1 and "cannot render kind video" in capsys.readouterr().err
+    assert cli.main(["submit", "flow", str(job), "--out", str(tmp_path / "out")]) == 1 and "FlowTransport" in capsys.readouterr().err
+
+
+def test_tools_are_reachable(capsys):
+    assert cli.main(["fx", str(ROOT / "examples/fx_scene.json")]) == 0
+    assert cli.main(["manim", str(ROOT / "examples/manim_bars.json")]) == 0
+    assert cli.main(["copy", "short_drama", "--text", "真人真事"]) == 1
+    capsys.readouterr()
+    for tool in cli.TOOLS:
+        with pytest.raises(SystemExit) as e:
+            cli.main([tool, "--help"])
+        assert e.value.code == 0
+
+
+def test_version_is_the_same_everywhere():
+    meta = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    release = json.loads((ROOT / "GITHUB_METADATA_BILINGUAL.json").read_text(encoding="utf-8"))["release"]
+    assert meta["name"] == "framecraft" and meta["version"] == framecraft.__version__ == release["tag"].removeprefix("v")
+    assert f"v{meta['version']}" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+
+
+def test_github_metadata_fits_the_limits():
+    d = json.loads((ROOT / "GITHUB_METADATA_BILINGUAL.json").read_text(encoding="utf-8"))
+    assert len(d["repository"]["description"]) <= 350 and 5 <= len(d["repository"]["topics"]) <= 20
+    assert all(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,49}", t) for t in d["repository"]["topics"])
+    assert "## 繁體中文" in d["release"]["notes"] and "## English" in d["release"]["notes"]
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "skills").glob("*/SKILL.md")), ids=lambda p: p.parent.name)
+def test_skill_is_short_and_every_command_exists(path):
+    text = path.read_text(encoding="utf-8")
+    head = re.match(r"---\nname: (\S+)\ndescription: (.+)\n---\n", text)
+    assert head and head[1] == path.parent.name and len(head[2]) <= 1024 and len(text.splitlines()) <= 90
+    known = {"backends", "lock", "plan", "submit", "assemble", *cli.TOOLS}
+    used = re.findall(r"^framecraft (\S+)", text, re.M)
+    assert used and set(used) <= known
+    for flag_line in re.findall(r"^framecraft (?:plan|submit) (\S+)", text, re.M):
+        assert flag_line in cli.BACKENDS
+    for rel in re.findall(r"`((?:framecraft|examples|tools)/[\w./]+)`", text):
+        assert (ROOT / rel).exists(), rel
+
+
+def test_docs_are_bilingual_and_links_resolve():
+    assert len(list((ROOT / "skills").glob("*/SKILL.md"))) == 5
+    for name in ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert "## 繁體中文" in text and "## English" in text, name
+        for link in re.findall(r"\]\((?!https?:|#)([^)#]+)", text):
+            assert (ROOT / link).exists(), (name, link)
+
+
+def test_job_examples_validate():
+    for p in (ROOT / "examples").glob("job_*.json"):
+        JobSpec.model_validate_json(p.read_bytes())
