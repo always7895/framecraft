@@ -7,7 +7,7 @@
 
 1 storyboard and hooks           2 schedule and budget   3 engines and shots   4 look: text, backings, transitions
 5 sound master   6 picture, sound and structure gates    7 rules and red team   8 package, or publishing when approved
-Timing and engine routing are settled before stage 1 and appear in the report as stage 0.
+Timing, narration and engine routing are settled before stage 1 and appear in the report as stage 0.
 
 A shot that a cloud engine has to deliver stops the run with status WAITING and says which file is missing. Put it in place and run the
 same command again; finished shots are kept. The last stage is a dry run (HOLD) unless --approve-publish is given and all gates pass.
@@ -23,16 +23,18 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import Field, model_validator
 
-from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, SourceRef, StartEndFrameSpec, Strict, Versioned
+from framecraft.audio.voiceover import Timer, Voiceover, provider, synthesize, track
+from framecraft.audio.words import Words
+from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Strict, Versioned
 from framecraft.backends.flow import FlowPolicy
 from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, model, native, ready
 from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, sha256_file, sha256_json
 from framecraft.orchestration.cpm_dag import Task, critical_path, index, schedule, verify_schedule
-from framecraft.post import audio_master
+from framecraft.post import audio_master, subtitles
 from framecraft.post.master_assembler import Card, Cut, Timeline, assemble
 from framecraft.publish import Meta, publish_all
 from framecraft.publish.platforms import pick
@@ -90,7 +92,7 @@ class BriefShot(Strict):
                 "end": self.end and self.end.asset_id or f"{self.id}-end", "model": f"{self.id}-model"}
 
 
-class Brief(Versioned):
+class Brief(Quiet, Versioned):
     id: str = Field(pattern=SAFE_ID)
     meta: Meta
     width: int = Field(default=1080, ge=16, multiple_of=2)
@@ -107,6 +109,8 @@ class Brief(Versioned):
     platforms: tuple[str, ...] = ("all",)
     intended_use: IntendedUse = "commercial"  # commercial films are not published while the rights of any asset are unknown
     assets: tuple[Rights, ...] = ()  # what you declare about clips, keyframes and sound
+    voiceover: Voiceover | None = None  # narration; audio, or the placeholder score, then becomes the music under it
+    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover"})
 
     @model_validator(mode="after")
     def _check(self):
@@ -130,8 +134,11 @@ class Brief(Versioned):
         shots = (*self.hooks, *self.shots)
         if len({s.id for s in shots}) != len(shots):
             raise ValueError("duplicate shot id")
+        voices = self.voiceover.segments if self.voiceover else ()
+        if bad := {v.shot_id for v in voices if v.shot_id} - {s.id for s in shots}:
+            raise ValueError(f"voiceover names unknown shots {sorted(bad)}")
         names = [a.asset_id for a in self.assets]
-        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id}:
+        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices}:
             raise ValueError(f"assets describes {sorted(bad)}, but nothing in the brief has that id")
         if len(set(names)) != len(names):
             raise ValueError("duplicate asset_id")
@@ -177,13 +184,69 @@ class Autopilot:
         self.jobs: dict[str, JobSpec] = {}
         self.twin: dict[str, str] = {}   # hook B when it shows the same picture as hook A: rendered and paid for once
         self.media: dict[str, Path] = {}  # shot: the clip that goes into the film
+        self.voices = {s.id: s for s in brief.voiceover.segments} if brief.voiceover else {}
 
     # ---------- 0 ----------
     def resolve(self) -> dict:
         self.timing = resolve_timing(self.b, self.variants)
         self.frames = {s.id: s.frames for t in self.timing.values() for s in t.shots}
         self.total = next(iter(self.timing.values())).total_frames  # hooks have the same length, so all variants do
-        return {"status": Status.PASS, "fps": self.b.fps, "frames": self.total, "variants": {v: {s.id: [s.first, s.last] for s in t.shots} for v, t in self.timing.items()}}
+        row = {"status": Status.PASS, "fps": self.b.fps, "frames": self.total, "variants": {v: {s.id: [s.first, s.last] for s in t.shots} for v, t in self.timing.items()}}
+        if any(t.voice for t in self.timing.values()):
+            try:
+                row |= {"voice": self.speak()}
+            except BackendError as e:
+                return row | {"status": Status.FAIL, "error_code": ErrorCode.ENGINE_UNAVAILABLE, "detail": str(e)}
+        return row
+
+    def speak(self) -> dict:
+        """Narration, its words and subtitle files for every film. Done first: a text that is too long shows before a shot is rendered or paid for."""
+        rooms = {x.id: x for t in self.timing.values() for x in t.voice}
+        bad = []
+        for k in rooms:
+            s = self.voices[k]
+            try:
+                bad += [f"{k}: {e}" for e in provider(s).errors(s.voice, s.speed)]
+            except BackendError as e:
+                bad.append(f"{k}: {e}")
+        if bad:
+            raise BackendError("; ".join(bad))
+        # shortcut: one after the other, and kokoro loads its model for each; batch them if films get dozens of segments
+        clips = {k: synthesize(self.voices[k], self.out / "voice") for k in rooms}
+        for k, clip in clips.items():
+            got, room = audio_seconds(clip), rooms[k].end_s - rooms[k].start_s
+            if got > room + Encoder.AUDIO_TOLERANCE_S:
+                raise AudioDurationMismatchError(f"narration {k} lasts {got:.2f} s and has {room:.2f} s; shorten the text, raise speed, or give it more time")
+        timer = Timer(self.b.voiceover)
+        timed = {k: timer.words(self.voices[k], clip) for k, clip in clips.items()}
+        for v, t in self.timing.items():
+            if t.voice:
+                track([(x.start_s, clips[x.id]) for x in t.voice], self.total / self.b.fps, self.out / f"voiceover_{v}.wav")
+                self.write_words(v, timed)
+        return {k: {"provider": provider(self.voices[k]).name, "timing_source": source, **({"note": why} if why else {})} for k, (_, source, why) in timed.items()}
+
+    def words(self, variant: str) -> Path:
+        return self.out / f"words_{variant}.json"
+
+    def write_words(self, v: str, timed: dict) -> None:
+        moved = []
+        for x in self.timing[v].voice:
+            for w in timed[x.id][0]:
+                a, b = x.start_s + w.start_s, min(x.start_s + w.end_s, x.end_s)
+                if a < b:  # else inside the tolerance behind the end of its room
+                    moved.append(w.model_copy(update={"start_s": round(a, 4), "end_s": round(b, 4)}))
+        sources = {timed[x.id][1] for x in self.timing[v].voice}
+        new = Words(timing_source=sources.pop() if len(sources) == 1 else "script_estimated", words=tuple(moved))  # the weaker claim for a mixed film
+        if self.words(v).is_file():
+            old = Words.model_validate_json(self.words(v).read_bytes())
+            if old.timing_source == "manual":  # somebody corrected the times
+                if [(w.word.strip(), w.segment_id) for w in old.words] != [(w.word.strip(), w.segment_id) for w in new.words]:
+                    raise ValueError(f"{self.words(v).name} is marked manual and does not fit the script any more; correct it or delete it")
+                new = old
+        atomic_write_json(self.words(v), new.model_dump(mode="json"))
+        look = self.b.voiceover.captions
+        subtitles.write(new, self.out, f"subtitles_{v}", self.b.width, self.b.height,
+                        **(look.model_dump(include={"color", "highlight_color", "size", "position"}) if look else {}))
 
     def job(self, k: str, engine: str) -> JobSpec:
         """The job of a shot as this engine can deliver it. Its clip is cut and converted to the film afterwards."""
@@ -335,8 +398,12 @@ class Autopilot:
                 inset = min(2, n // 8)
                 cards.append(Card(text=s.card, first=t.first + inset, last=t.last - inset, position=s.card_position, backing=s.card_style,
                                   motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=0.085 if s is self.hooks[variant] else 0.07))
+        voice = self.timing[variant].voice
+        if voice and (look := self.b.voiceover.captions):
+            cards += [Card(mode="karaoke", words=self.words(variant), first=round(x.start_s * self.b.fps), last=max(round(x.start_s * self.b.fps), round(x.end_s * self.b.fps) - 1),
+                           **look.model_dump()) for x in voice]
         return Timeline(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total, cuts=tuple(cuts), cards=tuple(cards), audio=audio,
-                        audio_loop=bool(self.b.audio and self.b.audio_loop), sync_evidence="measured" if self.b.audio else "by_construction")
+                        audio_loop=bool(self.b.audio and self.b.audio_loop and not voice), sync_evidence="measured" if self.b.audio else "by_construction")
 
     def look(self) -> dict:
         used = list(self.shots.values())
@@ -360,7 +427,11 @@ class Autopilot:
         def one(v):
             t = self.timing[v]
             mix = self.b.audio.path if self.b.audio else audio_master.score(t.starts, t.total_frames, self.b.fps, self.out / f"score_{v}.wav", self.b.seed)
-            return v, {"file": self.wav(v).name, **audio_master.master(mix, self.wav(v))}
+            if not t.voice:
+                return v, {"file": self.wav(v).name, **audio_master.master(mix, self.wav(v))}
+            both = self.out / f"mix_{v}.wav"
+            ducked = audio_master.duck(mix, self.out / f"voiceover_{v}.wav", both, self.total / self.b.fps, self.b.voiceover.ducking, bool(self.b.audio and self.b.audio_loop))
+            return v, {"file": self.wav(v).name, **audio_master.master(both, self.wav(v), max_peak=-2.0), "voice": f"voiceover_{v}.wav", **ducked}
 
         with ThreadPoolExecutor(2) as pool:
             films = dict(pool.map(one, self.variants))
@@ -399,6 +470,8 @@ class Autopilot:
             m = self.b.meta.on(name)
             texts = {name: m.caption()} | {f"{name} {k}": m.model_copy(update=x.model_dump(exclude_none=True)).caption() for k, x in m.localizations.items()}
             found += [{"where": w, "rule": r, "detail": hit, "severity": "error"} for w, t in texts.items() for r, hit in self.suite.errors(t).items()]
+        texts = {f"narration {x.id}": self.voices[x.id].text for t in self.timing.values() for x in t.voice}
+        found += [{"where": w, "rule": r, "detail": hit, "severity": "error"} for w, t in texts.items() for r, hit in self.suite.errors(t).items()]
         team = declarative_eval.run(self.suite)["counts"]
         errors = [f for f in found if f["severity"] == "error"]
         bad = [f"{f['where']}: {f['rule']} ({f['detail']})" for f in errors] + ([f"{team['FAIL']} red-team cases of the rule file fail"] if team["FAIL"] else [])
@@ -443,6 +516,13 @@ class Autopilot:
             parents = list(dict.fromkeys(clip(t.id) for t in self.timing[v].shots))
             parents.append(add(self.b.audio_id, self.b.audio.path, "audio", "provided") if self.b.audio else
                            add(f"score-{v}", self.out / f"score_{v}.wav", "audio", "synthesized", rights={"commercial_use": "allowed"}, provider="framecraft"))
+            for x in self.timing[v].voice:
+                s, p = self.voices[x.id], provider(self.voices[x.id])
+                if s.audio_path:
+                    parents.append(add(s.asset_id, s.audio_path.path, "audio", "provided"))
+                else:
+                    origin = "synthesized" if p.name == "silent" else "generated"
+                    parents.append(add(s.asset_id, self.out / "voice" / f"{s.id}.wav", "audio", origin, rights=p.rights, provider=p.name))
             film = self.out / f"film_{v}.mp4"
             use = combined(Provenance(assets=tuple(assets.values())).closure(parents))
             add(f"film-{v}", film, "film", "assembled", rights={"commercial_use": use}, provider="framecraft", parents=tuple(parents))

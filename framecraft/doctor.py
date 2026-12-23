@@ -96,6 +96,24 @@ def extras() -> list[dict]:
     return out
 
 
+def voice() -> list[dict]:
+    """Optional speech programs. Paths and commands are not printed."""
+    from framecraft.audio.asr import FasterWhisperAligner
+    from framecraft.audio.tts import ExternalCLITTSProvider, KokoroSubprocessTTSProvider
+    out = []
+    for p, given, fix in ((ExternalCLITTSProvider(), "command", "set FRAMECRAFT_TTS_COMMAND to a JSON list with {text} and {out_wav}"),
+                          (KokoroSubprocessTTSProvider(), "python", "install kokoro in a Python environment of its own and set FRAMECRAFT_KOKORO_PYTHON to its python")):
+        if not getattr(p, given):
+            out.append(row(f"voice {p.name}", "info", "optional, skipped: not configured", fix))
+            continue
+        bad = p.errors("af_heart" if p.name == "kokoro" or any("{voice}" in x for x in p.command) else "")
+        out.append(row(f"voice {p.name}", "warning" if bad else "ok", "; ".join(bad) or "configured; not started by this check", fix if bad else ""))
+    have = FasterWhisperAligner.installed()
+    out.append(row("voice faster-whisper", "ok" if have else "info", "installed" if have else "optional, skipped: caption times are estimated from the script",
+                   "" if have else f'"{sys.executable}" -m pip install faster-whisper'))
+    return out
+
+
 def chromium() -> list[dict]:
     fix = "python -m playwright install chromium"
     if path := os.environ.get("FRAMECRAFT_CHROMIUM"):
@@ -143,7 +161,7 @@ def tokens() -> list[dict]:
 def report(comfy_url: str | None = None) -> dict:
     rows = [row("python", "ok" if sys.version_info >= (3, 11) else "error", f"{platform.python_version()} on {platform.system()} {platform.machine()}"),
             *conflicts(installed()), *dependencies()]
-    for check, args in ((media_tools, ()), (fonts, ()), (extras, ()), (chromium, ()), (comfyui, (comfy_url,)), (tokens, ())):
+    for check, args in ((media_tools, ()), (fonts, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)), (tokens, ())):
         try:
             rows += check(*args)
         except Exception as e:  # a check that needs a broken package must not hide the others

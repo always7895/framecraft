@@ -20,7 +20,7 @@ from pydantic import Field
 
 from framecraft.backends.base import Strict
 from framecraft.media import contrast, decode, luminance, probe, run, tool
-from framecraft.post.master_assembler import MIN_CONTRAST, CardLayer, Timeline
+from framecraft.post.master_assembler import MIN_CONTRAST, CardLayer, Timeline, captions
 
 from .declarative_eval import Suite, load_suite
 from .vqa_gate import SMALL, locked_spans, split_by_camera, static_runs
@@ -126,24 +126,39 @@ def sync(cuts: list[int], sounds: list[int], total: int, tol: int) -> dict:
 def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, float | None]:
     """Lowest contrast per layer (top, center, bottom), measured on the finished film. None: layer not used.
 
-    The card spec gives the glyph shapes; both colours are read from the film, so a card that was never drawn fails too."""
+    The card spec gives the glyph shapes; both colours are read from the film, so a card that was never drawn fails too.
+    A film with karaoke cards adds karaoke_text and karaoke_highlight: the lowest contrast of each of the two text colours."""
     out: dict[str, float | None] = {"top": None, "center": None, "bottom": None}
-    for card in tl.cards:
-        layer = CardLayer(card, tl, font)
-        low = np.inf
+
+    def note(key: str, low: float) -> None:
+        low = round(low, 2) if np.isfinite(low) else 0.0
+        out[key] = low if out.get(key) is None else min(out[key], low)
+
+    for card, words in (x for c in tl.cards for x in captions(c, tl.fps)):
+        layer = CardLayer(card, tl, font, words)
+        lows = {"text": np.inf, "highlight": np.inf}
         rim = layer.rim
-        for f in decode(video, tl.width, tl.height, start=card.settled, count=card.last - card.settled + 1):
+        for i, f in enumerate(decode(video, tl.width, tl.height, start=card.settled, count=card.last - card.settled + 1), card.settled):
+            lit = np.zeros(layer.text.shape, bool)
+            if (word := layer.spoken(i)) is not None:
+                lit[layer.spots[word]] = True
             for x0, y0, x1, y1 in layer.lines:
                 x0, y0, x1, y1 = max(x0 - rim, 0), max(y0 - rim, 0), x1 + rim, y1 + rim
                 lum = luminance(f[y0:y1, x0:x1, ::-1])
                 core, back = layer.text[y0:y1, x0:x1] > 0.98, layer.zone[y0:y1, x0:x1]
-                ink = np.median(lum[core]) if core.any() else 0.5
+                here = lit[y0:y1, x0:x1]
+                inks = {k: np.median(lum[m]) for k, m in (("text", core & ~here), ("highlight", core & here)) if m.any()} or {"text": 0.5}
                 for x in range(0, max(1, x1 - x0 - layer.window // 2), max(1, layer.window // 2)):
                     part = lum[:, x:x + layer.window][back[:, x:x + layer.window]]
                     if part.size:
-                        low = min(low, float(contrast(ink, np.percentile(part, 95 if layer.under == 0 else 5))))
-        low = round(low, 2) if np.isfinite(low) else 0.0
-        out[card.position] = low if out[card.position] is None else min(out[card.position], low)
+                        ground = np.percentile(part, 95 if layer.under == 0 else 5)
+                        for k, ink in inks.items():
+                            lows[k] = min(lows[k], float(contrast(ink, ground)))
+        note(card.position, min(lows.values()))
+        if words:
+            for k, low in lows.items():
+                if np.isfinite(low):  # a caption can be shorter than a frame of either colour
+                    note(f"karaoke_{k}", low)
     return out
 
 
@@ -184,7 +199,7 @@ def run_gate(video, policy: StructurePolicy | None = None, timeline: Timeline | 
         unmeasured.append("sync: no audio" if not info["channels"] else "sync: no cuts")
     if timeline and timeline.cards:
         r["contrast"] = text_contrast(video, timeline, font)
-        fails += [f"contrast: {k} layer {v}, minimum {MIN_CONTRAST}" for k, v in r["contrast"].items() if v is not None and v < MIN_CONTRAST]
+        fails += [f"contrast: {k.replace('_', ' ')} layer {v}, minimum {MIN_CONTRAST}" for k, v in r["contrast"].items() if v is not None and v < MIN_CONTRAST]
     else:
         unmeasured.append("contrast: needs a timeline with cards")
     return r | {"fails": fails, "warnings": warnings, "unmeasured": unmeasured, "verdict": "FAIL" if fails else "INCOMPLETE" if unmeasured else "PASS", "forecast": dict(FORECAST)}

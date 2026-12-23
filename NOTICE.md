@@ -28,6 +28,8 @@ Remotion 不是 MIT 授權，也不隨本庫散布。個人與小型團隊可免
 
 | Item | Used by | Terms to check |
 |---|---|---|
+| Kokoro-82M, `kokoro` | optional voice, `framecraft/audio/tts.py` | Apache-2.0 weights and library. Its text tools may use espeak-ng, GPL-3.0. Runs as a separate program in its own environment |
+| faster-whisper | optional word times, `framecraft/audio/asr.py` | MIT; the model you load has its own licence |
 | Blender | `blender_3d_studio.ipynb`, `blender_local.py` | GPL. Your renders are yours |
 | ComfyUI | `comfyui_cloud_start_end.ipynb`, `comfy_remote.py`, `comfy_local.py` | GPL-3.0. Runs as a separate program |
 | ComfyUI-CogVideoXWrapper | optional, engine `cogvideox` | Apache-2.0 |
