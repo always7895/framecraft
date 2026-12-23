@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "framecraft-studio"
-version = "1.5.0"
+version = "1.6.0"
 description = "Video production engine for any genre: cloud, local and programmatic backends (Flow, Colab, ComfyUI, Diffusers, Blender, Three.js, Remotion, Manim), scheduling, QA gates, frame-exact assembly and approval-gated publishing"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"
-license-files = ["LICENSE", "NOTICE.md", "framecraft/backends/web_renderer/vendor/THREE_LICENSE"]
+license = "MIT AND Apache-2.0"  # Apache-2.0: framecraft/audio/voices, see NOTICE.md
+license-files = ["LICENSE", "NOTICE.md", "framecraft/backends/web_renderer/vendor/THREE_LICENSE", "framecraft/audio/voices/LICENSE.txt"]
 authors = [{ name = "FrameCraft Contributors" }]
 keywords = ["video", "comfyui", "threejs", "manim", "blender", "diffusers", "ffmpeg", "vqa"]
 dependencies = [

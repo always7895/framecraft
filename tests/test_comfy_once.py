@@ -31,7 +31,7 @@ def custom(**kw):
 
 
 class Comfy(ThreadingHTTPServer):
-    """answer: what /prompt does after the run is in the queue: ok, lost, 400, 500, html. old: it ignores the prompt_id of the client."""
+    """answer: what /prompt does after the run is in the queue: ok, lost, 400, 500, html, partly. old: it ignores the prompt_id of the client."""
     daemon_threads = True
 
     def __init__(self, png):
@@ -67,6 +67,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(b"<html>")
         elif s.answer == "ok":
             self.reply({"prompt_id": rid, "number": 1, "node_errors": {}})
+        elif s.answer == "partly":  # as ComfyUI does when one of two outputs is wrong
+            self.reply({"prompt_id": rid, "number": 1, "node_errors": {"12": {"errors": [{"message": "Value not in list"}]}}})
         # lost: the line is closed without a word
 
     def do_GET(self):
@@ -146,6 +148,19 @@ def test_a_run_that_is_killed_right_after_sending_is_found_again(server, tmp_pat
     server.on_prompt = lambda: None
     server.finish()
     assert remote(server, tmp_path / "o").submit(job()).status == "succeeded" and len(server.sent) == 1
+
+
+@pytest.mark.parametrize("name", ENGINES)
+def test_a_workflow_that_is_refused_in_part_is_in_the_queue_and_not_sent_again(server, tmp_path, name):
+    make, spec = ENGINES[name]
+    server.answer = "partly"
+    with pytest.raises(BackendError, match="refused a part of the workflow.*Value not in list"):
+        make(server, tmp_path / "o").submit(spec())
+    assert [(r["status"], r["prompt_id"]) for r in note(tmp_path / "o")] == [("submitted", server.sent[0])]
+    with pytest.raises(BackendError, match="timed out"):
+        make(server, tmp_path / "o").submit(spec())
+    server.finish()
+    assert make(server, tmp_path / "o").submit(spec()).metadata["prompt_id"] == server.sent[0] and len(server.sent) == 1
 
 
 @pytest.mark.parametrize("answer", ["lost", "500", "html"])

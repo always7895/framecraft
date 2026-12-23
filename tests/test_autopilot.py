@@ -146,7 +146,8 @@ def change_report(out, **new):
     (change_brief, "not the one this film was made from"), (change_film, "not the file that passed the gates"), (lambda out: (out / "film_A.mp4").unlink(), "not the file"),
     (lambda out: (out / "report.json").unlink(), "no finished film on HOLD"), (lambda out: (out / "report.json").write_text("{", encoding="utf-8"), "no finished film on HOLD"),
     (lambda out: (out / "provenance.json").unlink(), "no finished film on HOLD"), (lambda out: change_report(out, status="FAIL"), "ended with FAIL"),
-    (lambda out: change_report(out, stages=[]), "made no film A")])
+    (lambda out: change_report(out, stages=[]), "made no film A"),
+    (lambda out: (out / "provenance.json").write_text((out / "provenance.json").read_text(encoding="utf-8") + " ", encoding="utf-8"), "provenance.json is not the one")])
 def test_an_approval_without_the_watched_film_is_refused(approve, capsys, change, why):
     change(approve.out)
     before = {p: p.stat().st_mtime_ns for p in approve.out.rglob("*")}
@@ -154,6 +155,27 @@ def test_an_approval_without_the_watched_film_is_refused(approve, capsys, change
     said = capsys.readouterr().out
     assert "APPROVAL_STALE" in said and why in said and "Run again without --approve-publish" in said
     assert approve.web.calls == [] and before == {p: p.stat().st_mtime_ns for p in approve.out.rglob("*")}
+
+
+@needs_ffmpeg
+@needs_font
+def test_an_approval_after_the_rules_changed_is_refused(approve, monkeypatch, capsys):
+    monkeypatch.setattr(Autopilot, "rules_sha256", lambda self: "0" * 64)
+    assert approve() == 1 and "are not the ones this film was checked with" in capsys.readouterr().out and approve.web.calls == []
+
+
+@needs_ffmpeg
+@needs_font
+def test_a_platform_that_refuses_the_film_does_not_stop_the_others(approve, monkeypatch, capsys):
+    monkeypatch.setattr(PLATFORMS["youtube_shorts"], "max_s", 1)  # as with a film of 75 s
+    pilot = Autopilot(Brief.model_validate_json((approve.out / "brief.json").read_bytes()), approve.out, ab=True)
+    row = pilot.package(autopilot.Provenance.model_validate_json((approve.out / "provenance.json").read_bytes()))
+    assert (row["status"], row["error_code"]) == ("HOLD", "") and "youtube_shorts: duration" in row["detail"] and "tiktok" not in row["detail"]
+    assert approve.web.calls == []
+    assert approve() == 1 and len(uploads(approve.web)) == 1  # TikTok has it, and the exit code still tells of YouTube
+    r = json.loads((approve.out / "publish_report_A.json").read_text(encoding="utf-8"))
+    states = {p["platform"]: p["status"] for p in r["stages"][0]["platforms"]}
+    assert r["error_code"] == "PUBLISH_BLOCKED" and states["youtube_shorts"] == "blocked" and states["tiktok"] == "processing"
 
 
 def test_an_approval_before_any_run_is_refused_and_leaves_no_folder(tmp_path):
@@ -374,7 +396,7 @@ def test_demo_runs_without_ffprobe_and_without_a_cjk_font(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("states, status, code", [
     (["published", "package_only"], "PASS", ""), (["processing", "published"], "WAITING", "PUBLISH_PROCESSING"), (["unknown"], "FAIL", "PUBLISH_UNKNOWN"),
-    (["failed", "processing"], "FAIL", "PUBLISH_FAILED"), (["blocked"], "FAIL", "PUBLISH_BLOCKED"), (["dry_run"], "HOLD", "")])
+    (["failed", "processing"], "FAIL", "PUBLISH_FAILED"), (["blocked"], "FAIL", "PUBLISH_BLOCKED"), (["blocked", "dry_run"], "HOLD", ""), (["dry_run"], "HOLD", "")])
 def test_publish_results_have_stable_codes(states, status, code, tmp_path, monkeypatch):
     from framecraft.publish import PublishResult
     pilot, film = Autopilot(brief(), tmp_path), tmp_path / "film_A.mp4"

@@ -384,13 +384,17 @@ class ComfyRemoteBackend(RenderBackend):
             raise
         except BackendError as e:
             raise BackendError(f"{e}. {job.id} may have arrived all the same; run the same command again to look for it") from None
-        if r.get("node_errors"):
+        refused = json.dumps(r["node_errors"])[:600] if r.get("node_errors") else ""
+        if refused and "prompt_id" not in r:
             self._note(job, row, None)
-            raise BackendError(f"ComfyUI rejected the workflow: {json.dumps(r['node_errors'])[:600]}")
+            raise BackendError(f"ComfyUI rejected the workflow: {refused}")
         if not isinstance(r.get("prompt_id"), str):
             raise BackendError(f"ComfyUI answered without a prompt_id; {job.id} may be in its queue all the same")
         row["prompt_id"] = r["prompt_id"]  # an older ComfyUI ignores ours
         self._note(job, row, "submitted")
+        if refused:  # ComfyUI runs the outputs that are in order all the same, and a person has to know that some are missing
+            raise BackendError(f"ComfyUI refused a part of the workflow and runs the rest as {row['prompt_id']}: {refused}. "
+                               "Correct the workflow, or run the same command again to fetch what the rest gives")
         return self._finish(job, row)
 
     def _finish(self, job: JobSpec, row: dict) -> RenderResult:

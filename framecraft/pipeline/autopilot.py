@@ -666,7 +666,11 @@ class Autopilot:
     def publish(self) -> dict:
         record = self.provenance()
         atomic_write_json(self.out / "provenance.json", record.model_dump(mode="json"))
-        return self.package(record)
+        return self.package(record) | {"provenance_sha256": sha256_file(self.out / "provenance.json"), "rules_sha256": self.rules_sha256()}
+
+    def rules_sha256(self) -> str:
+        """Of the rules themselves: the brief only names their file."""
+        return sha256_json(self.suite.model_dump(mode="json"))
 
     def brief_sha256(self) -> str:
         """Of brief.json as run() writes it."""
@@ -681,11 +685,13 @@ class Autopilot:
         film = self.out / f"film_{self.variant}.mp4"
         try:
             report = Report.model_validate_json((self.out / "report.json").read_bytes())
-            record = Provenance.model_validate_json((self.out / "provenance.json").read_bytes())
+            rights = (self.out / "provenance.json").read_bytes()
+            record = Provenance.model_validate_json(rights)
         except (OSError, ValueError):
             return stale("there is no finished film on HOLD here: report.json or provenance.json is missing or damaged")
         if report.status != Status.HOLD:
-            return stale(f"the last run ended with {report.status}, not with HOLD")
+            why = report.stages[-1].detail if report.stages else ""
+            return stale(f"the last run ended with {report.status}, not with HOLD{f': {why}. Correct that first' if why else ''}")
         if self.brief_sha256() != report.brief_sha256:
             return stale("the brief is not the one this film was made from")
         films = next((s.model_extra.get("films", {}) for s in report.stages if s.name == "quality gates"), {})
@@ -694,6 +700,11 @@ class Autopilot:
             return stale(f"the run on HOLD made no film {self.variant}")
         if not film.is_file() or sha256_file(film) != watched or not record.film(watched):
             return stale(f"{film.name} is not the file that passed the gates")
+        then = report.stages[-1].model_extra
+        if then.get("provenance_sha256") != hashlib.sha256(rights).hexdigest():
+            return stale("provenance.json is not the one of that run")
+        if then.get("rules_sha256") != self.rules_sha256():
+            return stale(f"the rules of {self.b.suite} are not the ones this film was checked with")
         try:
             return self.package(record, watched) | {"film": film.name, "sha256": watched}
         except FilmChangedError as e:
@@ -707,9 +718,15 @@ class Autopilot:
         rights = record.problems(sha256_file(film))
         code = (ErrorCode.RIGHTS_BLOCKED if rights else ErrorCode.PUBLISH_BLOCKED) if "blocked" in states else ErrorCode.PUBLISH_FAILED if "failed" in states else \
             ErrorCode.PUBLISH_UNKNOWN if "unknown" in states else ErrorCode.PUBLISH_PROCESSING if "processing" in states else ErrorCode.NONE
-        status = Status.WAITING if code == ErrorCode.PUBLISH_PROCESSING else Status.FAIL if code else Status.HOLD if states <= {"dry_run", "package_only"} else Status.PASS
+        ready = {"dry_run", "package_only"}
+        partly = code == ErrorCode.PUBLISH_BLOCKED and not self.approve and bool(states & ready)  # one platform that refuses the film does not speak for the others
+        if partly:
+            code = ErrorCode.NONE
+        status = Status.WAITING if code == ErrorCode.PUBLISH_PROCESSING else Status.FAIL if code else Status.HOLD if partly or states <= ready else Status.PASS
         why = "; ".join(rights) + '. Declare what you know in "assets" of the brief' if code == ErrorCode.RIGHTS_BLOCKED else \
             "; ".join(f"{r.platform}: {'; '.join(r.errors) or r.detail}" for r in rows if r.status in ("blocked", "failed", "unknown", "processing"))
+        if partly:
+            why = f"These platforms refuse the film and will get nothing: {why}. The others can be approved"
         after = f"See the reason of each platform in publish_report_{self.variant}.json." if self.approve else "Watch the film, then run again with --approve-publish."
         return {"status": status, "error_code": code, "detail": why, "variant": self.variant, "platforms": [r.model_dump() for r in rows],
                 "note": f"Nothing was sent. {after}" if status == Status.HOLD else ""}

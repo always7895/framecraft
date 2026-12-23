@@ -80,6 +80,17 @@ def test_the_output_goes_into_the_other_tools(film, tmp_path, monkeypatch, capsy
 
 
 @needs_ffmpeg
+def test_corrected_words_are_never_overwritten_and_a_bad_file_downloads_nothing(film, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(transcribe, "load", lambda name, agreed: pytest.fail("the model was loaded"))
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out/words.json").write_text("mine", encoding="utf-8")
+    assert cli.main(["transcribe", str(film), "--out", str(tmp_path / "out"), "--yes"]) == 1
+    assert "already holds words.json" in capsys.readouterr().err and (tmp_path / "out/words.json").read_text(encoding="utf-8") == "mine"
+    (tmp_path / "broken.mp4").write_bytes(b"no film")
+    assert cli.main(["transcribe", str(tmp_path / "broken.mp4"), "--out", str(tmp_path / "new"), "--yes"]) == 1 and not (tmp_path / "new").exists()
+
+
+@needs_ffmpeg
 def test_a_silent_file_writes_nothing(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(transcribe, "load", lambda name, agreed: Heard(TALK))
     run([tool("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", str(tmp_path / "a.wav")])

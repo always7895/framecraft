@@ -110,7 +110,10 @@ def main(argv=None) -> int:
         memory.use(a.memory_profile)
         if not a.media.is_file():
             raise ValueError(f"missing {a.media.name}")
-        words = recognize(load(a.model, a.yes), samples(a.media), a.language)
+        if there := [f for f in ("words.json", "words.srt") if (a.out / f).exists()]:
+            raise ValueError(f"{a.out} already holds {' and '.join(there)}, perhaps with your corrections; choose another folder")
+        sound = samples(a.media)  # before the model, which may be a long download
+        words = recognize(load(a.model, a.yes), sound, a.language)
         a.out.mkdir(parents=True, exist_ok=True)
         atomic_write_json(a.out / "words.json", words.model_dump(mode="json"))
         (a.out / "words.srt").write_text(srt(words), encoding="utf-8", newline="\n")
