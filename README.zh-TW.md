@@ -208,7 +208,9 @@ v1.2.0 新增。在 brief 加上 `voiceover`；沒有這個欄位時，成片與
 ```
 
 - **時間。** 每段旁白在自己的鏡頭內，或在 `start_s` 與 `end_s` 之間說完。掛在 `hook-a` 或 `hook-b` 的段落只屬於那支影片，所以 A、B 各有自己的 `voiceover_A.wav`、`words_A.json`、`master_A.wav`。說不完會在算任何鏡頭之前停下，絕不截斷。
-- **人聲。** `provider` 可選 `prerecorded`（`audio_path` 指定的檔案）、`external`（你的指令）、`kokoro`、`silent`（佔位靜音），或 `auto`，取前三種中第一個已設定的。FrameCraft 不內含語音引擎。`external` 執行 `FRAMECRAFT_TTS_COMMAND` 的 JSON 清單，例如 `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`，不經過 shell。`kokoro` 在自己的 Python 環境執行，由 `FRAMECRAFT_KOKORO_PYTHON` 指定。兩者也可寫在狀態資料夾的 `voice.json`，欄位為 `tts_command` 與 `kokoro_python`；絕不從 brief 讀取。已設定的人聲不需要 `--submit` 就會執行。
+- **人聲。** `provider` 可選 `prerecorded`（`audio_path` 指定的檔案）、`external`（你的指令）、`kokoro`、`silent`（佔位靜音），`breezyvoice`，或 `auto`：依序取你的檔案、你的指令、`kokoro`、`breezyvoice` 中第一個已設定的。套件不內含語音模型。`external` 執行 `FRAMECRAFT_TTS_COMMAND` 的 JSON 清單，例如 `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`，不經過 shell。`kokoro` 在自己的 Python 環境執行，由 `FRAMECRAFT_KOKORO_PYTHON` 指定。兩者也可寫在狀態資料夾的 `voice.json`，欄位為 `tts_command` 與 `kokoro_python`；絕不從 brief 讀取。已設定的人聲不需要 `--submit` 就會執行。
+- **免設定的旁白。** v1.5.0 之後新增。`framecraft voice install` 先列出來源、大小與授權，同意後下載約 570 MB，之後由 BreezyVoice 在 CPU 上唸華語與英文。預設音色 `female_tw` 是合成音色，由字錯率與口音分類器兩項量測選出。**尚未經真人試聽**；分類器與調音都用到 Common Voice，並非完全獨立。在滿載的電腦上，合成時間是音長的 6.2 到 7.8 倍；閒置時沒有量過。數字與樣本見 [docs/VOICE.md](docs/VOICE.md)。
+- **沒有腳本？** v1.5.0 之後新增。`framecraft transcribe talk.mp4 --out talk` 以 faster-whisper 把錄音轉成 `words.json` 與 `.srt`。內容是機器聽到的，發布前請校對。以 100 段台灣華語實測，字錯率 `small` 為 11.9%，`breeze-asr-25` 為 6.6%。
 - **字幕。** 觀眾看到的一律是你的腳本，語音辨識只提供時間：`pip install faster-whisper`（選用、跑 CPU、首次使用會下載模型）。沒安裝就估算時間，`words.json` 會標明 `script_estimated`。要手動校時，改 `words_A.json`、把 `timing_source` 設為 `manual` 再跑一次。
 - **外觀。** 正在說的字用 `highlight_color`，其他字用 `color`；兩色在編碼後的成片都必須達到 WCAG 4.5。`"captions": {"position": "center"}` 可移動字幕，例如鏡頭底部已有 `card` 時。`"captions": null` 不燒字幕。`.srt` 與 `.ass` 一律會輸出。
 - **聲音。** 你的 `audio` 或佔位配樂會成為人聲下的底樂，有人說話時自動壓低（FFmpeg `sidechaincompress`；`ducking` 可調 `bed_db`、`threshold_db`、`ratio`、`attack_ms`、`release_ms`）。母帶為 -14 LUFS、最高 -2 dBTP。報告的 `ducked_db` 是實測壓低量。
@@ -513,7 +515,7 @@ my-format = "my_package:MyFormat"    # Exporter 類別，供 framecraft export -
 | Manim | 數學動畫 | 把 Manim 場景當成長片中的鏡頭 |
 | Three.js | 瀏覽器即時 3D | 要確定性逐幀輸出、聲音與打包 |
 
-FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、沒有內建語音引擎，社群也小得多。
+FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、套件不含語音模型，社群也小得多。
 
 ## 環境變數
 

@@ -121,6 +121,7 @@ def extras() -> list[dict]:
 
 def voice() -> list[dict]:
     """Optional speech programs. Paths and commands are not printed."""
+    from framecraft.audio import voice_setup
     from framecraft.audio.asr import FasterWhisperAligner
     from framecraft.audio.tts import ExternalCLITTSProvider, KokoroSubprocessTTSProvider
     out = []
@@ -131,6 +132,9 @@ def voice() -> list[dict]:
             continue
         bad = p.errors("af_heart" if p.name == "kokoro" or any("{voice}" in x for x in p.command) else "")
         out.append(row(f"voice {p.name}", "warning" if bad else "ok", "; ".join(bad) or "configured; not started by this check", fix if bad else ""))
+    ready = voice_setup.installed()
+    out.append(row("voice breezyvoice", "ok" if ready else "info", "installed; not started by this check" if ready else "optional, skipped: not installed",
+                   "" if ready else "framecraft voice install"))
     have = FasterWhisperAligner.installed()
     out.append(row("voice faster-whisper", "ok" if have else "info", "installed" if have else "optional, skipped: caption times are estimated from the script",
                    "" if have else f'"{sys.executable}" -m pip install faster-whisper'))

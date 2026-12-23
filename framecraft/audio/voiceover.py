@@ -16,8 +16,9 @@ from framecraft.backends.threejs_fx import HEX
 from framecraft.media import atomic_write_json, sha256_file, sha256_json
 from framecraft.post.master_assembler import Backing, preset
 
+from . import voice_setup
 from .asr import FasterWhisperAligner, ScriptTimingEstimator
-from .tts import PROVIDERS, RATE, ExternalCLITTSProvider, KokoroSubprocessTTSProvider, PrerecordedAudioProvider, TTSProvider
+from .tts import PROVIDERS, RATE, BreezyVoiceTTSProvider, ExternalCLITTSProvider, KokoroSubprocessTTSProvider, PrerecordedAudioProvider, TTSProvider
 from .words import Word, tokenize
 
 
@@ -30,7 +31,7 @@ class Segment(Quiet):
     end_s: float | None = Field(default=None, allow_inf_nan=False)
     voice: str = Field(default="", pattern=r"^([^\s-].*)?$")
     speed: float = Field(default=1.0, ge=0.5, le=2)
-    provider: str = "auto"  # auto: your file, else your command, else kokoro. Others: prerecorded, or a name from PROVIDERS
+    provider: str = "auto"  # auto: your file, else your command, else kokoro, else the voice of "framecraft voice install". Others: prerecorded, or a name from PROVIDERS
     audio_path: SourceRef | None = None
     second_line: str = ""  # the same in a second language, shown under the captions while the segment lasts. It is not spoken and not timed by word
     NEW: ClassVar[frozenset[str]] = frozenset({"second_line"})
@@ -106,7 +107,9 @@ def provider(s: Segment) -> TTSProvider:
         return own
     if (kokoro := KokoroSubprocessTTSProvider()).python:
         return kokoro
-    raise BackendError("no voice: give the segment an audio_path, or set FRAMECRAFT_TTS_COMMAND or FRAMECRAFT_KOKORO_PYTHON (see framecraft doctor)")
+    if voice_setup.installed():
+        return BreezyVoiceTTSProvider()
+    raise BackendError("no voice: run framecraft voice install, give the segment an audio_path, or set FRAMECRAFT_TTS_COMMAND or FRAMECRAFT_KOKORO_PYTHON (see framecraft doctor)")
 
 
 def synthesize(s: Segment, folder: Path) -> Path:

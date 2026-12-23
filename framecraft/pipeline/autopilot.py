@@ -32,6 +32,7 @@ from typing import Any, ClassVar, Literal
 from pydantic import Field, model_validator
 
 from framecraft import __version__, hardware, memory
+from framecraft.audio.tts import close_engine
 from framecraft.audio.voiceover import Timer, Voiceover, provider, synthesize, track
 from framecraft.audio.words import Words
 from framecraft.backends import fal_video
@@ -249,7 +250,10 @@ class Autopilot:
         if bad:
             raise BackendError("; ".join(bad))
         # shortcut: one after the other, and kokoro loads its model for each; batch them if films get dozens of segments
-        clips = {k: synthesize(self.voices[k], self.out / "voice") for k in rooms}
+        try:
+            clips = {k: synthesize(self.voices[k], self.out / "voice") for k in rooms}
+        finally:
+            close_engine()  # its memory is free again before anything is rendered
         for k, clip in clips.items():
             got, room = audio_seconds(clip), rooms[k].end_s - rooms[k].start_s
             if got > room + Encoder.AUDIO_TOLERANCE_S:

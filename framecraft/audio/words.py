@@ -1,4 +1,5 @@
 """words.json: when every word of the narration is spoken. The script is what viewers read; speech recognition only supplies the times.
+Without a script, framecraft transcribe writes what it heard, and text_source says so.
 
 A word is a run of letters and digits, or one Chinese or Japanese character. It carries its punctuation and the space after it, so the words of a line,
 put together, are the line of the script. line_idx numbers the captions of a segment: the words of one line are on screen together.
@@ -11,11 +12,11 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from difflib import SequenceMatcher
 from itertools import groupby
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import Field, model_validator
 
-from framecraft.backends.base import SAFE_ID, Strict, Versioned
+from framecraft.backends.base import SAFE_ID, Quiet, Strict, Versioned
 
 SINGLE = re.compile(r"[\u2e80-\u2fff\u3005-\u3007\u3040-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")  # written without spaces
 STOP, PAUSE = "。！？!?；;…", "，、,：:"
@@ -39,9 +40,11 @@ class Word(Strict):
         return self
 
 
-class Words(Versioned):
+class Words(Versioned, Quiet):
     timing_source: Literal["faster_whisper", "script_estimated", "manual"]
     words: tuple[Word, ...] = Field(min_length=1)
+    text_source: Literal["script", "recognized"] = "script"  # recognized: nobody has read it yet, see transcribe.py
+    NEW: ClassVar[frozenset[str]] = frozenset({"text_source"})
 
     @model_validator(mode="after")
     def _order(self):

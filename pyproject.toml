@@ -39,6 +39,7 @@ include = ["framecraft*"]
 
 [tool.setuptools.package-data]
 "framecraft" = ["_skills/*/*"]
+"framecraft.audio" = ["voice_requirements.txt", "voices/*.npz", "voices/LICENSE.txt"]
 "framecraft.backends" = ["colab_templates/*.ipynb", "web_renderer/*.html", "web_renderer/*.js", "web_renderer/vendor/*", "web_renderer/remotion_template/*.json", "web_renderer/remotion_template/src/*"]
 "framecraft.pipeline" = ["demo_brief.json"]
 "framecraft.studio" = ["*.html", "*.css", "*.js"]

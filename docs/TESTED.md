@@ -11,6 +11,8 @@
 | Voice track, ducking, karaoke captions, `.srt` and `.ass` | Ubuntu, Windows, macOS | Windows 11 | |
 | Voice from `external`, times from faster-whisper | | Windows 11, short English and Chinese lines | Stand-ins |
 | Voice from `kokoro` | | not recorded | Stand-in package |
+| `framecraft voice`, BreezyVoice | | Windows 11, on the processor: installed, 40 sentences with `female_tw` measured, one 6 s film through every gate with `female_zh`. Not heard by a person | Stand-ins |
+| `framecraft transcribe` | | Windows 11, on the processor: 100 Mandarin clips and 40 to 73 English ones | Stand-ins |
 | `manim`, `blender_local`, `diffusers_local` | | not recorded | Stand-in programs |
 | `comfy_remote`, `comfy_local`, `custom`, `local_llm_router` | | not recorded | Fake servers |
 | `--topic`, Pexels, Pixabay | | not recorded | Fake servers; never used with a real key |
@@ -61,6 +63,8 @@ Hardware encoders that passed the 12 frame test on a real machine. An encoder th
 | 旁白音軌、自動壓低、逐詞字幕、`.srt` 與 `.ass` | Ubuntu、Windows、macOS | Windows 11 | |
 | `external` 人聲、faster-whisper 時間 | | Windows 11，中英短句 | 替身 |
 | `kokoro` 人聲 | | 無紀錄 | 替身套件 |
+| `framecraft voice`，BreezyVoice | | Windows 11，CPU：已安裝，`female_tw` 量測 40 句，以 `female_zh` 做過一支 6 秒影片並通過全部閘門。未經真人試聽 | 替身 |
+| `framecraft transcribe` | | Windows 11，CPU：華語 100 段，英語 40 至 73 段 | 替身 |
 | `manim`、`blender_local`、`diffusers_local` | | 無紀錄 | 替身程式 |
 | `comfy_remote`、`comfy_local`、`custom`、`local_llm_router` | | 無紀錄 | 假伺服器 |
 | `--topic`、Pexels、Pixabay | | 無紀錄 | 假伺服器；從未用真實金鑰執行 |

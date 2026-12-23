@@ -12,6 +12,8 @@
 - `framecraft structure` 與 `framecraft fx` 遇到缺少、空白或格式錯誤的檔案，只印一行錯誤並以 1 結束。
 - MCP 伺服器另支援 2026-07-28 版協定，不需交握；舊版行為不變。仍是六個工具，沒有發布工具。
 - `framecraft vqa --ref` 另比對亮度、閃爍、小範圍色塊，以及聲音的響度、延遲、長度與內容。以前能過的比對現在可能不過。
+- `framecraft voice install`：同意後下載 BreezyVoice，企劃不必設定就有華語與英文旁白，在 CPU 執行。預設音色 `female_tw` 為衍生合成音色，由字錯率（1.4%）與口音分類器（0.925）兩項門檻選出。你的錄音、指令與 kokoro 仍優先。
+- `framecraft transcribe`：錄音轉 `words.json` 與 `.srt`，標示 `"text_source": "recognized"`。
 - `tools/render_regression.py --base REF`：用新舊程式各做一次示範片，逐幀比對畫面、聲音與時間。CI 只作提醒，不擋合併。
 
 誠實限制
@@ -21,6 +23,8 @@
 - 發布流程仍只以假平台測試，沒有用真實帳號送過。
 - 沿用只及聲音母帶與成片，完整的續跑快取尚未完成。
 - ComfyUI 只送一次以假伺服器測試。兩個程式同時送同一份工作時看不到彼此。
+- `female_tw` 未經真人試聽。口音分類器約十段錯一段，且分類器與調音都用到 Common Voice，並非完全獨立。滿載時合成時間為音長的 6.2 到 7.8 倍，閒置時沒有量過。
+- `transcribe` 在 100 段台灣華語上的字錯率為 11.9%（`small`）與 6.6%（`breeze-asr-25`），發布前要校對。
 - MCP 2026-07-28 對照官方 schema 檢查，沒有用該版本的實際客戶端測過。
 - `--ref` 的亮度、閃爍與聲音門檻未經校準。回歸工具只涵蓋示範片用到的部分，不含 Three.js、Manim、Blender、語音與硬體編碼。
 
@@ -205,6 +209,8 @@
 - `framecraft structure` and `framecraft fx` answer a missing, empty or malformed file with one line and exit code 1.
 - The MCP server also speaks protocol revision 2026-07-28, without a handshake; the older revisions work as before. Still six tools, none of which publishes.
 - `framecraft vqa --ref` also compares brightness, flicker, small spots, and the level, delay, length and content of the sound. A comparison that used to pass may fail now.
+- `framecraft voice install`: downloads BreezyVoice after you agree, and a brief has Mandarin and English narration without settings, on the processor. The default voice, `female_tw`, is a derived synthetic voice, chosen by two limits: wrong characters (1.4%) and an accent classifier (0.925). Your recording, your command and kokoro still come first.
+- `framecraft transcribe`: a recording to `words.json` and `.srt`, marked `"text_source": "recognized"`.
 - `tools/render_regression.py --base REF` makes the demo film with the old and the new code and compares every frame, the sound and the times. In CI it is a reminder and blocks nothing.
 
 Honest limits
@@ -214,6 +220,8 @@ Honest limits
 - Publishing is still tested with fake platforms only, not with a live account.
 - Only the sound master and the film are kept; the complete cache for resuming a run is not finished.
 - Sending a ComfyUI job once is tested with a fake server. Two programs that send the same job at the same moment do not see each other.
+- Nobody has listened to `female_tw` yet. The accent classifier is wrong about one clip in ten, and it and the tuning of the voice both used Common Voice, so they are not fully independent. On a fully loaded computer speaking took 6.2 to 7.8 times the length of the sound; an idle one was not measured.
+- `transcribe` had 11.9% (`small`) and 6.6% (`breeze-asr-25`) wrong characters on 100 clips of Taiwan Mandarin; correct the text before you publish.
 - MCP 2026-07-28 is checked against the official schema, not with a client of that revision.
 - The limits of `--ref` for brightness, flicker and sound are not calibrated. The regression tool covers what the demo film uses, not Three.js, Manim, Blender, voices or hardware encoders.
 
