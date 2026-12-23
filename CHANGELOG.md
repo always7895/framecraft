@@ -2,6 +2,28 @@
 
 ## 繁體中文
 
+### v1.4.0
+
+- 字幕：`backing: "outline"`（不透明的硬邊外框）與 `word_motion: "pop"`（正在唸的字短暫放大，每一級都以真正字級重新光柵化）。兩者合稱 preset `bold_pop`，可寫在 `captions`，或用 `framecraft assemble --caption-style bold_pop`。旁白段落的 `second_line` 加上靜態的第二語言。
+- 字母的樣子只由 `CardLayer.mask_at(frame)` 一處決定，求解、繪製與成片量測三處共用；報告新增 `karaoke_pop`，為放大期間各幀的最低對比。
+- 鏡頭開頭的選項擴充：原有 `enter`（`cut`、`punch`、`dip`）不變，另可改用 `transition`：`flash`、`zoom`、`whip`、`dissolve`、`slide`，2 至 12 幀。總幀數、切點與聲音不動。`dissolve` 與 `slide` 只加長前一個鏡頭的素材；素材不夠會報錯，不會定格補足。
+- `look`：`lut`（`warm_film`、`cool_tech`、`mono` 或 `.cube`）與 `grain`（0 至 3）。順序固定為解碼、轉場、調色、顆粒、字卡、編碼，因此對比是對著有顆粒的畫面求解。顆粒不含局部平均值，靜止圖加上最大顆粒仍會被 `static_runs` 與 `detect_frozen_background()` 抓到。
+- `FLASH_LIMIT`：一秒內大面積閃光超過三次即判失敗，依 WCAG 2.3.1，含飽和紅。已納入 `framecraft vqa`、autopilot 與 MCP 稽核。
+- `framecraft hook-gate`：`HOOK_BLACK` 判失敗；`HOOK_TEXT_LATE`、`HOOK_VOICE_LATE`、`HOOK_TEXT_DENSE`、`HOOK_SILENT` 只警告，門檻一律 `UNVERIFIED`。
+- `framecraft hooks`：每個變體一份企劃，對照組對上單一變因。
+- `framecraft compose pip | split`：先把兩個畫面合成一般素材。圖片的緩慢推近在 `provenance.json` 記為 `motion_evidence: "synthetic"`。
+- 兩份新 Skill：`hook-lab` 與 `creator-visual-grammar`，共七份。
+- 三個離線範本 `examples/templates/`，以及 README 首屏的三支展示片，由 `tools/render_hero_showcase.py` 重現並附各自的 `report.json`。
+- 新欄位：`Cut.transition`、`Card.word_motion`、`Card.second_line`、`Timeline.look`、`Captions.word_motion`、`Segment.second_line`、`BriefShot.transition`、`BriefShot.card_size`、`Brief.look`、`Asset.motion_evidence`。未使用時不寫入檔案，v1.3 仍讀得懂，已完成片段的快取鍵不變。
+
+誠實限制
+
+- 新的閃光閘門也會檢查舊企劃：含頻閃的片以前會過，現在不會。它依定義計算，不是醫療認證。
+- 顆粒會增加檔案大小；`grain` 或 `lut` 會讓組裝變慢。
+- `.cube` 的授權請自行確認，`provenance.json` 不會列出它。
+- `bold_pop` 為每個字預留放大後的寬度，因此字距比一般字幕寬。
+- 三支展示片與範本都是程式繪製的光影，不是實拍素材。
+
 ### v1.3.1
 
 - 安全：`framecraft-studio` 尚未上架 PyPI，文件與 `doctor` 的安裝指令全部改為釘選 tag 的 GitHub 原始碼，移除 `uvx` 寫法。未上架的名稱若被他人搶註，照舊指令安裝就會裝到別人的程式。
@@ -114,6 +136,28 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v1.4.0
+
+- Captions: `backing: "outline"` (a hard, opaque line around the letters) and `word_motion: "pop"` (the spoken word grows for a moment; every size is rasterised at its real font size). Together they are the preset `bold_pop`, in `captions` or with `framecraft assemble --caption-style bold_pop`. `second_line` of a voice segment adds a second language that stands still.
+- What the letters look like is decided in one place, `CardLayer.mask_at(frame)`, for the solver, the drawing and the measurement of the finished film. The report has a new value `karaoke_pop`: the lowest contrast of the frames in which a word is large.
+- More ways to begin a shot: `enter` (`cut`, `punch`, `dip`) stays as it was, and `transition` can take its place with `flash`, `zoom`, `whip`, `dissolve` or `slide`, 2 to 12 frames. Length, cuts and sound do not move. `dissolve` and `slide` lengthen only the clip of the shot before; a clip that is too short is an error and never held.
+- `look`: `lut` (`warm_film`, `cool_tech`, `mono` or a `.cube`) and `grain` (0 to 3). The order is fixed: decode, transition, colour table, grain, cards, encode, so contrast is solved on the grainy picture. The grain has no local mean, so a still picture under the most grain is still found by `static_runs` and `detect_frozen_background()`.
+- `FLASH_LIMIT`: more than three large flashes in one second fail the film, after WCAG 2.3.1, saturated red included. Part of `framecraft vqa`, autopilot and the MCP audit.
+- `framecraft hook-gate`: `HOOK_BLACK` fails; `HOOK_TEXT_LATE`, `HOOK_VOICE_LATE`, `HOOK_TEXT_DENSE` and `HOOK_SILENT` only warn, with limits marked `UNVERIFIED`.
+- `framecraft hooks`: one brief per variant, the control against one single change.
+- `framecraft compose pip | split`: two pictures joined into an ordinary clip before the edit. The slow push-in on a picture is recorded in `provenance.json` as `motion_evidence: "synthetic"`.
+- Two new skills, `hook-lab` and `creator-visual-grammar`; seven in all.
+- Three offline templates in `examples/templates/`, and the three films at the top of the README, remade by `tools/render_hero_showcase.py` with the `report.json` of each.
+- New fields: `Cut.transition`, `Card.word_motion`, `Card.second_line`, `Timeline.look`, `Captions.word_motion`, `Segment.second_line`, `BriefShot.transition`, `BriefShot.card_size`, `Brief.look`, `Asset.motion_evidence`. They are written only when used, so v1.3 still reads such files, and the cache keys of finished clips stay the same.
+
+Known limits
+
+- The flash limit also applies to old briefs: a film with a strobe used to pass and does not any more. It follows the definition and is not a medical certificate.
+- Grain makes files larger; `grain` and `lut` make assembly slower.
+- Check the licence of a `.cube` yourself; `provenance.json` does not list it.
+- `bold_pop` keeps room for the largest size of every word, so words stand further apart than in plain captions.
+- The showcase films and templates are light drawn by code, not filmed material.
 
 ### v1.3.1
 

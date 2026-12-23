@@ -127,7 +127,8 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
     """Lowest contrast per layer (top, center, bottom), measured on the finished film. None: layer not used.
 
     The card spec gives the glyph shapes; both colours are read from the film, so a card that was never drawn fails too.
-    A film with karaoke cards adds karaoke_text and karaoke_highlight: the lowest contrast of each of the two text colours."""
+    A film with karaoke cards adds karaoke_text and karaoke_highlight: the lowest contrast of each of the two text colours, and with
+    word_motion pop karaoke_pop: the lowest of the frames in which a word is larger."""
     out: dict[str, float | None] = {"top": None, "center": None, "bottom": None}
 
     def note(key: str, low: float) -> None:
@@ -136,24 +137,26 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
 
     for card, words in (x for c in tl.cards for x in captions(c, tl.fps)):
         layer = CardLayer(card, tl, font, words)
-        lows = {"text": np.inf, "highlight": np.inf}
+        lows = {"text": np.inf, "highlight": np.inf, "pop": np.inf}
         rim = layer.rim
         for i, f in enumerate(decode(video, tl.width, tl.height, start=card.settled, count=card.last - card.settled + 1), card.settled):
-            lit = np.zeros(layer.text.shape, bool)
-            if (word := layer.spoken(i)) is not None:
-                lit[layer.spots[word]] = True
-            for x0, y0, x1, y1 in layer.lines:
+            m = layer.mask_at(i)
+            lit = np.zeros(m.text.shape, bool)
+            if m.lit is not None:
+                lit[layer.spots[m.lit]] = True
+            for (x0, y0, x1, y1), window in zip(layer.lines, layer.windows):
                 x0, y0, x1, y1 = max(x0 - rim, 0), max(y0 - rim, 0), x1 + rim, y1 + rim
                 lum = luminance(f[y0:y1, x0:x1, ::-1])
-                core, back = layer.text[y0:y1, x0:x1] > 0.98, layer.zone[y0:y1, x0:x1]
+                core, back = m.text[y0:y1, x0:x1] > 0.98, m.zone[y0:y1, x0:x1]
                 here = lit[y0:y1, x0:x1]
-                inks = {k: np.median(lum[m]) for k, m in (("text", core & ~here), ("highlight", core & here)) if m.any()} or {"text": 0.5}
-                for x in range(0, max(1, x1 - x0 - layer.window // 2), max(1, layer.window // 2)):
-                    part = lum[:, x:x + layer.window][back[:, x:x + layer.window]]
+                inks = {k: np.median(lum[on]) for k, on in (("text", core & ~here), ("highlight", core & here)) if on.any()} or {"text": 0.5}
+                for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
+                    part = lum[:, x:x + window][back[:, x:x + window]]
                     if part.size:
                         ground = np.percentile(part, 95 if layer.under == 0 else 5)
                         for k, ink in inks.items():
-                            lows[k] = min(lows[k], float(contrast(ink, ground)))
+                            lows[k] = min(lows[k], value := float(contrast(ink, ground)))
+                            lows["pop"] = min(lows["pop"], value) if m.popped else lows["pop"]
         note(card.position, min(lows.values()))
         if words:
             for k, low in lows.items():

@@ -8,7 +8,8 @@ import yaml
 from conftest import ROOT
 from PIL import Image
 
-GIFS = ("demo_3d_card", "demo_karaoke_wcag", "demo_qa_gates")
+HERO = ("data_shock", "podcast_clip", "tech_kinetic")
+GIFS = ("demo_3d_card", "demo_karaoke_wcag", "demo_qa_gates", *(f"hero_{n}" for n in HERO))
 
 
 def test_dockerfile():
@@ -88,4 +89,17 @@ def test_showcase_gif(name):
 
 
 def test_only_the_showcase_is_in_assets():
-    assert sorted(p.stem for p in (ROOT / "docs/assets").iterdir()) == sorted(GIFS)
+    want = [f"{n}.gif" for n in GIFS] + [f"hero_{n}.report.json" for n in HERO] + ["gates_off_vs_on.png"]
+    assert sorted(p.name for p in (ROOT / "docs/assets").iterdir()) == sorted(want)
+
+
+@pytest.mark.parametrize("name", HERO)
+def test_the_films_of_the_front_page_passed_every_gate(name):
+    r = json.loads((ROOT / f"docs/assets/hero_{name}.report.json").read_text(encoding="utf-8"))
+    assert r["status"] == "HOLD" and [s["status"] for s in r["stages"]] == ["PASS"] * 9 + ["HOLD"]
+    film = r["stages"][7]["films"]["A"]
+    assert film["fails"] == [] and film["technical"]["frames"] == 144 and film["technical"]["flash"]["most_in_one_second"] <= 3 and film["opening"]["black"] == []
+    assert min(v for v in film["structure"]["contrast"].values() if v is not None) >= 4.5
+    for readme in ("README.md", "README.zh-TW.md"):
+        text = (ROOT / readme).read_text(encoding="utf-8")
+        assert f"framecraft autopilot examples/templates/{name}/brief.json" in text[:text.index("## ")] and "](docs/assets/gates_off_vs_on.png)" in text

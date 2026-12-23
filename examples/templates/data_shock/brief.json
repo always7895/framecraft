@@ -1,0 +1,118 @@
+{
+ "id": "data-shock",
+ "width": 1080,
+ "height": 1920,
+ "seed": 11,
+ "meta": {
+  "title": "144 pictures in six seconds",
+  "description": "One number, then what it means. Every figure in this film is about the film itself.",
+  "tags": [
+   "motion graphics",
+   "data",
+   "creative coding"
+  ],
+  "language": "en",
+  "cover_s": 0.6,
+  "made_with_ai": false
+ },
+ "hooks": [
+  {
+   "picture": "Points of light orbit and connect",
+   "cause": "Points link when they come close",
+   "seconds": 1.5,
+   "params": {
+    "effect": "network",
+    "dark": "#071018",
+    "mid": "#2F6FED",
+    "light": "#B8E1FF",
+    "speed": 2.4
+   },
+   "card": "144",
+   "card_style": "outline",
+   "card_position": "center",
+   "card_size": 0.2
+  },
+  {
+   "picture": "Points of light orbit and connect",
+   "cause": "Points link when they come close",
+   "seconds": 1.5,
+   "params": {
+    "effect": "network",
+    "dark": "#071018",
+    "mid": "#2F6FED",
+    "light": "#B8E1FF",
+    "speed": 2.4
+   },
+   "card": "How many?",
+   "card_style": "outline",
+   "card_position": "center",
+   "card_size": 0.16
+  }
+ ],
+ "shots": [
+  {
+   "picture": "Bright lines cross a dark pool floor",
+   "cause": "Surface waves focus the light",
+   "seconds": 1.0,
+   "params": {
+    "effect": "caustics",
+    "dark": "#04202B",
+    "mid": "#0E7C86",
+    "light": "#D6FFF2",
+    "speed": 2.0
+   },
+   "card": "pictures",
+   "card_style": "outline",
+   "card_position": "center",
+   "card_size": 0.15,
+   "transition": {
+    "kind": "flash",
+    "frames": 6
+   }
+  },
+  {
+   "picture": "Ribbons of light drift and cross",
+   "cause": "Each ribbon follows its own wave",
+   "seconds": 1.5,
+   "params": {
+    "effect": "ribbons",
+    "dark": "#140A1F",
+    "mid": "#B0305C",
+    "light": "#FFC58A",
+    "speed": 2.0
+   },
+   "card": "in 6 seconds",
+   "card_style": "outline",
+   "card_position": "center",
+   "card_size": 0.13,
+   "transition": {
+    "kind": "whip",
+    "frames": 7
+   }
+  },
+  {
+   "picture": "A nebula folds around a bright core",
+   "cause": "Slow turbulence carries the gas",
+   "seconds": 2.0,
+   "params": {
+    "effect": "nebula",
+    "dark": "#071018",
+    "mid": "#2F6FED",
+    "light": "#B8E1FF",
+    "speed": 2.4
+   },
+   "card": "0 repeated",
+   "card_style": "outline",
+   "card_position": "center",
+   "card_size": 0.14,
+   "transition": {
+    "kind": "dissolve",
+    "frames": 8
+   }
+  }
+ ],
+ "look": {
+  "lut": "cool_tech",
+  "grain": 1.0
+ }
+}

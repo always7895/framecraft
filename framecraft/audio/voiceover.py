@@ -5,22 +5,23 @@ import json
 import wave
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 import numpy as np
 from pydantic import Field, model_validator
 
 from framecraft import plugins
-from framecraft.backends.base import SAFE_ID, BackendError, SourceRef, Strict
+from framecraft.backends.base import SAFE_ID, BackendError, Quiet, SourceRef, Strict
 from framecraft.backends.threejs_fx import HEX
 from framecraft.media import atomic_write_json, sha256_file, sha256_json
+from framecraft.post.master_assembler import Backing, preset
 
 from .asr import FasterWhisperAligner, ScriptTimingEstimator
 from .tts import PROVIDERS, RATE, ExternalCLITTSProvider, KokoroSubprocessTTSProvider, PrerecordedAudioProvider, TTSProvider
 from .words import Word, tokenize
 
 
-class Segment(Strict):
+class Segment(Quiet):
     """One piece of narration. It speaks inside its shot, or inside start_s..end_s of the film."""
     id: str = Field(pattern=SAFE_ID)
     text: str = Field(pattern=r"\S")  # what is spoken and what viewers read
@@ -31,6 +32,8 @@ class Segment(Strict):
     speed: float = Field(default=1.0, ge=0.5, le=2)
     provider: str = "auto"  # auto: your file, else your command, else kokoro. Others: prerecorded, or a name from PROVIDERS
     audio_path: SourceRef | None = None
+    second_line: str = ""  # the same in a second language, shown under the captions while the segment lasts. It is not spoken and not timed by word
+    NEW: ClassVar[frozenset[str]] = frozenset({"second_line"})
 
     @model_validator(mode="after")
     def _check(self):
@@ -66,15 +69,20 @@ class Ducking(Strict):
     release_ms: float = Field(default=350, ge=20, le=9000)
 
 
-class Captions(Strict):
+class Captions(Quiet):
+    """{"preset": "bold_pop"} fills in backing, word_motion and size; fields next to it win."""
     position: Literal["top", "center", "bottom"] = "bottom"
     size: float = Field(default=0.06, ge=0.03, le=0.2)
     color: str = Field(default="#FFFFFF", pattern=HEX)
     highlight_color: str = Field(default="#FFC83D", pattern=HEX)  # the word that is spoken
-    backing: Literal["box", "edge_band", "clean_shadow"] = "edge_band"
+    backing: Backing = "edge_band"
+    word_motion: Literal["none", "pop"] = "none"  # pop: the spoken word is larger for a moment
+    NEW: ClassVar[frozenset[str]] = frozenset({"word_motion"})
+
+    _preset = model_validator(mode="before")(preset)
 
 
-class Voiceover(Strict):
+class Voiceover(Quiet):
     segments: tuple[Segment, ...] = Field(min_length=1)
     align: Literal["auto", "faster_whisper", "estimated"] = "auto"  # auto: faster-whisper when it is installed and works
     asr_model: str = "small"

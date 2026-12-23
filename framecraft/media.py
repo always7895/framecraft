@@ -150,16 +150,17 @@ def lean() -> list[str]:
     return ["-threads", "2", "-rc-lookahead", "10"] if memory.low() else []
 
 
-def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0) -> dict[str, str]:
+def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0, hold: bool = True) -> dict[str, str]:
     """Make a clip from elsewhere fit the film: constant frame rate, size, H.264 yuv420p, exactly `frames` frames from in_s on, no sound.
 
-    Going up in frame rate blends neighbours, because repeated frames would be a defect of their own. Returns the colour facts that were assumed."""
+    Going up in frame rate blends neighbours, because repeated frames would be a defect of their own. Returns the colour facts that were assumed.
+    hold=False: a clip that is too short by a single frame is refused as well."""
     assumed = missing_colors(source)
     num, den = map(int, probe(source)["fps"].split("/"))
     change = f"framerate=fps={fps}" if den and num / den < fps else f"fps={fps}"
     # the last picture is held for one frame at most, the rounding of the rate change
     label = f"setparams={':'.join(f'{k}={v}' for k, v in assumed.items())}," if assumed else ""
-    look = (f"{label}trim=start={in_s:.6f},setpts=PTS-STARTPTS,{change},tpad=stop=1:stop_mode=clone,"
+    look = (f"{label}trim=start={in_s:.6f},setpts=PTS-STARTPTS,{change},{'tpad=stop=1:stop_mode=clone,' if hold else ''}"
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+{EXACT},"
             f"crop={width}:{height},setsar=1,format=yuv420p")
     run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", str(source), "-map", "0:v:0", "-vf", look, "-frames:v", str(frames), "-an", "-map_metadata", "-1",

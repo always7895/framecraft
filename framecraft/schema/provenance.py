@@ -35,7 +35,8 @@ class Asset(Quiet, Rights):
     workflow_sha256: str = ""
     caveat: str = ""       # what the licence does not cover, for stock footage
     parents: tuple[str, ...] = ()
-    NEW: ClassVar[frozenset[str]] = frozenset({"caveat"})
+    motion_evidence: str = ""  # "synthetic": the motion was computed over a still picture, such as a slow push-in. Empty: nothing is claimed
+    NEW: ClassVar[frozenset[str]] = frozenset({"caveat", "motion_evidence"})
 
 
 class Provenance(Versioned):

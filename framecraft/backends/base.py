@@ -93,7 +93,7 @@ class StartEndFrameSpec(Strict):
         return out
 
 
-class JobSpec(Strict):
+class JobSpec(Quiet):
     id: str = Field(pattern=SAFE_ID)
     project: str = Field(pattern=SAFE_ID)
     kind: Literal["video", "image", "image_edit", "scene3d", "fx"]

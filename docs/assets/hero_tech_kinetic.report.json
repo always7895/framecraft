@@ -1,0 +1,420 @@
+{
+ "schema_version": 1,
+ "brief": "tech-kinetic",
+ "status": "HOLD",
+ "error_code": "",
+ "variants": "A",
+ "took_s": 88.94,
+ "stages": [
+  {
+   "stage": 0,
+   "name": "timing",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 2.69,
+   "fps": 24,
+   "frames": 144,
+   "variants": {
+    "A": {
+     "hook-a": [
+      0,
+      35
+     ],
+     "shot-02": [
+      36,
+      83
+     ],
+     "shot-03": [
+      84,
+      107
+     ],
+     "shot-04": [
+      108,
+      143
+     ]
+    }
+   },
+   "voice": {
+    "one": {
+     "provider": "silent",
+     "timing_source": "script_estimated",
+     "note": "silent placeholder"
+    },
+    "two": {
+     "provider": "silent",
+     "timing_source": "script_estimated",
+     "note": "silent placeholder"
+    },
+    "three": {
+     "provider": "silent",
+     "timing_source": "script_estimated",
+     "note": "silent placeholder"
+    }
+   }
+  },
+  {
+   "stage": 0,
+   "name": "routing",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.01,
+   "engines": {
+    "hook-a": "procedural",
+    "shot-02": "procedural",
+    "shot-03": "procedural",
+    "shot-04": "procedural"
+   }
+  },
+  {
+   "stage": 1,
+   "name": "storyboard",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "shots": 4,
+   "frames": 144,
+   "hooks": {
+    "A": "Ribbons of light drift and cross"
+   }
+  },
+  {
+   "stage": 2,
+   "name": "schedule",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "credits": 0,
+   "budget": 0,
+   "estimated_s": 50.0,
+   "critical_path_s": 45.0,
+   "critical_path": [
+    "hook-a",
+    "film.assembly",
+    "film.gates",
+    "film.package"
+   ],
+   "note": "Durations are planning values, not measurements."
+  },
+  {
+   "stage": 3,
+   "name": "shots",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 28.87,
+   "engines": {
+    "hook-a": "procedural",
+    "shot-02": "procedural",
+    "shot-03": "procedural",
+    "shot-04": "procedural"
+   },
+   "rendered": [
+    "hook-a",
+    "shot-02",
+    "shot-03",
+    "shot-04"
+   ],
+   "waiting": {},
+   "converted": []
+  },
+  {
+   "stage": 4,
+   "name": "look",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "backings": [],
+   "text_motion": [],
+   "transitions": [
+    "cut",
+    "flash",
+    "slide",
+    "zoom"
+   ]
+  },
+  {
+   "stage": 5,
+   "name": "sound",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 9.64,
+   "source": "synthesized placeholder score",
+   "sync_evidence": "by_construction",
+   "films": {
+    "A": {
+     "file": "master_A.wav",
+     "lufs": -14.3,
+     "true_peak": -2.3,
+     "gain_db": 14.3,
+     "target_lufs": -14.0,
+     "voice": "voiceover_A.wav",
+     "voice_gain_db": 0.0,
+     "voiced_s": 0.0,
+     "ducked_db": null
+    }
+   }
+  },
+  {
+   "stage": 6,
+   "name": "quality gates",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 45.15,
+   "films": {
+    "A": {
+     "film": "film_A.mp4",
+     "sha256": "1dbafcc5ad1b08e07632526a30659cf950187b11ecf48cb33a14db120cfeee9d",
+     "cards": [
+      {
+       "text": "Every word lands",
+       "contrast": 13.58,
+       "backing": 1.0,
+       "style": "outline",
+       "mode": "karaoke",
+       "captions": 1
+      },
+      {
+       "text": "on its own frame",
+       "contrast": 13.58,
+       "backing": 1.0,
+       "style": "outline",
+       "mode": "karaoke",
+       "captions": 1
+      },
+      {
+       "text": "and you can read it",
+       "contrast": 13.58,
+       "backing": 1.0,
+       "style": "outline",
+       "mode": "karaoke",
+       "captions": 1
+      }
+     ],
+     "technical": {
+      "video": "film_A.mp4",
+      "width": 1080,
+      "height": 1920,
+      "fps": "24/1",
+      "cfr": true,
+      "frames": 144,
+      "channels": 2,
+      "codec": "h264",
+      "pix_fmt": "yuv420p",
+      "audio_codec": "aac",
+      "sample_rate": 48000,
+      "static": [],
+      "frozen_background": [],
+      "black": [],
+      "duplicates": [],
+      "flash": {
+       "most_in_one_second": 2.0,
+       "red": 0.0,
+       "limit": 3,
+       "fails": []
+      },
+      "loudness": {
+       "lufs": -14.3,
+       "true_peak": -2.3
+      },
+      "mono": {
+       "lufs": -17.6,
+       "true_peak": -3.5
+      },
+      "mono_loss_lu": 0.29,
+      "fails": [],
+      "warnings": [],
+      "verdict": "PASS"
+     },
+     "structure": {
+      "video": "film_A.mp4",
+      "frames": 144,
+      "fps": 24.0,
+      "cut_source": "timeline",
+      "hook": {
+       "frames": 48,
+       "density": 1.0,
+       "first_motion_s": 0.0,
+       "mean_motion": 18.47,
+       "cuts": 1
+      },
+      "static": [],
+      "rhythm": {
+       "shots": 4,
+       "lengths_s": [
+        1.5,
+        2.0,
+        1.0,
+        1.5
+       ],
+       "cv": 0.236,
+       "curve": [
+        0.67,
+        0.5,
+        1.0,
+        0.67
+       ]
+      },
+      "sync": {
+       "cuts": 3,
+       "onsets": 4,
+       "score": 1.0,
+       "chance": 0.125,
+       "lift": 0.875,
+       "missed": [],
+       "sync_evidence": "by_construction"
+      },
+      "contrast": {
+       "top": null,
+       "center": 13.17,
+       "bottom": null,
+       "karaoke_text": 20.35,
+       "karaoke_highlight": 13.17,
+       "karaoke_pop": 13.25
+      },
+      "fails": [],
+      "warnings": [
+       "sync by construction: the sound was synthesized from these cuts, so a good score says nothing about the edit"
+      ],
+      "unmeasured": [],
+      "verdict": "PASS",
+      "forecast": {
+       "status": "UNVERIFIED",
+       "views": null,
+       "retention": null,
+       "note": "Structure only. Views and retention are unknown until measured on a live audience."
+      }
+     },
+     "opening": {
+      "black": [],
+      "text_s": 0.0,
+      "density": [
+       {
+        "text": "Every word lands 每個字都到位",
+        "cjk_per_s": 4.11,
+        "latin_per_s": 2.06
+       },
+       {
+        "text": "on its own frame 落在自己的那一格",
+        "cjk_per_s": 4.92,
+        "latin_per_s": 2.46
+       }
+      ],
+      "opening_db": -5.5,
+      "fails": [],
+      "warnings": [],
+      "unmeasured": [
+       "HOOK_VOICE_LATE: the word times are estimated from the script"
+      ],
+      "verdict": "PASS",
+      "limits": "UNVERIFIED",
+      "forecast": {
+       "status": "UNVERIFIED",
+       "views": null,
+       "retention": null,
+       "note": "Structure only. Views and retention are unknown until measured on a live audience."
+      }
+     },
+     "fails": [],
+     "warnings": [
+      "sync by construction: the sound was synthesized from these cuts, so a good score says nothing about the edit"
+     ]
+    }
+   }
+  },
+  {
+   "stage": 7,
+   "name": "rules",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "suite": "general_creative",
+   "findings": [],
+   "red_team": {
+    "PASS": 23,
+    "FAIL": 0,
+    "KNOWN_GAP": 5
+   },
+   "note": "No match is not legal approval."
+  },
+  {
+   "stage": 8,
+   "name": "publish",
+   "status": "HOLD",
+   "error_code": "",
+   "detail": "",
+   "took_s": 2.57,
+   "variant": "A",
+   "platforms": [
+    {
+     "platform": "youtube_shorts",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "tiktok",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "instagram_reels",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "x_video",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "bilibili",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "xiaohongshu_douyin",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    }
+   ],
+   "note": "Nothing was sent. Watch the film, then run again with --approve-publish."
+  }
+ ],
+ "forecast": {
+  "status": "UNVERIFIED",
+  "views": null,
+  "retention": null,
+  "note": "Structure only. Views and retention are unknown until measured on a live audience."
+ }
+}

@@ -1,0 +1,407 @@
+{
+ "schema_version": 1,
+ "brief": "data-shock",
+ "status": "HOLD",
+ "error_code": "",
+ "variants": "A",
+ "took_s": 100.37,
+ "stages": [
+  {
+   "stage": 0,
+   "name": "timing",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "fps": 24,
+   "frames": 144,
+   "variants": {
+    "A": {
+     "hook-a": [
+      0,
+      35
+     ],
+     "shot-02": [
+      36,
+      59
+     ],
+     "shot-03": [
+      60,
+      95
+     ],
+     "shot-04": [
+      96,
+      143
+     ]
+    }
+   }
+  },
+  {
+   "stage": 0,
+   "name": "routing",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.01,
+   "engines": {
+    "hook-a": "procedural",
+    "shot-02": "procedural",
+    "shot-03": "procedural",
+    "shot-04": "procedural"
+   }
+  },
+  {
+   "stage": 1,
+   "name": "storyboard",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "shots": 4,
+   "frames": 144,
+   "hooks": {
+    "A": "144"
+   }
+  },
+  {
+   "stage": 2,
+   "name": "schedule",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "credits": 0,
+   "budget": 0,
+   "estimated_s": 50.0,
+   "critical_path_s": 45.0,
+   "critical_path": [
+    "hook-a",
+    "film.assembly",
+    "film.gates",
+    "film.package"
+   ],
+   "note": "Durations are planning values, not measurements."
+  },
+  {
+   "stage": 3,
+   "name": "shots",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 31.74,
+   "engines": {
+    "hook-a": "procedural",
+    "shot-02": "procedural",
+    "shot-03": "procedural",
+    "shot-04": "procedural"
+   },
+   "rendered": [
+    "hook-a",
+    "shot-02",
+    "shot-03",
+    "shot-04"
+   ],
+   "waiting": {},
+   "converted": []
+  },
+  {
+   "stage": 4,
+   "name": "look",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "backings": [
+    "outline"
+   ],
+   "text_motion": [
+    "rise"
+   ],
+   "transitions": [
+    "cut",
+    "dissolve",
+    "flash",
+    "whip"
+   ]
+  },
+  {
+   "stage": 5,
+   "name": "sound",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 6.5,
+   "source": "synthesized placeholder score",
+   "sync_evidence": "by_construction",
+   "films": {
+    "A": {
+     "file": "master_A.wav",
+     "lufs": -14.5,
+     "true_peak": -1.3,
+     "gain_db": 7.5,
+     "target_lufs": -14.0
+    }
+   }
+  },
+  {
+   "stage": 6,
+   "name": "quality gates",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 57.11,
+   "films": {
+    "A": {
+     "film": "film_A.mp4",
+     "sha256": "4ed689f3b243f5cce04bd3272772c683cda5272c6940ce283742313c62401e28",
+     "cards": [
+      {
+       "text": "144",
+       "contrast": 21.0,
+       "backing": 1.0,
+       "style": "outline"
+      },
+      {
+       "text": "pictures",
+       "contrast": 21.0,
+       "backing": 1.0,
+       "style": "outline"
+      },
+      {
+       "text": "in 6 seconds",
+       "contrast": 21.0,
+       "backing": 1.0,
+       "style": "outline"
+      },
+      {
+       "text": "0 repeated",
+       "contrast": 21.0,
+       "backing": 1.0,
+       "style": "outline"
+      }
+     ],
+     "technical": {
+      "video": "film_A.mp4",
+      "width": 1080,
+      "height": 1920,
+      "fps": "24/1",
+      "cfr": true,
+      "frames": 144,
+      "channels": 2,
+      "codec": "h264",
+      "pix_fmt": "yuv420p",
+      "audio_codec": "aac",
+      "sample_rate": 48000,
+      "static": [],
+      "frozen_background": [],
+      "black": [],
+      "duplicates": [],
+      "flash": {
+       "most_in_one_second": 1.0,
+       "red": 0.0,
+       "limit": 3,
+       "fails": []
+      },
+      "loudness": {
+       "lufs": -14.5,
+       "true_peak": -1.3
+      },
+      "mono": {
+       "lufs": -17.7,
+       "true_peak": -2.5
+      },
+      "mono_loss_lu": 0.19,
+      "fails": [],
+      "warnings": [],
+      "verdict": "PASS"
+     },
+     "structure": {
+      "video": "film_A.mp4",
+      "frames": 144,
+      "fps": 24.0,
+      "cut_source": "timeline",
+      "hook": {
+       "frames": 48,
+       "density": 1.0,
+       "first_motion_s": 0.0,
+       "mean_motion": 12.74,
+       "cuts": 1
+      },
+      "static": [],
+      "rhythm": {
+       "shots": 4,
+       "lengths_s": [
+        1.5,
+        1.0,
+        1.5,
+        2.0
+       ],
+       "cv": 0.236,
+       "curve": [
+        0.67,
+        1.0,
+        0.67,
+        0.5
+       ]
+      },
+      "sync": {
+       "cuts": 3,
+       "onsets": 4,
+       "score": 1.0,
+       "chance": 0.125,
+       "lift": 0.875,
+       "missed": [],
+       "sync_evidence": "by_construction"
+      },
+      "contrast": {
+       "top": null,
+       "center": 20.46,
+       "bottom": null
+      },
+      "fails": [],
+      "warnings": [
+       "sync by construction: the sound was synthesized from these cuts, so a good score says nothing about the edit"
+      ],
+      "unmeasured": [],
+      "verdict": "PASS",
+      "forecast": {
+       "status": "UNVERIFIED",
+       "views": null,
+       "retention": null,
+       "note": "Structure only. Views and retention are unknown until measured on a live audience."
+      }
+     },
+     "opening": {
+      "black": [],
+      "text_s": 0.417,
+      "density": [
+       {
+        "text": "144",
+        "cjk_per_s": 0.0,
+        "latin_per_s": 0.75
+       },
+       {
+        "text": "pictures",
+        "cjk_per_s": 0.0,
+        "latin_per_s": 1.2
+       },
+       {
+        "text": "in 6 seconds",
+        "cjk_per_s": 0.0,
+        "latin_per_s": 2.25
+       }
+      ],
+      "opening_db": -5.2,
+      "fails": [],
+      "warnings": [],
+      "unmeasured": [
+       "HOOK_VOICE_LATE: needs words.json"
+      ],
+      "verdict": "PASS",
+      "limits": "UNVERIFIED",
+      "forecast": {
+       "status": "UNVERIFIED",
+       "views": null,
+       "retention": null,
+       "note": "Structure only. Views and retention are unknown until measured on a live audience."
+      }
+     },
+     "fails": [],
+     "warnings": [
+      "sync by construction: the sound was synthesized from these cuts, so a good score says nothing about the edit"
+     ]
+    }
+   }
+  },
+  {
+   "stage": 7,
+   "name": "rules",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.01,
+   "suite": "general_creative",
+   "findings": [],
+   "red_team": {
+    "PASS": 23,
+    "FAIL": 0,
+    "KNOWN_GAP": 5
+   },
+   "note": "No match is not legal approval."
+  },
+  {
+   "stage": 8,
+   "name": "publish",
+   "status": "HOLD",
+   "error_code": "",
+   "detail": "",
+   "took_s": 5.01,
+   "variant": "A",
+   "platforms": [
+    {
+     "platform": "youtube_shorts",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "tiktok",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "instagram_reels",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "x_video",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "bilibili",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "xiaohongshu_douyin",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": [
+      "title: 27, limit 20 characters"
+     ]
+    }
+   ],
+   "note": "Nothing was sent. Watch the film, then run again with --approve-publish."
+  }
+ ],
+ "forecast": {
+  "status": "UNVERIFIED",
+  "views": null,
+  "retention": null,
+  "note": "Structure only. Views and retention are unknown until measured on a live audience."
+ }
+}

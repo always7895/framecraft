@@ -2,10 +2,27 @@
 
 # FrameCraft
 
+From a brief to a measured, upload-ready film. These three are made by code on a CPU, offline, and passed every gate:
+
+| Data | Moving words | Spoken clip |
+|---|---|---|
+| ![The number 144 over a network of light, then what it counts](docs/assets/hero_data_shock.gif) | ![Outlined words pop up one by one, with a Chinese line below](docs/assets/hero_tech_kinetic.gif) | ![A spoken clip with captions in two languages that follow the voice](docs/assets/hero_podcast_clip.gif) |
+| [report](docs/assets/hero_data_shock.report.json) | [report](docs/assets/hero_tech_kinetic.report.json) | [report](docs/assets/hero_podcast_clip.report.json), voice made by a program, [CC0](examples/templates/podcast_clip/README.md) |
+
+```bash
+framecraft autopilot examples/templates/data_shock/brief.json --out out/data_shock
+framecraft autopilot examples/templates/tech_kinetic/brief.json --out out/tech_kinetic
+framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcast_clip
+```
+
+![The same clips edited twice. With the gates off: black opening, unreadable text, a strobe. With FrameCraft: all three pass](docs/assets/gates_off_vs_on.png)
+
+The same clips and words, edited twice. On the left nobody checks, and three defects were planted; the gates stop that film. On the right is the film that FrameCraft assembles. Remake all of this with `python tools/render_hero_showcase.py`.
+
 **Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.3.1"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.4.0"
 ```
 
 `framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
@@ -21,7 +38,7 @@ FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, so
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.3.1"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.4.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -108,6 +125,8 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 | [image-keyframe-craft](framecraft/_skills/image-keyframe-craft/SKILL.md) | Making and fixing start and end frames |
 | [audio-mastering-vqa](framecraft/_skills/audio-mastering-vqa/SKILL.md) | Loudness and technical checks |
 | [viral-retention-eval](framecraft/_skills/viral-retention-eval/SKILL.md) | Structure gate and A/B tests |
+| [hook-lab](framecraft/_skills/hook-lab/SKILL.md) | Designing hooks and one-change variants before rendering |
+| [creator-visual-grammar](framecraft/_skills/creator-visual-grammar/SKILL.md) | Caption styles, transitions, colour, split screen |
 
 They are part of the package. Copy them into a folder that your agent reads; you name the folder, and files that exist are never overwritten:
 
@@ -133,9 +152,9 @@ framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 1. **Storyboard and hooks.** Copy `examples/brief.json`. Write `picture` and `cause` for each shot. One film is made from the first hook; `--ab` makes both. Two hooks need the same length; change one thing between them. Shots without an `id` get one, and the complete brief is written to `brief.json` in the output folder: go on from that file, so that finished clips stay with their shot when you reorder. With `--template`, `--llm` lets a local model draft the texts. Result: `storyboard.json`.
 2. **Schedule and budget.** The critical path, the lanes and the credits are planned. A plan above `budget_credits` stops here. Times are planning values.
 3. **Engines and shots.** `kind` is `fx`, `scene3d` or `video`; `engine: "auto"` takes the first engine that accepts the job. CPU engines render at once. Others need `--submit`. If a clip is missing, the run ends with `WAITING` and names the file. Put it there and run the same command again. Clips from outside may have any size and frame rate; they are cut and converted to the film.
-4. **Look.** Per shot: `card`, `card_position`, `card_style` (`edge_band`, `clean_shadow`, `box`), `card_motion` (`rise`), `enter` (`cut`, `punch`, `dip`).
+4. **Look.** Per shot: `card`, `card_position`, `card_style` (`edge_band`, `clean_shadow`, `box`, `outline`), `card_size`, `card_motion` (`rise`), `enter` (`cut`, `punch`, `dip`) or `transition`. For the film: `look`. See [Creator look](#creator-look).
 5. **Sound.** Give your mix in `audio`, or a placeholder score with a hit on every cut is made. Your mix has to be as long as the film, within 0.1 s: narration is never cut off in silence. Set `audio_loop` only for background music. Each variant has its own `master_A.wav`, `master_B.wav`. The master is set to -14 LUFS and measured after AAC encoding.
-6. **Quality gates.** Every film is measured: format, black, duplicate and static frames, frozen background, loudness, true peak, mono, hook motion, rhythm, sync, contrast of three layers. Look at `report_A.png`.
+6. **Quality gates.** Every film is measured: format, black, duplicate and static frames, frozen background, flashes, the opening, loudness, true peak, mono, hook motion, rhythm, sync, contrast of three layers. Look at `report_A.png`.
 7. **Rules and red team.** Titles, cards and every platform text go through your YAML rules. The rule file is tested against its own evasion cases.
 8. **Package or publish.** `provenance.json` is written first. In a commercial brief (`intended_use`, the default) any asset whose commercial use is `forbidden` or `unknown` stops here with `RIGHTS_BLOCKED`. The default ends with `HOLD`: package ready, nothing sent. Watch the film at full size, then repeat with `--approve-publish` if you want to send it.
 
@@ -197,6 +216,24 @@ Without a brief:
 framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json
 framecraft subtitles words.json --out subtitles --size 1080x1920
 ```
+
+## Creator look
+
+New in v1.4.0. Every field is optional; a brief without them gives the same film and keeps its finished clips.
+
+```bash
+framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json --caption-style bold_pop
+framecraft hooks examples/brief.json --axes axes.json --out variants
+framecraft hook-gate film.mp4 --timeline film.timeline.json
+framecraft compose split talk.mp4 chart.png --out half.mp4 --seconds 3
+```
+
+- **Captions.** `"captions": {"preset": "bold_pop"}`: a hard outline (`backing: "outline"`), and the spoken word grows for a moment (`word_motion: "pop"`). `second_line` of a voice segment adds a second language that stands still. Every frame of the encoded film has to reach WCAG 4.5, also while a word is large.
+- **Transitions.** `"transition": {"kind": "flash", "frames": 6}` on the shot that begins: `flash`, `zoom`, `whip`, `dissolve`, `slide`, 2 to 12 frames. Length, cuts and sound stay where they are. `dissolve` and `slide` need more frames of the clip before; if there are none, the run stops and nothing is held.
+- **Look.** `"look": {"lut": "warm_film", "grain": 1.0}`: `warm_film`, `cool_tech`, `mono` or your own `.cube`, and grain up to 3. A still picture under grain is still found by the gates.
+- **Two pictures in one.** `compose pip` and `compose split` make an ordinary clip. A picture in it gets a slow push-in, recorded as `motion_evidence: "synthetic"` in `provenance.json`.
+- **Hooks.** `hooks` writes one brief per variant: the control against one single change. `hook-gate` fails a black opening and warns about late or dense text, a late voice and a silent first second. The limits of the warnings are `UNVERIFIED`.
+- **Flashes.** More than three in one second fail the film (`FLASH_LIMIT`, after WCAG 2.3.1).
 
 ## From one film to many posts
 
