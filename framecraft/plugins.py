@@ -1,8 +1,10 @@
-"""Plugins of other packages, found through entry points. Three groups:
+"""Plugins of other packages, found through entry points. Five groups, described in docs/PLUGINS.md:
 
   framecraft.backends     an instance of framecraft.backends.registry.Backend whose cls is your RenderBackend class
   framecraft.tts          a TTSProvider class that needs no arguments
   framecraft.publishers   a SocialPublisher class
+  framecraft.sources      a MediaSource class; what it says about a licence never clears a film
+  framecraft.exporters    an Exporter class
 
 The name of the entry point is the name in briefs and has to equal the attribute name of the class. A plugin never replaces something that exists:
 a name that is taken, or that two packages want, is reported and left out. Loading a plugin runs its code, so install only what you trust.
@@ -19,7 +21,7 @@ from typing import Literal
 
 from framecraft.backends.base import SAFE_ID
 
-GROUPS = ("framecraft.backends", "framecraft.tts", "framecraft.publishers")
+GROUPS = ("framecraft.backends", "framecraft.tts", "framecraft.publishers", "framecraft.sources", "framecraft.exporters")
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,13 @@ def _table(group: str) -> tuple[dict, set[str], type]:
     if group == "framecraft.tts":
         from framecraft.audio.tts import PROVIDERS, TTSProvider
         return PROVIDERS, {"auto", "prerecorded"}, TTSProvider
+    if group == "framecraft.sources":
+        from framecraft.sources.base import SOURCES, MediaSource
+        return SOURCES, {"source", "pexels", "pixabay"}, MediaSource
+    if group == "framecraft.exporters":
+        from framecraft.export.base import Exporter
+        from framecraft.export.bundle import EXPORTERS
+        return EXPORTERS, set(), Exporter
     from framecraft.publish.base import SocialPublisher
     from framecraft.publish.platforms import PLATFORMS
     return PLATFORMS, {"all"}, SocialPublisher

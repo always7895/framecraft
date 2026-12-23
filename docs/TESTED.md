@@ -29,6 +29,12 @@
 | `examples/templates/` and the films of the README | Briefs are checked, not rendered | Windows 11: all three pass every gate, reports in `docs/assets/` | |
 | `.cube` files of other makers | | not recorded | Tables written by the tests |
 | `postiz` | | Never used with a real server | Fake server |
+| `trim-silence` | Ubuntu, Windows, macOS; new in v1.4.1, no run on record yet | Windows 11, generated film and tones, 24 and 29.97 fps; no real recording of a voice | |
+| `export`: the files | Ubuntu, Windows, macOS; new in v1.4.1, no run on record yet | Windows 11. By hand, once: `.otio` opened by OpenTimelineIO 0.18.1, `.fcpxml` valid under the DTD of version 1.10 | Read back, every cut computed again |
+| `export`: import into Premiere Pro | | not recorded | |
+| `export`: import into DaVinci Resolve, `.otio` and `.fcpxml` | | not recorded | |
+| `export`: import into Final Cut Pro | | not recorded | |
+| Source and exporter plugins | Ubuntu, Windows, macOS; new in v1.4.1, no run on record yet | Windows 11 | Small test packages; no `yt-dlp` or CapCut plugin was tried |
 
 "Run in CI" describes what `.github/workflows/ci.yml` does on every push. See the Actions tab for the current result.
 
@@ -61,5 +67,11 @@
 | `examples/templates/` 與 README 展示片 | 只檢查企劃，不算圖 | Windows 11：三支皆通過全部閘門，報告在 `docs/assets/` | |
 | 第三方 `.cube` 檔 | | 無紀錄 | 測試自行產生的表格 |
 | `postiz` | | 從未連過真實伺服器 | 假伺服器 |
+| `trim-silence` | Ubuntu、Windows、macOS；v1.4.1 新增，尚無執行紀錄 | Windows 11，程式產生的影片與純音，24 與 29.97 fps；沒有用過真人錄音 | |
+| `export`：檔案本身 | Ubuntu、Windows、macOS；v1.4.1 新增，尚無執行紀錄 | Windows 11。手動一次：`.otio` 由 OpenTimelineIO 0.18.1 開啟，`.fcpxml` 通過 1.10 版 DTD 驗證 | 讀回並重算每個切點 |
+| `export`：匯入 Premiere Pro | | 無紀錄（not recorded） | |
+| `export`：匯入 DaVinci Resolve，`.otio` 與 `.fcpxml` | | 無紀錄（not recorded） | |
+| `export`：匯入 Final Cut Pro | | 無紀錄（not recorded） | |
+| 素材來源與匯出格式插件 | Ubuntu、Windows、macOS；v1.4.1 新增，尚無執行紀錄 | Windows 11 | 小型測試套件；沒有試過 `yt-dlp` 或剪映插件 |
 
 「CI 實跑」指 `.github/workflows/ci.yml` 每次推送會做的事，目前結果請看 Actions 分頁。

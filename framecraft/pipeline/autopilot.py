@@ -46,6 +46,7 @@ from framecraft.qa import declarative_eval, hook_gate, structure_gate, visual_re
 from framecraft.schema.drama_bible import EpisodeSpec, SeriesBible, ShotSpec, check_series
 from framecraft.schema.provenance import Asset, IntendedUse, Provenance, Rights, combined
 from framecraft.sources import stock
+from framecraft.sources.base import Fetch, SourceError, fetch
 
 from .report import ErrorCode, Report, Stage, Status
 from .timing import resolve_timing
@@ -77,6 +78,7 @@ class BriefShot(Quiet):
     end: SourceRef | None = None
     source: SourceRef | None = None  # a finished clip; nothing is rendered
     stock_query: str = Field(default="", max_length=100)  # search Pexels and Pixabay for the clip instead of giving a source
+    fetch: Fetch | None = None      # or let a source plugin deliver it: {"plugin": NAME, "ref": what the plugin wants to know}
     camera: Literal["locked", "moving"] = "moving"  # locked: tripod or slide, a still background is only a warning
     card: str = ""
     card_position: Literal["top", "center", "bottom"] = "bottom"
@@ -86,15 +88,17 @@ class BriefShot(Quiet):
     enter: Literal["cut", "punch", "dip"] = "cut"
     transition: Transition | None = None  # instead of enter. dissolve and slide ask the shot before for a longer clip
     estimate_s: float | None = Field(default=None, gt=0)
-    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size"})
+    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size", "fetch"})
 
     @model_validator(mode="after")
     def _engine(self):
         known(self.engine, "auto", SOURCE)
-        if self.engine == SOURCE and not self.source and not self.stock_query:
-            raise ValueError("engine source needs a source file or a stock_query")
+        if self.engine == SOURCE and not (self.source or self.stock_query or self.fetch):
+            raise ValueError("engine source needs a source file, a stock_query or fetch")
         if self.stock_query and (self.source or self.engine not in ("auto", SOURCE)):
             raise ValueError("stock_query finds the clip, so source and another engine do not apply")
+        if self.fetch and (self.source or self.stock_query or self.engine not in ("auto", SOURCE)):
+            raise ValueError("fetch delivers the clip, so source, stock_query and another engine do not apply")
         if any(x and x.in_s for x in (self.start, self.end)):
             raise ValueError("in_s is for clips, not for keyframes")
         if self.transition and self.enter != "cut":
@@ -289,16 +293,18 @@ class Autopilot:
                           "height": self.b.height, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": s.params, **frames, **s.job})
 
     def find_stock(self) -> None:
-        """Clips for the shots with a stock_query, none of them twice in a film. Both hooks share one when they ask for the same."""
+        """Clips for the shots with a stock_query, none of them twice in a film, and those of source plugins. Both hooks share one when they ask for the same."""
         for k, s in self.shots.items():
-            if not s.stock_query:
+            if not (s.stock_query or s.fetch):
                 continue
             a = self.hooks.get("A")
-            if a and a.id in self.stock and s is self.hooks.get("B") and s.stock_query == a.stock_query:
+            if a and a.id in self.stock and s is self.hooks.get("B") and (s.stock_query, s.fetch) == (a.stock_query, a.fetch):
                 self.stock[k] = self.stock[a.id]
+            elif s.fetch:
+                self.stock[k] = fetch(s.fetch)
             else:
                 self.stock[k] = stock.fetch(s.stock_query, self.need(k) / self.b.fps, self.b.width, self.b.height,
-                                            used={c.rights["source_url"] for c in self.stock.values()})
+                                            used={c.rights.get("source_url", "") for c in self.stock.values()})
             self.sources[k] = self.stock[k].source
 
     def route(self) -> dict:
@@ -307,6 +313,8 @@ class Autopilot:
             self.find_stock()
         except stock.StockError as e:
             return {"status": Status.FAIL, "error_code": ErrorCode.STOCK_UNAVAILABLE, "detail": str(e)}
+        except SourceError as e:
+            return {"status": Status.FAIL, "error_code": ErrorCode.SOURCE_UNAVAILABLE, "detail": str(e)}
         for k, s in self.shots.items():
             if errors := [e for x in (self.sources.get(k), s.start, s.end) if x for e in x.errors()]:
                 raise BackendError(f"{k}: {'; '.join(errors)}")
@@ -330,7 +338,8 @@ class Autopilot:
                 self.twin[k] = a.id
             else:
                 self.jobs[k] = job
-        return {"status": Status.PASS, "engines": dict(self.engine), **({"stock": {k: c.rights["source_url"] for k, c in self.stock.items()}} if self.stock else {})}
+        found = {k: c.rights.get("source_url") or c.provider for k, c in self.stock.items()}
+        return {"status": Status.PASS, "engines": dict(self.engine), **({"stock": found} if found else {})}
 
     # ---------- 1 ----------
     def storyboard(self) -> dict:
@@ -542,13 +551,14 @@ class Autopilot:
         def add(asset_id: str, path: Path | None, role: str, origin: str, *, sha256: str = "", rights: dict | None = None, **facts) -> str:
             rights = rights or {}
             d = {"asset_id": asset_id, **rights} | ({k: x for k, x in declared[asset_id].model_dump().items() if x} if asset_id in declared else {})
-            if rights.get("commercial_use") == "forbidden":  # such as nc_restricted of a workflow: a second declaration does not lift it
+            if rights.get("commercial_use") == "forbidden":  # such as nc_restricted of a workflow, or a source plugin: a second declaration does not lift it
                 d["commercial_use"] = "forbidden"
             new = Asset(**d, sha256=sha256 or sha256_file(path), role=role, origin=origin,
                         retrieved_at=datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds") if path else "", **facts)
             if asset_id in assets and assets[asset_id].sha256 != new.sha256:
                 raise ValueError(f"asset_id {asset_id} is used for two different files")
-            assets.setdefault(asset_id, new)
+            if asset_id not in assets or new.commercial_use == "forbidden":  # one name for two uses of a file: the stricter answer stays
+                assets[asset_id] = new
             return asset_id
 
         def clip(k: str) -> str:

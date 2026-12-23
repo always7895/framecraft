@@ -22,7 +22,7 @@ framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcas
 **請從 tag 安裝 `framecraft-studio`，不要從 PyPI 裝 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.4.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.4.1"
 ```
 
 `framecraft-studio` 還沒有上架 PyPI，專案名稱待開通。在那之前，本文所有指令都從 GitHub 安裝已標記版本的原始碼，需要 `git`。匯入名稱與指令是 `framecraft`。`framecraft doctor` 會找出混裝並列出修復指令。
@@ -38,7 +38,7 @@ FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.4.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.4.1"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -255,6 +255,21 @@ framecraft analytics studio.csv --variant A=VIDEO_ID --variant B=VIDEO_ID --out 
 
 以上工具都不預測觀看數。
 
+## 剪掉停頓，再到剪輯軟體接手
+
+v1.4.1 新增。離線、純 CPU，不需要其他套件。
+
+```bash
+framecraft trim-silence talk.mp4 --out talk --words words.json
+framecraft export talk/timeline.json --out for-editor --voice talk/audio.wav --words talk/words.json
+framecraft export out/film/film_A.timeline.json --out for-editor
+```
+
+- **`trim-silence`** 依響度找出停頓（`--threshold-db`、`--min-silence`、`--pad`）。畫面、聲音與 `words.json` 共用同一份保留幀清單，所以字幕仍對準每個字。字絕不會被切掉，比門檻小聲也一樣，只會移動。`timeline.json` 對原片做出相同的剪接，可交給 `assemble` 與 `export`。它聽的是響度，不是人聲：大聲的雜音算有聲，小聲的人請調低門檻。
+- **`export`** 輸出 `.otio`（Premiere Pro、DaVinci Resolve）與 `.fcpxml` 1.10（Final Cut Pro、DaVinci Resolve）：切點、素材入點，旁白、音樂、音效各自一軌 WAV，旁邊附 `.srt`。只有混音母帶時會拒絕。autopilot 影片的分軌與字詞會自動找到。
+- **路徑** 一律相對：片段複製進資料夾，整包可以搬走，任何檔案都不含你電腦的路徑。`--absolute-paths` 不複製，改寫完整路徑。
+- **不是無損副本。** 字卡、字幕樣式、轉場、調色、顆粒與混音都帶不過去，`export_report.json` 的 `lost` 逐項列出。三套軟體都還沒有實機匯入的紀錄，見 [docs/TESTED.md](docs/TESTED.md)。
+
 ## 一鍵發佈多平台
 
 ```bash
@@ -391,7 +406,7 @@ framecraft structure --matrix examples/hook_axes.json
 
 ## 插件
 
-其他套件可在自己的 `pyproject.toml` 以 entry points 加入引擎、人聲與平台，不必手動登記。
+其他套件可在自己的 `pyproject.toml` 以 entry points 加入引擎、人聲、平台、素材來源與匯出格式，不必手動登記。
 
 ```toml
 [project.entry-points."framecraft.backends"]
@@ -400,9 +415,15 @@ my-engine = "my_package:ENGINE"      # framecraft.backends.registry 的 Backend(
 my-voice = "my_package:MyVoice"      # TTSProvider 類別
 [project.entry-points."framecraft.publishers"]
 my-platform = "my_package:MyPlatform"  # SocialPublisher 類別
+[project.entry-points."framecraft.sources"]
+my-clips = "my_package:MyClips"      # MediaSource 類別，供有 "fetch" 的鏡頭使用
+[project.entry-points."framecraft.exporters"]
+my-format = "my_package:MyFormat"    # Exporter 類別，供 framecraft export --to my-format 使用
 ```
 
 名稱必須等於類別的 `name`。插件不會取代既有項目：名稱已被占用，或有兩個套件搶同名，都不採用。`framecraft doctor` 會列出每個插件、所屬套件，以及未採用的原因。`--platforms all` 會包含插件的平台。插件以你的權限執行，只安裝可信的套件。
+
+**素材來源插件永遠不能替素材放行。** 它自稱可商用時，FrameCraft 一律記為 `unknown`，商用影片以 `RIGHTS_BLOCKED` 停下，直到你自己在 `assets` 申報。`forbidden` 永不解除。介面說明，以及 `yt-dlp` 與剪映插件的規則：[docs/PLUGINS.md](docs/PLUGINS.md)。
 
 ## 與其他專案比較
 

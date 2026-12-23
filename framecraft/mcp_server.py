@@ -177,12 +177,12 @@ class Workspace:
         from framecraft.pipeline.autopilot import Autopilot, Brief, from_template
 
         class Plan(Autopilot):
-            """The offline stages only: no speech program, no stock search, no rendering."""
+            """The offline stages only: no speech program, no stock search, no source plugin, no rendering."""
             def speak(self):
                 return {}
 
             def find_stock(self):
-                self.sources |= {k: None for k, s in self.shots.items() if s.stock_query}
+                self.sources |= {k: None for k, s in self.shots.items() if s.stock_query or s.fetch}
 
             def clip(self, k):
                 return self.out / "clips" / f"{k}.mp4"

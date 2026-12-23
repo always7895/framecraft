@@ -2,6 +2,24 @@
 
 ## 繁體中文
 
+### v1.4.1
+
+- `framecraft trim-silence`：以能量法（NumPy 與 FFmpeg，無語音模型）剪掉停頓，門檻、最短停頓與保留邊界可調。影片、音軌、`words.json` 與 `timeline.json` 共用同一份幀級保留清單。字絕不切掉，文字與長度不變，只移動時間。變動幀率或旋轉的手機影片會先整理成 `steady.mp4`。
+- `framecraft export`：匯出 OpenTimelineIO（`.otio`）與 FCPXML 1.10（`.fcpxml`），只用標準函式庫。內容為切點、素材入點、旁白／音樂／音效分軌 WAV 與 `.srt`；只有混音母帶時拒絕。預設把片段複製進資料夾並寫相對路徑，`--absolute-paths` 才寫完整路徑。
+- 每次匯出都寫 `export_report.json`：`lost` 列出帶不過去的項目，`lossless` 固定為 `false`，三套軟體的實機匯入標為 `not recorded`。
+- 插件新增 `framecraft.sources` 與 `framecraft.exporters`，共五組。鏡頭可用 `"fetch": {"plugin": "...", "ref": "..."}` 由來源插件取得片段；失敗時代碼為 `SOURCE_UNAVAILABLE`。
+- 權利硬邊界：來源插件自報 `allowed` 一律記為 `unknown`，只有你在 `assets` 申報才放行；`forbidden` 永不解除。
+- 新文件 `docs/PLUGINS.md`：介面、`yt-dlp` 插件的安全規格、剪映／CapCut 接軌方式。
+- 新欄位 `BriefShot.fetch`，未使用時不寫入檔案；已完成片段的快取鍵不變。
+
+誠實限制
+
+- 沒有在 Premiere Pro、DaVinci Resolve 或 Final Cut Pro 實際匯入過。檔案依公開 schema 與 DTD 檢查。
+- `trim-silence` 只看響度，分不出人聲與噪音，也不移除呼吸聲與贅字。`words.json` 的時間若是估算的，被字蓋住的停頓會保留，報告會寫出秒數。
+- autopilot 的佔位配樂把底樂與切點重音放在同一個檔案，匯出時整軌算音樂。
+- 片段會複製一份，長片需要相同的磁碟空間。攝影機寫入時間碼的片段，匯出一律從 0 起算。
+- 引擎與人聲插件自報的授權仍照原樣記錄；硬邊界只管來源插件。
+
 ### v1.4.0
 
 - 字幕：`backing: "outline"`（不透明的硬邊外框）與 `word_motion: "pop"`（正在唸的字短暫放大，每一級都以真正字級重新光柵化）。兩者合稱 preset `bold_pop`，可寫在 `captions`，或用 `framecraft assemble --caption-style bold_pop`。旁白段落的 `second_line` 加上靜態的第二語言。
@@ -136,6 +154,24 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v1.4.1
+
+- `framecraft trim-silence`: cuts pauses by loudness (NumPy and FFmpeg, no speech model), with an adjustable threshold, shortest pause and padding. Film, sound, `words.json` and `timeline.json` come from one list of kept frames. A word is never cut: text and length stay, only its time moves. Films from phones with a changing frame rate or a rotation flag are straightened into `steady.mp4` first.
+- `framecraft export`: OpenTimelineIO (`.otio`) and FCPXML 1.10 (`.fcpxml`), written with the standard library. It hands over cuts, in points, voice-over, music and effects as separate WAV tracks, and an `.srt`; a finished mix is refused. Clips are copied into the folder and named by relative paths; only `--absolute-paths` writes full ones.
+- Every export writes `export_report.json`: `lost` lists what does not come along, `lossless` is always `false`, and the import into the three programs is marked `not recorded`.
+- Plugins have two new groups, `framecraft.sources` and `framecraft.exporters`, five in all. A shot with `"fetch": {"plugin": "...", "ref": "..."}` gets its clip from a source plugin; a failure has the code `SOURCE_UNAVAILABLE`.
+- Hard limit on rights: a source plugin that says `allowed` is recorded as `unknown`, and only your own entry in `assets` clears the clip. `forbidden` is never lifted.
+- New document `docs/PLUGINS.md`: interfaces, safety rules for a `yt-dlp` plugin, and how to connect CapCut.
+- New field `BriefShot.fetch`, written only when used; the cache keys of finished clips stay the same.
+
+Known limits
+
+- Nothing was imported into Premiere Pro, DaVinci Resolve or Final Cut Pro yet. The files are checked against the published schemas and the DTD.
+- `trim-silence` hears loudness only. It cannot tell a voice from noise and removes neither breaths nor filler words. When the times in `words.json` are estimated, pauses under a word stay, and the report says how many seconds.
+- The placeholder score of autopilot holds the music and the hits on the cuts in one file; the export counts all of it as music.
+- Clips are copied, so a long film needs the same space again. Clips with a camera time code are exported as if they started at 0.
+- What engine and voice plugins say about a licence is still recorded as it is; the hard limit is for source plugins.
 
 ### v1.4.0
 
