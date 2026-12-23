@@ -5,6 +5,8 @@ external      your own command, from FRAMECRAFT_TTS_COMMAND: a JSON list such as
 kokoro        Kokoro-82M in a separate Python environment, FRAMECRAFT_KOKORO_PYTHON
 silent        silence of a plausible length, for tests and layout
 
+Other packages add voices through the entry point group framecraft.tts, see framecraft/plugins.py.
+
 Both settings can also stand in voice.json in the folder FRAMECRAFT_STATE_DIR (~/.framecraft), as tts_command and kokoro_python. They are never read
 from a brief: a brief may come from somebody else, and a command in it would run on your machine.
 """
@@ -175,3 +177,6 @@ class SilentStubTTSProvider(TTSProvider):
             f.setsampwidth(2)
             f.setframerate(RATE)
             f.writeframes(bytes(2 * round(speech_seconds(text, speed) * RATE)))
+
+
+PROVIDERS: dict[str, type[TTSProvider]] = {c.name: c for c in (ExternalCLITTSProvider, KokoroSubprocessTTSProvider, SilentStubTTSProvider)}

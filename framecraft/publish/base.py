@@ -22,6 +22,7 @@ from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
+from framecraft import plugins
 from framecraft.backends.base import Strict
 from framecraft.backends.comfy_remote import _NoRedirect
 from framecraft.media import atomic_write_json, probe, sha256_file
@@ -69,6 +70,7 @@ class Meta(Strict):
     @model_validator(mode="after")
     def _known(self):
         from .platforms import PLATFORMS
+        plugins.load()
         if bad := self.overrides.keys() - PLATFORMS.keys():
             raise ValueError(f"overrides for unknown platforms {sorted(bad)}")
         return self

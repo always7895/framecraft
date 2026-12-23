@@ -1,6 +1,7 @@
 """The one list of backends: where they run, what they need and what they can deliver. Names in briefs, storyboards and jobs are checked here.
 
-Importing this module loads no backend. To add your own, put a Backend into BACKENDS before you load a brief.
+Importing this module loads no backend. Other packages add theirs through the entry point group framecraft.backends, see framecraft/plugins.py.
+In a program of your own you can also put a Backend into BACKENDS before you load a brief.
 """
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from framecraft import plugins
 from framecraft.media import find_tool
 
 Use = Literal["allowed", "forbidden", "unknown"]
@@ -33,8 +35,8 @@ _COMFY = {"wan": _WAN, "ltx": Model(32, 8), "cogvideox": Model(16, 4)}
 
 @dataclass(frozen=True)
 class Backend:
-    module: str
-    cls: str
+    module: str             # inside framecraft.backends; unused when cls is a class
+    cls: str | type
     runs: str
     needs: str
     lane: str = ""          # jobs in the same lane wait for each other; empty: its own lane
@@ -50,6 +52,8 @@ BACKENDS: dict[str, Backend] = {
     "colab": Backend("colab", "ColabBackend", "cloud", "a Google account", estimate_s=1200, models={"wan": _WAN}, commercial_use="allowed"),
     "comfy_remote": Backend("comfy_remote", "ComfyRemoteBackend", "cloud", "FRAMECRAFT_COMFY_URL", estimate_s=420, models=_COMFY),
     "comfy_local": Backend("comfy_local", "ComfyLocalBackend", "local", "a running ComfyUI", "local_gpu", 600, models=_COMFY),
+    # Your own workflow says what it renders, so there is no model family here. It may run on this machine, so it shares the lane of the local GPU.
+    "custom": Backend("comfy_custom", "ComfyCustomBackend", "cloud or local", "FRAMECRAFT_COMFY_URL or a running ComfyUI, and an exported workflow", "local_gpu", 600),
     "diffusers_local": Backend("diffusers_local", "DiffusersLocalBackend", "local", "torch and diffusers", "local_gpu", 900,
                                models={**_COMFY, "hunyuan": Model(16, 4)}),
     "blender_local": Backend("blender_local", "BlenderLocalBackend", "local", "Blender", "local", 1800, commercial_use="allowed"),
@@ -62,6 +66,7 @@ SOURCE = "source"  # not a backend: the shot is a finished clip that somebody pr
 
 def known(name: str, *extra: str) -> str:
     """Return the name, or raise ValueError with the choices."""
+    plugins.load()
     if name not in BACKENDS and name not in extra:
         raise ValueError(f"unknown engine {name}; choose {', '.join([*extra, *BACKENDS])}")
     return name
@@ -85,7 +90,8 @@ def native(backend: str, kind: str, params: dict, frames: int, fps: int) -> tupl
     rate = fps if not rates or fps in rates else min(rates, key=lambda r: abs(r - fps))
     need = -(-frames * rate // fps)
     family = model(backend, params) if kind == "video" else None
-    step = family.step if family else 1
+    own = params.get("frame_step") if kind == "video" else None  # engine custom: the workflow knows its rule, we do not
+    step = family.step if family else own if type(own) is int and own > 0 else 1
     return (need + step - 2) // step * step + 1 if step > 1 else need, rate
 
 
@@ -103,7 +109,9 @@ def ready(name: str) -> bool | None:
 
 def backend(name: str, out: Path):
     known(name)
-    cls = getattr(importlib.import_module(f"framecraft.backends.{BACKENDS[name].module}"), BACKENDS[name].cls)
+    cls = BACKENDS[name].cls
+    if isinstance(cls, str):
+        cls = getattr(importlib.import_module(f"framecraft.backends.{BACKENDS[name].module}"), cls)
     if name == "flow":
         from framecraft.backends.flow import FlowGate
         return cls(FlowGate(out / "flow_state.json"))

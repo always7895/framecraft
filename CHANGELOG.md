@@ -10,6 +10,11 @@
 - `mode: "karaoke"` 字卡：逐詞高亮，兩種字色在編碼後都必須達到 WCAG 4.5。
 - 人聲出現時以 `sidechaincompress` 壓低底樂，母帶 -14 LUFS、最高 -2 dBTP，並回報實測壓低量。
 - `framecraft subtitles` 匯出 `.srt` 與 `.ass`；`framecraft assemble` 新增 `--voice` 與 `--words`；`doctor` 列出選用的語音程式。
+- `framecraft autopilot --topic`：由 OpenAI 相容的語言模型寫出關於主題的完整企劃，經格式與時間軸檢查。未設定模型或回答不能用時，以明確代碼停止，不會改用示範分鏡。
+- 鏡頭可寫 `stock_query`：從 Pexels 或 Pixabay 抓取符合方向與長度的影片，快取在本機，並把供應商、頁面、作者、授權與 `caveat` 寫進 `provenance.json`。
+- 引擎 `custom`：執行任何從 ComfyUI 匯出的 API 工作流，以 `bind` 指定要填入的欄位，送出前以 `/object_info` 查缺少的節點。`examples/comfy_workflows/` 有兩份範本。
+- 插件：套件可用 entry points `framecraft.backends`、`framecraft.tts`、`framecraft.publishers` 加入引擎、人聲與平台，`doctor` 會列出。
+- `assets` 的申報改為補充已知的授權資料，不再整筆取代；`nc_restricted` 的工作流不能靠申報放行。
 
 ### v1.1.0
 
@@ -69,6 +74,11 @@
 - Cards with `mode: "karaoke"` highlight the spoken word. Both text colours have to reach WCAG 4.5 after encoding.
 - Music steps back under a voice with `sidechaincompress`; the master is -14 LUFS and at most -2 dBTP, and the measured reduction is reported.
 - `framecraft subtitles` writes `.srt` and `.ass`; `framecraft assemble` has `--voice` and `--words`; `doctor` lists the optional speech programs.
+- `framecraft autopilot --topic`: an OpenAI-compatible language model writes a complete brief about a subject, checked against the format and the timing. Without a model, or with an answer that cannot be used, it stops with a clear code and never uses the sample storyboard instead.
+- Shots can have a `stock_query`: footage from Pexels or Pixabay with the right orientation and length, cached on this machine, with provider, page, creator, licence and `caveat` in `provenance.json`.
+- Engine `custom` runs any API workflow exported from ComfyUI. `bind` names the inputs to fill in, and `/object_info` finds missing nodes before anything is sent. Two samples are in `examples/comfy_workflows/`.
+- Plugins: packages add engines, voices and platforms through the entry points `framecraft.backends`, `framecraft.tts` and `framecraft.publishers`; `doctor` lists them.
+- A declaration in `assets` now adds to what is known about a licence instead of replacing all of it, and cannot clear a workflow marked `nc_restricted`.
 
 ### v1.1.0
 

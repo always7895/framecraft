@@ -44,7 +44,8 @@ framecraft autopilot --demo --out out/demo
 | `external` 人聲、faster-whisper 時間 | | Windows 11，中英短句 | 替身 |
 | `kokoro` 人聲 | | 無紀錄 | 替身套件 |
 | `manim`、`blender_local`、`diffusers_local` | | 無紀錄 | 替身程式 |
-| `comfy_remote`、`comfy_local`、`local_llm_router` | | 無紀錄 | 假伺服器 |
+| `comfy_remote`、`comfy_local`、`custom`、`local_llm_router` | | 無紀錄 | 假伺服器 |
+| `--topic`、Pexels、Pixabay | | 無紀錄 | 假伺服器；從未用真實金鑰執行 |
 | `colab` | | 無紀錄 | 只產生並檢查筆記本，沒有執行 |
 | `flow` | | 無紀錄 | 假傳輸層；Flow 沒有公開 API |
 | `youtube_shorts`、`tiktok`、`instagram_reels`、`x_video` | | 從未用真實帳號發布 | 4 個官方 API mock 測試通過 |
@@ -113,7 +114,10 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 framecraft autopilot examples/brief.json --out out/orbit
 framecraft autopilot examples/brief.json --ab --out out/orbit
 framecraft autopilot --template "How rivers bend" --out out/rivers
+framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 ```
+
+`--topic` 會請語言模型寫出關於該主題的分鏡，見[從主題到影片](#從主題到影片)。
 
 `--template` 只是把你的標題套進示範分鏡，讓你有一份 `brief.json` 可以改。**它不會做出關於該主題的影片**，產物也不能送出。
 
@@ -135,6 +139,31 @@ framecraft autopilot --template "How rivers bend" --out out/rivers
 ```json
 "assets": [{"asset_id": "shot-02", "license_id": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/", "creator": "...", "source_url": "...", "commercial_use": "allowed", "attribution": "..."}]
 ```
+
+## 從主題到影片
+
+v1.1.0 之後新增。`--topic` 需要一個 OpenAI 相容伺服器：OpenAI、OpenRouter、Ollama、LM Studio、llama.cpp 或 vLLM。
+
+| 變數 | 說明 |
+|---|---|
+| `FRAMECRAFT_LLM_BASE_URL` | 以 `/v1` 結尾的位址，例如 Ollama 為 `http://127.0.0.1:11434/v1`。連到其他機器必須用 https |
+| `FRAMECRAFT_LLM_MODEL` | 該伺服器上的模型名稱 |
+| `FRAMECRAFT_LLM_API_KEY` | 伺服器在本機時不需要 |
+| `PEXELS_API_KEY`、`PIXABAY_API_KEY` | 選用，抓素材庫影片。有一個就夠，先問 Pexels |
+
+- **企劃。** 模型寫標題、鉤子、鏡頭、字卡、旁白與搜尋詞。FrameCraft 以固定格式讀取並檢查，再寫成 `brief.json`；檔案、權利、引擎與發布設定都不能由模型決定。不能用的回答會退回重寫一次，之後以 `LLM_BAD_JSON` 或 `LLM_BAD_PLAN` 停止；其他代碼為 `LLM_NOT_CONFIGURED` 與 `LLM_REQUEST_FAILED`。絕不拿示範分鏡充數。
+- **畫面。** 有素材庫金鑰時，鏡頭是搜尋到的影片。沒有時是程式畫的特效配上模型寫的文字，不是該主題的實景。該語言有設定人聲時才會用旁白。
+- **要檢查。** 模型會寫錯事實。請先讀 `brief.json`、改好再執行那一份。`--topic` 不接受 `--approve-publish`，輸出資料夾已有 `brief.json` 時也會拒絕。
+
+自己寫的企劃也能用素材庫，取代 `source`：
+
+```json
+{"picture": "Waves break on rocks", "cause": "Wind drives the swell", "seconds": 3, "stock_query": "ocean waves rocks"}
+```
+
+片段會符合影片的直橫方向，長度也夠該鏡頭使用；同一支影片不會重複用同一段。它與你自己的片段走同一套轉檔。環境變數有金鑰即可，不需要 `--submit`。搜尋結果與片段存在狀態資料夾的 `stock`，重跑不必連網；刪除該資料夾就會重新搜尋。遇到流量限制（HTTP 429）會等候後重試。找不到合適片段時以 `STOCK_UNAVAILABLE` 停止。
+
+供應商、頁面、作者、授權與 `caveat`（注意事項）都寫進 `provenance.json`。兩家授權都允許商用，但可辨識的人物、品牌與私人財產並未取得許可，請逐段看過。要排除某段，在 `assets` 為該鏡頭申報 `"commercial_use": "forbidden"`。腳架拍攝的素材可能需要 `"camera": "locked"`。
 
 ## 旁白與逐詞字幕
 
@@ -204,6 +233,7 @@ framecraft publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_
 | `colab` | 雲端 | 不需要 | 寫出填好參數的 `.ipynb`，放上 Drive 後 Run all | Google 帳號 |
 | `comfy_remote` | 雲端或自有主機 | 不需要 | 上傳首尾幀、送工作流、取回 PNG、編碼 | https 端點 |
 | `comfy_local` | 本機 | 需要 | 同上；佇列有別人的工作時拒絕插隊 | 執行中的 ComfyUI 與模型 |
+| `custom` | 雲端或本機 | 視情況 | 先查伺服器缺哪些節點，再執行你從 ComfyUI 匯出的任何工作流 | ComfyUI 與 API 匯出檔 |
 | `diffusers_local` | 本機 | 建議；`offload: cpu` 可不用但很慢 | 獨立行程執行 Wan 2.1、LTX-Video、HunyuanVideo、CogVideoX | torch、diffusers |
 | `blender_local` | 本機 | 選用，預設 CPU | 與 Colab 筆記本同一份場景腳本；中斷可續算 | Blender |
 | `threejs` | 本機 CPU | 不需要 | 確定性 Three.js / GLSL，可載入 GLB | Chromium |
@@ -222,10 +252,26 @@ framecraft structure --matrix examples/hook_axes.json
 - `plan` 完全離線、不花點數，並一次列出所有問題；`submit` 才會真的算圖或花點數。
 - 3D 工作可在 `colab` 與 `blender_local` 之間切換，Wan 或 FLUX 工作可在 `colab`、`comfy_remote`、`comfy_local` 之間切換，同一份 job JSON 不必改。
 - `params.engine` 選 ComfyUI 影片引擎：`wan`（預設）、`ltx`、`cogvideox`（需另裝 `ComfyUI-CogVideoXWrapper`）。模型檔名不同時用 `params.files`。
+- `custom` 可執行任何 ComfyUI 工作流。`params.workflow` 是「Export (API)」匯出的檔案，`params.bind` 以 `"<節點編號>.inputs.<欄位>"` 指定 `prompt`、`seed`、`width`、`height`、`frames`、`image` 等值要填到哪裡。節點、欄位與型別錯誤在 `plan` 就會列出；缺少的節點類型在送出任何東西之前以 `/object_info` 查出。改了工作流或綁定會重新算圖。`params.rights` 設 `"nc_restricted": true` 會擋下商用影片。欄位說明與兩份範本：[examples/comfy_workflows](examples/comfy_workflows/README.md)。
 - 規則包：`general_creative`、`commercial_brand`、`short_drama`、`documentary`、`tech_explainer`，在 `framecraft/qa/rules/presets/`。複製一份就能改成自己的。
 - Flow 預設值（`FlowPolicy`，可調）來自單一帳號的觀察，不是官方承諾。
 - autopilot 依 `framecraft/backends/registry.py` 向各引擎要求它交得出來的長度與幀率，再把結果轉檔。
 - 選用套件：`ffmpeg`、`render`、`manim`、`diffusers`，例如 `pip install -e ".[manim]"`。
+
+## 插件
+
+其他套件可在自己的 `pyproject.toml` 以 entry points 加入引擎、人聲與平台，不必手動登記。
+
+```toml
+[project.entry-points."framecraft.backends"]
+my-engine = "my_package:ENGINE"      # framecraft.backends.registry 的 Backend("", MyBackend, "cloud", "MY_KEY")
+[project.entry-points."framecraft.tts"]
+my-voice = "my_package:MyVoice"      # TTSProvider 類別
+[project.entry-points."framecraft.publishers"]
+my-platform = "my_package:MyPlatform"  # SocialPublisher 類別
+```
+
+名稱必須等於類別的 `name`。插件不會取代既有項目：名稱已被占用，或有兩個套件搶同名，都不採用。`framecraft doctor` 會列出每個插件、所屬套件，以及未採用的原因。`--platforms all` 會包含插件的平台。插件以你的權限執行，只安裝可信的套件。
 
 ## 與其他專案比較
 
@@ -235,7 +281,7 @@ framecraft structure --matrix examples/hook_axes.json
 |---|---|---|
 | ComfyUI | 模型選擇最廣、視覺化節點圖 | 要把雲端、本機、程式化引擎排進同一計畫，並檢查成片 |
 | Remotion | 用 React 元件寫影片、版面精確 | 同片要混用生成畫面，並量測對比與聲音 |
-| MoneyPrinterTurbo | 主題直接變成素材庫旁白短片、網頁介面簡單、自帶發佈選項 | 要自己的鏡頭與 3D、硬閘與核准步驟 |
+| MoneyPrinterTurbo | 主題直接變成素材庫旁白短片、網頁介面簡單、自帶發佈選項 | 要有權利紀錄、自己的鏡頭與 3D、硬閘與核准步驟 |
 | ShortGPT | 腳本化短片與多語配音 | 同上，並需要逐幀精確組裝 |
 | Manim | 數學動畫 | 把 Manim 場景當成長片中的鏡頭 |
 | Three.js | 瀏覽器即時 3D | 要確定性逐幀輸出、聲音與打包 |
@@ -244,7 +290,7 @@ FrameCraft 沒有圖形編輯介面、沒有內建語音引擎，社群也小得
 
 ## 環境變數
 
-全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`FRAMECRAFT_STATE_DIR`（收據位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
+全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`FRAMECRAFT_STATE_DIR`（收據與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
 
 ## 測試與安全
 

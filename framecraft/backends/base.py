@@ -147,6 +147,10 @@ class RenderBackend(ABC):
         """What turns the job into pictures besides the job itself: a graph, recipe or script. Its hash is part of the cache key."""
         return None
 
+    def rights(self, job: JobSpec) -> dict[str, str] | None:
+        """License fields and model of the result for provenance.json. None: the engine list decides."""
+        return None
+
     @abstractmethod
     def plan(self, job: JobSpec) -> RenderResult:
         """Validate and describe the work. Never touches the network or spends credits."""

@@ -13,10 +13,12 @@ Plan first. `plan` is offline, free and lists every problem at once. `submit` sp
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 framecraft autopilot examples/brief.json --ab --out out/orbit
+framecraft autopilot --topic "How rivers bend" --out out/rivers
 framecraft publish --video out/orbit/film_A.mp4 --platforms all --meta examples/publish_meta.json --out out/orbit/publish
 ```
 
-1. Copy `examples/brief.json`. Write picture and cause for each shot. With two hooks change one thing between them. `--template` only puts a title on sample material; it is not a film about that subject.
+1. Copy `examples/brief.json`. Write picture and cause for each shot. With two hooks change one thing between them. `--template` only puts a title on sample material; it is not a film about that subject. `--topic` lets the model in `FRAMECRAFT_LLM_BASE_URL` plan one: check every fact in `brief.json` with the person, then run that file.
+   `stock_query` on a shot fetches footage from Pexels or Pixabay. Look at each clip for people, brands and property; the licence does not clear them.
 2. Run without `--submit` first. It plans, checks the budget and renders CPU shots only.
 3. WAITING names the missing clip. Run again with `--submit`, or put the clip there, then repeat the command. Go on from `brief.json` in the output folder: it holds the shot ids.
 4. FAIL has an `error_code` and a reason. Fix the brief or the shot, not the threshold.
@@ -38,6 +40,7 @@ framecraft publish --video out/orbit/film_A.mp4 --platforms all --meta examples/
 | Paid cloud video, start and end frame | flow (your own transport, Python only) |
 | No GPU at hand, one job at a time | colab |
 | Rented or own GPU server | comfy_remote |
+| A model or workflow of your own in ComfyUI | custom, see `examples/comfy_workflows/README.md` |
 | GPU in this machine | comfy_local or diffusers_local |
 | Exact 3D product or object | colab or blender_local, same job file |
 
@@ -50,12 +53,13 @@ framecraft plan colab job.json
 framecraft submit colab job.json --out jobs
 framecraft comfy-queue
 framecraft plan blender_local examples/job_scene3d.json
+framecraft plan custom examples/job_comfy_custom.json
 framecraft assemble timeline.json --out master.mp4
 ```
 
 1. Lock frames by hash; paste the output into `frames` of the job.
 2. Prompt = subject, one motion, its physical cause, camera, light. One motion per shot.
-3. Engine in `params.engine`: wan (4n+1 frames, size multiple of 16), ltx (8n+1, multiple of 32), cogvideox (4n+1, start frame only in Diffusers). Autopilot applies these rules itself.
+3. Engine in `params.engine`: wan (4n+1 frames, size multiple of 16), ltx (8n+1, multiple of 32), cogvideox (4n+1, start frame only in Diffusers). Autopilot applies these rules itself. For `custom` set `bind` and `frame_step`; ask for the licence of its models and enter it in `params.rights`, never on a guess.
 4. Several jobs: build `Task` objects, then `schedule()` and `verify_schedule()` from `framecraft/orchestration/cpm_dag.py`.
 5. View every frame of a take at full size before choosing the trim. Good motion often sits outside the planned range.
 6. Assemble. Cuts must cover the film without gaps, and no source frame is used twice.

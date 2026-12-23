@@ -44,7 +44,8 @@ The score of the demo is synthesized from its own cuts. Its sync result is there
 | Voice from `external`, times from faster-whisper | | Windows 11, short English and Chinese lines | Stand-ins |
 | Voice from `kokoro` | | not recorded | Stand-in package |
 | `manim`, `blender_local`, `diffusers_local` | | not recorded | Stand-in programs |
-| `comfy_remote`, `comfy_local`, `local_llm_router` | | not recorded | Fake servers |
+| `comfy_remote`, `comfy_local`, `custom`, `local_llm_router` | | not recorded | Fake servers |
+| `--topic`, Pexels, Pixabay | | not recorded | Fake servers; never used with a real key |
 | `colab` | | not recorded | Notebook is written and checked, not executed |
 | `flow` | | not recorded | Fake transport; Flow has no public API |
 | `youtube_shorts`, `tiktok`, `instagram_reels`, `x_video` | | never used with a live account | 4 official APIs, mock tests pass |
@@ -113,7 +114,10 @@ One command runs all eight. Each step says what you do and what you can check.
 framecraft autopilot examples/brief.json --out out/orbit
 framecraft autopilot examples/brief.json --ab --out out/orbit
 framecraft autopilot --template "How rivers bend" --out out/rivers
+framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 ```
+
+`--topic` asks a language model for a storyboard about your subject, see [From a subject to a film](#from-a-subject-to-a-film).
 
 `--template` puts your title on the sample storyboard, so you have a `brief.json` to work on. **It does not make a film about your subject**, and its result cannot be sent.
 
@@ -135,6 +139,31 @@ What you know about the rights of your files goes into the brief. The ids are th
 ```json
 "assets": [{"asset_id": "shot-02", "license_id": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/", "creator": "...", "source_url": "...", "commercial_use": "allowed", "attribution": "..."}]
 ```
+
+## From a subject to a film
+
+New after v1.1.0. `--topic` needs an OpenAI-compatible server: OpenAI, OpenRouter, Ollama, LM Studio, llama.cpp or vLLM.
+
+| Variable | Meaning |
+|---|---|
+| `FRAMECRAFT_LLM_BASE_URL` | Address ending in `/v1`, for example `http://127.0.0.1:11434/v1` for Ollama. Another machine needs https |
+| `FRAMECRAFT_LLM_MODEL` | Model name on that server |
+| `FRAMECRAFT_LLM_API_KEY` | Not needed for a server on this machine |
+| `PEXELS_API_KEY`, `PIXABAY_API_KEY` | Optional, for stock footage. One is enough; Pexels is asked first |
+
+- **Plan.** The model writes title, hooks, shots, cards, narration and search words. FrameCraft reads them into a fixed form, checks them and writes `brief.json`; files, rights, engines and publishing cannot come from the model. An answer that cannot be used is sent back once. After that the run stops with `LLM_BAD_JSON` or `LLM_BAD_PLAN`; other codes are `LLM_NOT_CONFIGURED` and `LLM_REQUEST_FAILED`. It never falls back to the sample storyboard.
+- **What you see.** With a stock key the shots are searched footage. Without one they are drawn effects under the texts of the model, not pictures of your subject. Narration is used when a voice for the language is set up.
+- **Check it.** A model gets facts wrong. Read `brief.json`, correct it, then run that file. `--topic` refuses `--approve-publish`, and refuses a folder that already holds a `brief.json`.
+
+Stock footage also works in your own brief, instead of `source`:
+
+```json
+{"picture": "Waves break on rocks", "cause": "Wind drives the swell", "seconds": 3, "stock_query": "ocean waves rocks"}
+```
+
+The clip has the orientation of the film and is long enough for the shot; no clip is used twice in a film. It goes through the same conversion as your own clips. A key in the environment is enough: no `--submit` is needed. Search answers and clips stay in `stock` in the state folder, so a second run needs no network; delete the folder to search again. Limits (HTTP 429) are waited for and retried. If nothing fits, the run stops with `STOCK_UNAVAILABLE`.
+
+Provider, page, creator, licence and a `caveat` go into `provenance.json`. Both licences allow commercial use, but recognizable people, brands and property are not cleared: look at every clip. To refuse one, declare `"commercial_use": "forbidden"` for the shot in `assets`. Footage from a tripod may need `"camera": "locked"`.
 
 ## Narration and karaoke captions
 
@@ -204,6 +233,7 @@ Fields of `meta.json`:
 | `colab` | cloud | no | Writes a filled-in `.ipynb`; upload to Drive, Run all | A Google account |
 | `comfy_remote` | cloud or own server | no | Uploads frames, runs the workflow, downloads PNG frames, encodes | An https endpoint |
 | `comfy_local` | this machine | yes | Same, and refuses to queue behind other people's jobs | A running ComfyUI with models |
+| `custom` | cloud or this machine | depends | Asks the server for missing nodes, then runs any workflow you exported from ComfyUI | A ComfyUI and an API export |
 | `diffusers_local` | this machine | recommended; `offload: cpu` works without one but is very slow | Runs Wan 2.1, LTX-Video, HunyuanVideo or CogVideoX in its own process | torch, diffusers |
 | `blender_local` | this machine | optional, CPU by default | Same scene script as the Colab notebook; resumes after an interruption | Blender |
 | `threejs` | local CPU | no | Deterministic Three.js / GLSL, loads GLB | Chromium |
@@ -222,10 +252,26 @@ framecraft structure --matrix examples/hook_axes.json
 - `plan` is offline and free, and reports every problem at once. Only `submit` renders or spends credits.
 - 3D jobs move between `colab` and `blender_local`, and Wan or FLUX jobs between `colab`, `comfy_remote` and `comfy_local`, with the same job JSON.
 - `params.engine` selects the ComfyUI video engine: `wan` (default), `ltx`, or `cogvideox` (needs `ComfyUI-CogVideoXWrapper`). `params.files` sets other model file names.
+- `custom` runs any ComfyUI workflow. `params.workflow` names the file from "Export (API)", `params.bind` says which inputs receive `prompt`, `seed`, `width`, `height`, `frames`, `image` and so on, as `"<node id>.inputs.<field>"`. Wrong nodes, fields and types are found by `plan`; missing node types are found with `/object_info` before anything is sent. A changed workflow or binding renders again. `params.rights` with `"nc_restricted": true` blocks a commercial film. Fields and two sample workflows: [examples/comfy_workflows](examples/comfy_workflows/README.md).
 - Rule presets: `general_creative`, `commercial_brand`, `short_drama`, `documentary`, `tech_explainer`, in `framecraft/qa/rules/presets/`. Copy one to start your own.
 - Flow defaults (`FlowPolicy`, adjustable) were observed on one account and are not a vendor promise.
 - Autopilot asks each engine for a length and frame rate it can deliver, from `framecraft/backends/registry.py`, and converts the result.
 - Extras: `ffmpeg`, `render`, `manim`, `diffusers`, for example `pip install -e ".[manim]"`.
+
+## Plugins
+
+A package can add engines, voices and platforms with entry points in its `pyproject.toml`. Nothing has to be registered by hand.
+
+```toml
+[project.entry-points."framecraft.backends"]
+my-engine = "my_package:ENGINE"      # Backend("", MyBackend, "cloud", "MY_KEY") from framecraft.backends.registry
+[project.entry-points."framecraft.tts"]
+my-voice = "my_package:MyVoice"      # a TTSProvider class
+[project.entry-points."framecraft.publishers"]
+my-platform = "my_package:MyPlatform"  # a SocialPublisher class
+```
+
+The name has to equal the `name` of the class. A plugin never replaces something that exists: a name that is taken, or used by two packages, is left out. `framecraft doctor` lists every plugin with its package and the reason when it is not used. `--platforms all` includes platforms of plugins. Plugins run with your rights, so install only what you trust.
 
 ## Compared with other projects
 
@@ -235,7 +281,7 @@ These projects are strong at what they were built for, and FrameCraft runs sever
 |---|---|---|
 | ComfyUI | Widest choice of models, visual node graphs | One plan over cloud, local and code engines, and gates on the finished film |
 | Remotion | Video as React components, precise layout | Generated footage in the same film, measured contrast and sound |
-| MoneyPrinterTurbo | Topic to narrated stock-footage short, simple web UI, own posting option | Your own shots and 3D, hard gates, an approval step |
+| MoneyPrinterTurbo | Topic to narrated stock-footage short, simple web UI, own posting option | Rights on record, your own shots and 3D, hard gates, an approval step |
 | ShortGPT | Scripted shorts and dubbing with voices | The same, and frame-exact assembly |
 | Manim | Mathematical animation | Manim scenes as shots of a larger film |
 | Three.js | Real-time 3D in the browser | Deterministic frames, sound and packaging |
@@ -244,7 +290,7 @@ FrameCraft has no graphical editor, no built-in speech engine and a much smaller
 
 ## Environment variables
 
-All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `FRAMECRAFT_STATE_DIR` (receipts), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `FRAMECRAFT_STATE_DIR` (receipts and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
 
 ## Tests and safety
 

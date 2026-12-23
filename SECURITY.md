@@ -17,9 +17,11 @@
 - 發佈時權杖與影片只送往程式內列出的官方網域；錯誤訊息會遮蔽權杖；使用者層級的 `receipts.json` 防止重複發布，內容只有平台、帳號代號、影片雜湊與貼文編號，沒有權杖。
 - `framecraft doctor` 只說權杖有沒有設定，從不顯示內容。YouTube refresh token 只送往 `oauth2.googleapis.com`。
 - 沒有任何瀏覽器自動化或繞過登入的發佈方式。
+- `--topic` 的模型回答只能填入文字、時間與特效；不能指定檔案、權利、引擎或發布。
+- 語言模型與素材庫的金鑰只從環境變數讀取，不從企劃讀取，也不出現在錯誤訊息或快取。素材只從 Pexels 與 Pixabay 的網域下載。
 - 模型回答視為不可信資料，必須通過格式檢查，且不能推翻規則。
 
-**你要負責的部分**：ComfyUI 自訂節點、GLB、Blender 檔與模型權重可能含有惡意內容，只用可信來源。不要把 ComfyUI 或本機 LLM 伺服器直接暴露到公開網路。
+**你要負責的部分**：插件（entry points）與別人給的 ComfyUI 工作流會以你的權限執行，只用可信來源。ComfyUI 自訂節點、GLB、Blender 檔與模型權重可能含有惡意內容，只用可信來源。不要把 ComfyUI 或本機 LLM 伺服器直接暴露到公開網路。
 
 **外洩處理**：先撤銷金鑰，再清 git 歷史。只刪檔案沒有用。
 
@@ -40,8 +42,10 @@
 - When publishing, the token and the film go only to official hosts listed in the code, error messages mask the token, and `receipts.json` in the user's state folder stops a second post. It holds platform, account name, film hash and post id, never a token.
 - `framecraft doctor` says whether a token is set and never shows it. The YouTube refresh token goes to `oauth2.googleapis.com` only.
 - Nothing publishes through browser automation or around a login.
+- With `--topic` the model can only fill in texts, times and effects. It cannot name files, rights, engines or publishing settings.
+- Keys for the language model and for stock footage come from environment variables, never from a brief, and do not appear in messages or in the cache. Footage is loaded from hosts of Pexels and Pixabay only.
 - Model answers are untrusted data. They must pass a format check and cannot overrule a rule.
 
-**Your part**: ComfyUI custom nodes, GLB files, Blender files and model weights can be malicious, so use sources you trust. Do not expose ComfyUI or a local LLM server to the public internet.
+**Your part**: plugins (entry points) and ComfyUI workflows from others run with your rights, so use sources you trust. ComfyUI custom nodes, GLB files, Blender files and model weights can be malicious, so use sources you trust. Do not expose ComfyUI or a local LLM server to the public internet.
 
 **After a leak**: revoke the key first, then clean the git history. Deleting the file is not enough.

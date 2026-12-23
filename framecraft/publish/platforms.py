@@ -2,12 +2,15 @@
 before you rely on them: platforms change limits without notice.
 
 Direct API: youtube_shorts, tiktok, instagram_reels, x_video. Package only: bilibili, xiaohongshu_douyin.
+Other packages add platforms through the entry point group framecraft.publishers, see framecraft/plugins.py.
 """
 from __future__ import annotations
 
 import os
 import re
 import urllib.parse
+
+from framecraft import plugins
 
 from .base import Meta, PublishError, Row, SocialPublisher
 
@@ -279,6 +282,7 @@ PLATFORMS: dict[str, type[SocialPublisher]] = {c.name: c for c in (YouTubeShorts
 
 def pick(names: str | list[str]) -> list[str]:
     """Comma list or "all"."""
+    plugins.load()
     names = [x.strip() for x in names.split(",") if x.strip()] if isinstance(names, str) else list(names)
     names = list(PLATFORMS) if names == ["all"] else list(dict.fromkeys(names))
     if not names or (bad := set(names) - PLATFORMS.keys()):

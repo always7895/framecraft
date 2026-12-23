@@ -2,6 +2,7 @@
 
   framecraft autopilot --demo --out out/demo                     offline sample on the CPU: one playable 9:16 film, report, package
   framecraft autopilot --template "How rivers bend" --out DIR    your title on the sample storyboard; only the title is yours
+  framecraft autopilot --topic "How rivers bend" --out DIR       a storyboard about your subject, planned by the language model you set up
   framecraft autopilot BRIEF.json --out DIR                      your storyboard; add --submit to allow cloud or GPU rendering
   framecraft autopilot BRIEF.json --ab --out DIR                 both hooks: film_A.mp4 and film_B.mp4
 
@@ -29,7 +30,7 @@ from pydantic import Field, model_validator
 
 from framecraft.audio.voiceover import Timer, Voiceover, provider, synthesize, track
 from framecraft.audio.words import Words
-from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Strict, Versioned
+from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned
 from framecraft.backends.flow import FlowPolicy
 from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, model, native, ready
 from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, sha256_file, sha256_json
@@ -41,6 +42,7 @@ from framecraft.publish.platforms import pick
 from framecraft.qa import declarative_eval, structure_gate, visual_report, vqa_gate
 from framecraft.schema.drama_bible import EpisodeSpec, SeriesBible, ShotSpec, check_series
 from framecraft.schema.provenance import Asset, IntendedUse, Provenance, Rights, combined
+from framecraft.sources import stock
 
 from .report import ErrorCode, Report, Stage, Status
 from .timing import resolve_timing
@@ -54,10 +56,12 @@ CACHE_VERSION = 1  # raise it when a default of JobSpec changes its meaning, or 
 
 def cache_key(engine: str, job: JobSpec, workflow: Any) -> str:
     """Defaults are left out, so a new optional field in JobSpec does not throw away finished shots."""
-    return sha256_json({"cache_version": CACHE_VERSION, "engine": engine, "job": job.model_dump(mode="json", exclude_defaults=True), "workflow": sha256_json(workflow)})
+    # params.rights only says what is known about a licence; learning more about it must not cost a second rendering
+    data = job.model_dump(mode="json", exclude_defaults=True, exclude={"params": {"rights"}})
+    return sha256_json({"cache_version": CACHE_VERSION, "engine": engine, "job": data, "workflow": sha256_json(workflow)})
 
 
-class BriefShot(Strict):
+class BriefShot(Quiet):
     id: str | None = Field(default=None, pattern=SAFE_ID)  # filled in when empty and written to brief.json; keep it when you reorder shots
     picture: str = Field(min_length=1)
     cause: str = Field(min_length=1)  # what drives the motion
@@ -69,6 +73,7 @@ class BriefShot(Strict):
     start: SourceRef | None = None  # keyframes, hashed on use
     end: SourceRef | None = None
     source: SourceRef | None = None  # a finished clip; nothing is rendered
+    stock_query: str = Field(default="", max_length=100)  # search Pexels and Pixabay for the clip instead of giving a source
     camera: Literal["locked", "moving"] = "moving"  # locked: tripod or slide, a still background is only a warning
     card: str = ""
     card_position: Literal["top", "center", "bottom"] = "bottom"
@@ -76,12 +81,15 @@ class BriefShot(Strict):
     card_motion: Literal["none", "rise"] = "rise"
     enter: Literal["cut", "punch", "dip"] = "cut"
     estimate_s: float | None = Field(default=None, gt=0)
+    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query"})
 
     @model_validator(mode="after")
     def _engine(self):
         known(self.engine, "auto", SOURCE)
-        if self.engine == SOURCE and not self.source:
-            raise ValueError("engine source needs a source file")
+        if self.engine == SOURCE and not self.source and not self.stock_query:
+            raise ValueError("engine source needs a source file or a stock_query")
+        if self.stock_query and (self.source or self.engine not in ("auto", SOURCE)):
+            raise ValueError("stock_query finds the clip, so source and another engine do not apply")
         if any(x and x.in_s for x in (self.start, self.end)):
             raise ValueError("in_s is for clips, not for keyframes")
         return self
@@ -184,6 +192,8 @@ class Autopilot:
         self.jobs: dict[str, JobSpec] = {}
         self.twin: dict[str, str] = {}   # hook B when it shows the same picture as hook A: rendered and paid for once
         self.media: dict[str, Path] = {}  # shot: the clip that goes into the film
+        self.sources = {k: s.source for k, s in self.shots.items() if s.source}  # finished clips; route() adds the stock footage
+        self.stock: dict[str, stock.Clip] = {}
         self.voices = {s.id: s for s in brief.voiceover.segments} if brief.voiceover else {}
 
     # ---------- 0 ----------
@@ -257,12 +267,28 @@ class Autopilot:
         return JobSpec(**{"id": k, "project": self.b.id, "kind": s.kind, "prompt": f"{s.picture}. Motion: {s.cause}. {self.b.scene}", "width": self.b.width,
                           "height": self.b.height, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": s.params, **frames, **s.job})
 
+    def find_stock(self) -> None:
+        """Clips for the shots with a stock_query, none of them twice in a film. Both hooks share one when they ask for the same."""
+        for k, s in self.shots.items():
+            if not s.stock_query:
+                continue
+            a = self.hooks.get("A")
+            if a and a.id in self.stock and s is self.hooks.get("B") and s.stock_query == a.stock_query:
+                self.stock[k] = self.stock[a.id]
+            else:
+                self.stock[k] = stock.fetch(s.stock_query, self.frames[k] / self.b.fps, self.b.width, self.b.height, used={c.rights["source_url"] for c in self.stock.values()})
+            self.sources[k] = self.stock[k].source
+
     def route(self) -> dict:
         """First engine of the list for this kind of shot that accepts the job and is not known to be missing here."""
+        try:
+            self.find_stock()
+        except stock.StockError as e:
+            return {"status": Status.FAIL, "error_code": ErrorCode.STOCK_UNAVAILABLE, "detail": str(e)}
         for k, s in self.shots.items():
-            if errors := [e for x in (s.source, s.start, s.end) if x for e in x.errors()]:
+            if errors := [e for x in (self.sources.get(k), s.start, s.end) if x for e in x.errors()]:
                 raise BackendError(f"{k}: {'; '.join(errors)}")
-            if s.source:
+            if k in self.sources:
                 self.engine[k] = SOURCE
                 continue
             tried = {}
@@ -282,7 +308,7 @@ class Autopilot:
                 self.twin[k] = a.id
             else:
                 self.jobs[k] = job
-        return {"status": Status.PASS, "engines": dict(self.engine)}
+        return {"status": Status.PASS, "engines": dict(self.engine), **({"stock": {k: c.rights["source_url"] for k, c in self.stock.items()}} if self.stock else {})}
 
     # ---------- 1 ----------
     def storyboard(self) -> dict:
@@ -325,7 +351,7 @@ class Autopilot:
     def clip(self, k: str) -> Path:
         """The clip as it was rendered or delivered."""
         k = self.twin.get(k, k)
-        return self.shots[k].source.path if self.shots[k].source else self.out / "clips" / f"{k}.mp4"
+        return self.sources[k].path if k in self.sources else self.out / "clips" / f"{k}.mp4"
 
     def mark(self, k: str) -> dict:
         """What this pipeline noted when it rendered the shot. Empty for a clip that was put there by hand."""
@@ -377,11 +403,11 @@ class Autopilot:
 
     def fit(self, k: str) -> Path:
         """Clips from outside come in any size and frame rate, so they all go through one conversion. CPU engines already render to measure."""
-        s, src = self.shots[k], self.clip(k)
+        src, start = self.clip(k), self.sources[k].in_s if k in self.sources else 0
         if self.engine[k] != SOURCE and BACKENDS[self.engine[k]].free:
             return src
         out, mark = (self.out / "clips" / f"{k}.fit{x}" for x in (".mp4", ".json"))
-        want = {"source": sha256_file(src), "in_s": s.source.in_s if s.source else 0, "size": [self.b.width, self.b.height], "fps": self.b.fps, "frames": self.frames[k]}
+        want = {"source": sha256_file(src), "in_s": start, "size": [self.b.width, self.b.height], "fps": self.b.fps, "frames": self.frames[k]}
         old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
         if not out.is_file() or old != want | {"clip": sha256_file(out)}:
             conform(src, out, self.b.width, self.b.height, self.b.fps, self.frames[k], want["in_s"])
@@ -484,7 +510,10 @@ class Autopilot:
         declared, assets = {r.asset_id: r for r in self.b.assets}, {}
 
         def add(asset_id: str, path: Path | None, role: str, origin: str, *, sha256: str = "", rights: dict | None = None, **facts) -> str:
-            d = declared[asset_id].model_dump() if asset_id in declared else {"asset_id": asset_id, **(rights or {})}
+            rights = rights or {}
+            d = {"asset_id": asset_id, **rights} | ({k: x for k, x in declared[asset_id].model_dump().items() if x} if asset_id in declared else {})
+            if rights.get("commercial_use") == "forbidden":  # such as nc_restricted of a workflow: a second declaration does not lift it
+                d["commercial_use"] = "forbidden"
             new = Asset(**d, sha256=sha256 or sha256_file(path), role=role, origin=origin,
                         retrieved_at=datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds") if path else "", **facts)
             if asset_id in assets and assets[asset_id].sha256 != new.sha256:
@@ -495,6 +524,8 @@ class Autopilot:
         def clip(k: str) -> str:
             k = self.twin.get(k, k)
             s, names, engine, path = self.shots[k], self.shots[k].asset_ids(), self.engine[k], self.clip(k)
+            if c := self.stock.get(k):
+                return add(names["clip"], path, "clip", "provided", rights=c.rights, provider=c.provider, caveat=c.caveat)
             if engine == SOURCE:
                 return add(names["clip"], path, "clip", "provided")
             parents = [add(names[x], ref.path, "keyframe", "provided") for x, ref in (("start", s.start), ("end", s.end)) if ref]
@@ -505,12 +536,14 @@ class Autopilot:
             if self.mark(k).get("clip") != sha256_file(path):  # put there by hand: the engine is a plan, not a fact
                 return add(names["clip"], path, "clip", "provided", parents=tuple(parents))
             family = model(engine, job.params) if job.kind == "video" else None
-            stock = not (job.params.get("files") or job.params.get("model"))  # other weights have other licences
-            rights = {"license_id": family.license_id, "license_url": family.license_url, "commercial_use": family.commercial_use} if family and stock else \
+            default = not (job.params.get("files") or job.params.get("model"))  # other weights have other licences
+            own = backend(engine, self.out / "clips")
+            rights = {"license_id": family.license_id, "license_url": family.license_url, "commercial_use": family.commercial_use} if family and default else \
                 {"commercial_use": "unknown" if job.kind == "video" else BACKENDS[engine].commercial_use}
+            rights = own.rights(job) or rights
+            name = rights.pop("model", "") or (job.params.get("engine", next(iter(BACKENDS[engine].models), "")) if job.kind == "video" else "")
             return add(names["clip"], path, "clip", "generated", rights=rights, provider=engine, parents=tuple(parents),
-                       model=job.params.get("engine", next(iter(BACKENDS[engine].models), "")) if job.kind == "video" else "",
-                       workflow_sha256=sha256_json(backend(engine, self.out / "clips").workflow(job)))
+                       model=name, workflow_sha256=sha256_json(own.workflow(job)))
 
         for v in self.variants:
             parents = list(dict.fromkeys(clip(t.id) for t in self.timing[v].shots))
@@ -578,6 +611,7 @@ def main(argv=None) -> int:
     ap.add_argument("brief", nargs="?", type=Path)
     ap.add_argument("--demo", action="store_true", help="offline sample, no key, no GPU, no model")
     ap.add_argument("--template", metavar="TITLE", help="the sample storyboard with your title, as a start for your own brief.json")
+    ap.add_argument("--topic", metavar="SUBJECT", help="a storyboard about this subject from the model in FRAMECRAFT_LLM_BASE_URL, _MODEL and _API_KEY")
     ap.add_argument("--llm", action="store_true", help="with --template: a local model drafts the picture and cause texts in brief.json")
     ap.add_argument("--out", type=Path, default=Path("out/autopilot"))
     ap.add_argument("--ab", action="store_true", help="make both films, one per hook")
@@ -586,14 +620,23 @@ def main(argv=None) -> int:
     ap.add_argument("--approve-publish", action="store_true", help="send the film to every platform whose token is set")
     ap.add_argument("--force-republish", action="store_true", help="send again although a receipt says this film was sent")
     a = ap.parse_args(argv)
-    if sum(map(bool, (a.brief, a.demo, a.template))) != 1:
-        ap.error("give a brief, --demo or --template")
+    if sum(map(bool, (a.brief, a.demo, a.template, a.topic))) != 1:
+        ap.error("give a brief, --demo, --template or --topic")
     if a.approve_publish and (a.demo or a.template):
         ap.error("sample material is never published; edit brief.json and run it as your own brief")
+    if a.approve_publish and a.topic:
+        ap.error("a model wrote these texts; read brief.json and run it as your own brief before you publish")
+    if a.topic and (a.out / "brief.json").exists():
+        ap.error(f"{a.out} already holds a brief; go on with {a.out / 'brief.json'}, or choose another --out for a new plan")
     if a.llm and not a.template:
         ap.error("--llm needs --template")
+    notes = []
     try:
-        brief = (from_llm if a.llm else from_template)(a.template) if a.template else Brief.model_validate_json((DEMO if a.demo else a.brief).read_bytes())
+        if a.topic:
+            from framecraft.planner.topic import plan_topic
+            brief, notes = plan_topic(a.topic)
+        else:
+            brief = (from_llm if a.llm else from_template)(a.template) if a.template else Brief.model_validate_json((DEMO if a.demo else a.brief).read_bytes())
         r = Autopilot(brief, a.out, ab=a.ab, submit=a.submit, approve_publish=a.approve_publish, variant=a.variant, force_republish=a.force_republish).run()
     except (BackendError, ValueError, OSError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -601,6 +644,8 @@ def main(argv=None) -> int:
     for s in r["stages"]:
         text = s.get("detail") or "; ".join(f"{k}: {v}" for k, v in s.get("waiting", {}).items()) or s.get("note", "")
         print(f"{s['stage']} {s['name']:<14}{s['status']:<8}{s['took_s']:>6.2f} s  {' '.join(x for x in (s['error_code'], text) if x)}".rstrip())
+    if a.topic:
+        print("\n".join([*notes, f"A language model wrote this plan. Check its facts and texts in {a.out / 'brief.json'}, then run that file."]))
     if a.template:
         print(f"This is sample material with your title. Write your own shots in {a.out / 'brief.json'}, then run that file.")
     print(f"{r['status']} in {r['took_s']} s, see {a.out / 'report.json'}")
