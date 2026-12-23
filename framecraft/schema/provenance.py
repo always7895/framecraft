@@ -14,6 +14,11 @@ from framecraft.backends.base import SAFE_ID, SHA256, Quiet, Strict, Versioned
 IntendedUse = Literal["commercial", "noncommercial"]
 
 
+def reported(use: str) -> Literal["forbidden", "unknown"]:
+    """What a source plugin says about a licence can close a door and never open one: only the person who wrote the brief can say "allowed"."""
+    return "forbidden" if use == "forbidden" else "unknown"
+
+
 class Rights(Strict):
     """What a person can declare about an asset."""
     asset_id: str = Field(pattern=SAFE_ID)

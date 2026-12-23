@@ -15,10 +15,12 @@
   framecraft hook-gate FILM.mp4 --timeline T.json   what the first 3 seconds show and say
   framecraft compose pip | split A B --out CLIP.mp4   two pictures in one, as a clip for a timeline
   framecraft clip FILM.mp4 --out DIR                the most promising parts of a long film, as files
+  framecraft trim-silence FILM.mp4 --out DIR        cut the pauses out of picture, sound and words.json at once
   framecraft reframe FILM.mp4 --out VERTICAL.mp4    wide to 9:16, following one face
   framecraft beatsync MUSIC [--brief B --brief-out C]  find beats and move cuts onto them
   framecraft covers FILM.mp4 --out DIR              five cover suggestions to choose from
   framecraft analytics EXPORT.csv ... --out DIR     summary of platform exports, and A against B
+  framecraft export TIMELINE.json --out DIR         cuts, separate sound tracks and subtitles for Premiere Pro, DaVinci Resolve, Final Cut Pro
   framecraft skills install --dest DIR              copy the manuals for AI agents to a folder; overwrites nothing
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
   framecraft mcp --root DIR                         six tools for AI agents over MCP; they prepare and check, and cannot publish
@@ -40,7 +42,8 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "retention": "qa.viral_retention_gate", "doctor": "doctor", "publish": "publish.cli", "autopilot": "pipeline.autopilot",
          "subtitles": "post.subtitles", "mcp": "mcp_server", "clip": "clip.clipper", "reframe": "clip.reframe",
          "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest", "skills": "skills",
-         "hooks": "planner.hooks", "hook-gate": "qa.hook_gate", "compose": "post.compose"}
+         "hooks": "planner.hooks", "hook-gate": "qa.hook_gate", "compose": "post.compose",
+         "trim-silence": "clip.silence", "export": "export.bundle"}
 
 
 def main(argv=None) -> int:

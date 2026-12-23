@@ -170,7 +170,8 @@ def keys() -> list[dict]:
 
 def plugin_list() -> list[dict]:
     from framecraft.plugins import load
-    out = [row(f"plugin {p.name}", "ok" if p.status == "ok" else "warning", f"{p.group} from {p.package}" + (f": {p.status}, {p.detail}" if p.detail else ""),
+    out = [row(f"plugin {p.name}", "ok" if p.status == "ok" else "warning", f"{p.group} from {p.package}" + (f": {p.status}, {p.detail}" if p.detail else
+                                                                                     "; its licence claims count as unknown" if p.group == "framecraft.sources" else ""),
                "" if p.status == "ok" else "uninstall or update that package") for p in load()]
     return out or [row("plugins", "info", "none installed")]
 

@@ -25,6 +25,17 @@ framecraft publish --video out/orbit/film_A.mp4 --platforms all --meta examples/
 5. RIGHTS_BLOCKED: ask the person about the licence of each named asset and enter it in `assets`. Never write `allowed` on a guess.
 6. Watch the film at full size with sound.
 
+## Pauses, and an editor afterwards
+
+```bash
+framecraft trim-silence talk.mp4 --out talk --words words.json
+framecraft export out/orbit/film_A.timeline.json --out for-editor
+```
+
+- `trim-silence` cuts film, sound and `words.json` at the same frames. Listen to the joins; lower `--threshold-db` when a soft voice gets lost.
+- `export` needs separate tracks (`--voice`, `--bed`, `--foley`), never a mix. Read `lost` in `export_report.json` to the person and do not call the export complete.
+- A shot with `fetch` uses a source plugin. Its word on a licence counts for nothing: ask the person, as for RIGHTS_BLOCKED.
+
 ## Publishing
 
 - Never add `--approve-publish`, `--confirm-rights` or `--force-republish` on your own. A person who watched the film has to ask for it.

@@ -22,7 +22,7 @@ The same clips and words, edited twice. On the left nobody checks, and three def
 **Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.4.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.4.1"
 ```
 
 `framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
@@ -38,7 +38,7 @@ FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, so
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.4.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.4.1"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -255,6 +255,21 @@ framecraft analytics studio.csv --variant A=VIDEO_ID --variant B=VIDEO_ID --out 
 
 None of these tools predicts views.
 
+## Cutting pauses, and going on in an editor
+
+New in v1.4.1. Offline, on the CPU, without another package.
+
+```bash
+framecraft trim-silence talk.mp4 --out talk --words words.json
+framecraft export talk/timeline.json --out for-editor --voice talk/audio.wav --words talk/words.json
+framecraft export out/film/film_A.timeline.json --out for-editor
+```
+
+- **`trim-silence`** finds pauses by loudness (`--threshold-db`, `--min-silence`, `--pad`). One list of kept frames cuts the picture, the sound and `words.json`, so captions stay on the word. A word is never cut, even where it is quieter than the threshold; it only moves. `timeline.json` makes the same cuts on the untouched film, for `assemble` and `export`. It hears loudness, not speech: loud noise counts as sound, a soft voice needs a lower threshold.
+- **`export`** writes `.otio` (Premiere Pro, DaVinci Resolve) and `.fcpxml` 1.10 (Final Cut Pro, DaVinci Resolve): cuts, in points, and voice-over, music and effects as separate WAV tracks, next to an `.srt`. A finished mix is refused. The tracks and words of an autopilot film are found by themselves.
+- **Paths** are relative: clips are copied into the folder, which can then move, and no path of your computer is in any file. `--absolute-paths` copies nothing and writes full paths.
+- **Not a lossless copy.** Text cards, caption styles, transitions, colour table, grain and the sound mix do not come along. `export_report.json` lists each of them under `lost`. No import into any of the three programs is on record yet, see [docs/TESTED.md](docs/TESTED.md).
+
 ## Publishing
 
 ```bash
@@ -391,7 +406,7 @@ framecraft structure --matrix examples/hook_axes.json
 
 ## Plugins
 
-A package can add engines, voices and platforms with entry points in its `pyproject.toml`. Nothing has to be registered by hand.
+A package can add engines, voices, platforms, clip sources and export formats with entry points in its `pyproject.toml`. Nothing has to be registered by hand.
 
 ```toml
 [project.entry-points."framecraft.backends"]
@@ -400,9 +415,15 @@ my-engine = "my_package:ENGINE"      # Backend("", MyBackend, "cloud", "MY_KEY")
 my-voice = "my_package:MyVoice"      # a TTSProvider class
 [project.entry-points."framecraft.publishers"]
 my-platform = "my_package:MyPlatform"  # a SocialPublisher class
+[project.entry-points."framecraft.sources"]
+my-clips = "my_package:MyClips"      # a MediaSource class, for shots with "fetch"
+[project.entry-points."framecraft.exporters"]
+my-format = "my_package:MyFormat"    # an Exporter class, for framecraft export --to my-format
 ```
 
 The name has to equal the `name` of the class. A plugin never replaces something that exists: a name that is taken, or used by two packages, is left out. `framecraft doctor` lists every plugin with its package and the reason when it is not used. `--platforms all` includes platforms of plugins. Plugins run with your rights, so install only what you trust.
+
+**A source plugin never clears a clip.** If it says that commercial use is allowed, FrameCraft records `unknown`, and a commercial film stops with `RIGHTS_BLOCKED` until you declare the clip in `assets` yourself. `forbidden` is never lifted. Interfaces, and the rules for `yt-dlp` and CapCut plugins: [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Compared with other projects
 

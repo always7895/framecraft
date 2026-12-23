@@ -49,7 +49,8 @@ def smoke(work: Path) -> dict:
     home = Path(run(python.name, "-c", "import framecraft; print(framecraft.__file__)").strip())
     if not home.is_relative_to(work / "venv"):
         raise RuntimeError("the source tree was imported instead of the wheel")
-    run("framecraft", "mcp", "--help")
+    for tool in ("mcp", "trim-silence", "export"):
+        run("framecraft", tool, "--help")
     doctor = json.loads(run("framecraft", "doctor", "--json"))
     run("framecraft-studio", "backends")
     first, second = (json.loads(run("framecraft", "skills", "install", "--dest", "skills")) for _ in range(2))

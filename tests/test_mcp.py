@@ -12,6 +12,7 @@ import framecraft
 from framecraft.audio.words import Words, estimate_words
 from framecraft.mcp_server import TOOLS, Server
 from framecraft.media import run, tool
+from framecraft.sources.base import SOURCES
 
 NAMES = {"framecraft_doctor", "framecraft_plan_brief", "framecraft_assemble", "framecraft_audit_qa", "framecraft_export_subtitles", "framecraft_prepare_publish_pack"}
 
@@ -186,6 +187,11 @@ def test_plan_brief(server, monkeypatch):
     brief["voiceover"] = {"segments": [{"id": "v", "shot_id": brief["shots"][0]["id"], "text": "Water turns.", "provider": "silent"}]}
     put(server.work.root / "mine.json", brief)
     assert good(call(server, "framecraft_plan_brief", brief="mine.json", out="again"))["status"] == "HOLD"
+    monkeypatch.setitem(SOURCES, "clips", lambda: pytest.fail("a plan must not start a source plugin"))
+    del brief["shots"][0]["stock_query"]
+    brief["shots"][0]["fetch"] = {"plugin": "clips", "ref": "x"}
+    put(server.work.root / "fetch.json", brief)
+    assert good(call(server, "framecraft_plan_brief", brief="fetch.json", out="fetched"))["status"] == "HOLD"
     put(server.work.root / "bad.json", {k: v for k, v in brief.items() if k != "voiceover"} | {"shots": [brief["shots"][1] | {"engine": "flow", "kind": "video", "params": {}}]})
     r = good(call(server, "framecraft_plan_brief", brief="bad.json", out="third"))
     assert r["status"] == "FAIL" and r["stages"][-1]["detail"]
