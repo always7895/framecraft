@@ -7,12 +7,22 @@
 - **行為改變**：`framecraft autopilot --approve-publish` 只送出已停在 HOLD 的成片，不再重做。企劃、`report.json` 記錄的成片 SHA-256、`provenance.json` 任一不符就什麼都不送，新錯誤碼 `APPROVAL_STALE`。以前一個指令可以做完直接送，現在必須先有 HOLD 成片。結果寫在 `publish_report_A.json` 或 `publish_report_B.json`，`report.json` 維持 HOLD。
 - 企劃與用到的檔案沒變時，重跑沿用聲音母帶與成片，不再重新編碼，報告以 `reused` 標示。字型、編碼器選項、FFmpeg 或 FrameCraft 版本改變，或檔案被改動，都會重做。閘門每次仍重新檢查。升級後第一次執行會重做一次。
 - `framecraft clean DIR`：列出舊執行紀錄、快取與殘檔，加 `--apply` 才刪。可用 `--days` 與 `--category` 限定。成片、HOLD 報告、核准紀錄、收據、企劃與你提供的素材不刪。
+- ComfyUI（`comfy_remote`、`comfy_local`、`custom`）：同一份工作只送一次。送出前先寫 `<鏡頭>.comfy.json`，逾時或當機後下次執行會取回結果；無法確認是否送達就停止，重送需 `--force-resend SHOT`。伺服器上失敗或被拒絕的執行可以再送。
+- FFmpeg 卡住時連同子行程一起結束，只留一行錯誤，不留半成品。`FRAMECRAFT_STALL_S`（120）為等下一幀的上限，`FRAMECRAFT_TIMEOUT_S`（900）為單一指令的上限。
+- `framecraft structure` 與 `framecraft fx` 遇到缺少、空白或格式錯誤的檔案，只印一行錯誤並以 1 結束。
+- MCP 伺服器另支援 2026-07-28 版協定，不需交握；舊版行為不變。仍是六個工具，沒有發布工具。
+- `framecraft vqa --ref` 另比對亮度、閃爍、小範圍色塊，以及聲音的響度、延遲、長度與內容。以前能過的比對現在可能不過。
+- `tools/render_regression.py --base REF`：用新舊程式各做一次示範片，逐幀比對畫面、聲音與時間。CI 只作提醒，不擋合併。
 
 誠實限制
 
 - `--encoder auto` 的成片若因閘門不過而改用 `libx264`，下次執行會再試一次硬體編碼，不沿用。
 - `clean` 只認得 DIR 內的企劃，別處的企劃若引用這裡的快取檔，它不知道。
 - 發布流程仍只以假平台測試，沒有用真實帳號送過。
+- 沿用只及聲音母帶與成片，完整的續跑快取尚未完成。
+- ComfyUI 只送一次以假伺服器測試。兩個程式同時送同一份工作時看不到彼此。
+- MCP 2026-07-28 對照官方 schema 檢查，沒有用該版本的實際客戶端測過。
+- `--ref` 的亮度、閃爍與聲音門檻未經校準。回歸工具只涵蓋示範片用到的部分，不含 Three.js、Manim、Blender、語音與硬體編碼。
 
 ### v1.5.0
 
@@ -190,12 +200,22 @@
 - **Changed behaviour**: `framecraft autopilot --approve-publish` only sends the film that is on HOLD and makes nothing again. If the brief, the SHA-256 of the film in `report.json` or `provenance.json` does not fit, nothing is sent; the new error code is `APPROVAL_STALE`. One command used to make and send a film; now there has to be a film on HOLD first. The result is in `publish_report_A.json` or `publish_report_B.json`, and `report.json` stays on HOLD.
 - Running again keeps the sound master and the film while the brief and the files in it are the same, without encoding; `reused` in the report says so. Another font, encoder option, FFmpeg or FrameCraft version, or a file that was altered, makes them again. The gates still look every time. The first run after an upgrade makes them once more.
 - `framecraft clean DIR`: lists old run records, caches and leftovers, and deletes them only with `--apply`. `--days` and `--category` narrow it down. Films, reports on HOLD, records of approvals, receipts, briefs and your own material are never deleted.
+- ComfyUI (`comfy_remote`, `comfy_local`, `custom`): the same job is sent once. `<shot>.comfy.json` is written before it is sent, and after a timeout or a crash the next run fetches the result. When nobody can tell whether it arrived, the run stops; `--force-resend SHOT` sends it again. A run that failed on the server or was refused may be sent again.
+- FFmpeg that hangs is ended together with its child processes, with one line of error and no half-made file. `FRAMECRAFT_STALL_S` (120) limits the wait for the next frame, `FRAMECRAFT_TIMEOUT_S` (900) one whole command.
+- `framecraft structure` and `framecraft fx` answer a missing, empty or malformed file with one line and exit code 1.
+- The MCP server also speaks protocol revision 2026-07-28, without a handshake; the older revisions work as before. Still six tools, none of which publishes.
+- `framecraft vqa --ref` also compares brightness, flicker, small spots, and the level, delay, length and content of the sound. A comparison that used to pass may fail now.
+- `tools/render_regression.py --base REF` makes the demo film with the old and the new code and compares every frame, the sound and the times. In CI it is a reminder and blocks nothing.
 
 Honest limits
 
 - When a gate fails a film of `--encoder auto` and `libx264` makes it instead, the next run tries the hardware encoder again and does not keep the film.
 - `clean` knows the briefs in DIR only, not one somewhere else that names a cached file in there.
 - Publishing is still tested with fake platforms only, not with a live account.
+- Only the sound master and the film are kept; the complete cache for resuming a run is not finished.
+- Sending a ComfyUI job once is tested with a fake server. Two programs that send the same job at the same moment do not see each other.
+- MCP 2026-07-28 is checked against the official schema, not with a client of that revision.
+- The limits of `--ref` for brightness, flicker and sound are not calibrated. The regression tool covers what the demo film uses, not Three.js, Manim, Blender, voices or hardware encoders.
 
 ### v1.5.0
 

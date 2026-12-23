@@ -204,7 +204,7 @@ class Studio:
         report = self.json(f"{name}/report.json")
         report = report if isinstance(report, dict) else None
         hold = bool(report) and report.get("status") == "HOLD"
-        seen = hold and report.get("brief_sha256") == hashlib.sha256(raw).hexdigest()  # the command makes the film again, so it must be the one somebody watched
+        seen = hold and report.get("brief_sha256") == hashlib.sha256(raw).hexdigest()  # the command sends that film and refuses another brief
         return {"name": name, "brief": text, "sha256": hashlib.sha256(text.encode()).hexdigest(), "report": report, "draft_report": self.json(f"{name}/draft_report.json"),
                 "files": there, "covers": {v: self.json(f"{name}/covers_{v}/covers_report.json") for v in "AB"},
                 "publish": self.publish_help(name, report) if seen else None, "stale": hold and not seen}

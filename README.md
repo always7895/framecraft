@@ -401,7 +401,7 @@ In T3 Code add an MCP server named `framecraft` with the command `framecraft` an
 
 - **One folder.** Every path has to lie inside `--root`, also the paths inside a timeline or brief, after links are followed. Anything else gets error `-32010`, `PATH_OUTSIDE_ROOT`. Results go to a new or empty folder, so nothing is overwritten.
 - **Errors.** `-32700`, `-32600`, `-32601` and `-32602` as in JSON-RPC. A tool that could not do its work answers with `isError` and `TOOL_FAILED`.
-- **Limits.** Protocol revisions 2024-11-05 to 2025-11-25, which open with `initialize`. A client that speaks only the later revisions without a handshake cannot connect. Calls run one after the other, and a long film takes minutes. Rendering a brief stays in the terminal. The rule covers these tools only: an agent that may also run shell commands can reach the command line.
+- **Limits.** Protocol revisions 2024-11-05 to 2025-11-25, which open with `initialize`, and after v1.5.0 also 2026-07-28, which has no handshake: each request names its version. Checked against the official schema, not yet with a client of that revision. Calls run one after the other, and a long film takes minutes. Rendering a brief stays in the terminal. The rule covers these tools only: an agent that may also run shell commands can reach the command line.
 
 ## Docker and Colab
 
@@ -453,6 +453,7 @@ framecraft structure --matrix examples/hook_axes.json
 - 3D jobs move between `colab` and `blender_local`, and Wan or FLUX jobs between `colab`, `comfy_remote` and `comfy_local`, with the same job JSON.
 - `params.engine` selects the ComfyUI video engine: `wan` (default), `ltx`, or `cogvideox` (needs `ComfyUI-CogVideoXWrapper`). `params.files` sets other model file names.
 - `custom` runs any ComfyUI workflow. `params.workflow` names the file from "Export (API)", `params.bind` says which inputs receive `prompt`, `seed`, `width`, `height`, `frames`, `image` and so on, as `"<node id>.inputs.<field>"`. Wrong nodes, fields and types are found by `plan`; missing node types are found with `/object_info` before anything is sent. A changed workflow or binding renders again. `params.rights` with `"nc_restricted": true` blocks a commercial film. Fields and two sample workflows: [examples/comfy_workflows](examples/comfy_workflows/README.md).
+- New after v1.5.0: `comfy_remote`, `comfy_local` and `custom` note each run in `clips/<shot>.comfy.json` before it is sent. After a timeout or a crash the next run fetches that result instead of sending the shot again. When nobody can tell whether it arrived, the run stops, and `--force-resend SHOT` sends it again. Tested with a fake server only.
 - `fal_video` is described [below](#falai-text-to-video).
 - Rule presets: `general_creative`, `commercial_brand`, `short_drama`, `documentary`, `tech_explainer`, in `framecraft/qa/rules/presets/`. Copy one to start your own.
 - Flow defaults (`FlowPolicy`, adjustable) were observed on one account and are not a vendor promise.
@@ -517,6 +518,8 @@ FrameCraft has no graphical editor (`framecraft studio` is a viewer), no built-i
 ## Environment variables
 
 All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `FRAMECRAFT_VAAPI_DEVICE`, `FRAMECRAFT_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+
+FFmpeg that hangs is ended after `FRAMECRAFT_STALL_S` seconds without a frame (120) or `FRAMECRAFT_TIMEOUT_S` for one whole command (900). Raise them on a slow machine.
 
 ## Tests and safety
 

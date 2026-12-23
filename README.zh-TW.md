@@ -401,7 +401,7 @@ framecraft mcp --root /path/to/your/films
 
 - **只限一個資料夾。** 所有路徑都必須在 `--root` 內，包括 timeline 與 brief 裡寫的路徑，並以連結解開後的位置為準。其他一律回錯誤 `-32010`、`PATH_OUTSIDE_ROOT`。結果只寫進新的或空的資料夾，不會覆寫任何檔案。
 - **錯誤碼。** `-32700`、`-32600`、`-32601`、`-32602` 依 JSON-RPC。工具做不到時回 `isError` 與 `TOOL_FAILED`。
-- **限制。** 支援 2024-11-05 到 2025-11-25、以 `initialize` 開場的協定版本；只會說更新的無交握版本的客戶端無法連線。呼叫逐一執行，長片要數分鐘。依 brief 算圖仍要在終端機執行。這條界線只涵蓋這些工具：若代理另有執行 shell 的權限，仍能用到命令列。
+- **限制。** 支援 2024-11-05 到 2025-11-25、以 `initialize` 開場的協定版本；v1.5.0 之後也支援無交握的 2026-07-28，由每個請求自報版本。後者已對照官方 schema，尚未用該版本的實際客戶端測過。呼叫逐一執行，長片要數分鐘。依 brief 算圖仍要在終端機執行。這條界線只涵蓋這些工具：若代理另有執行 shell 的權限，仍能用到命令列。
 
 ## Docker 與 Colab
 
@@ -453,6 +453,7 @@ framecraft structure --matrix examples/hook_axes.json
 - 3D 工作可在 `colab` 與 `blender_local` 之間切換，Wan 或 FLUX 工作可在 `colab`、`comfy_remote`、`comfy_local` 之間切換，同一份 job JSON 不必改。
 - `params.engine` 選 ComfyUI 影片引擎：`wan`（預設）、`ltx`、`cogvideox`（需另裝 `ComfyUI-CogVideoXWrapper`）。模型檔名不同時用 `params.files`。
 - `custom` 可執行任何 ComfyUI 工作流。`params.workflow` 是「Export (API)」匯出的檔案，`params.bind` 以 `"<節點編號>.inputs.<欄位>"` 指定 `prompt`、`seed`、`width`、`height`、`frames`、`image` 等值要填到哪裡。節點、欄位與型別錯誤在 `plan` 就會列出；缺少的節點類型在送出任何東西之前以 `/object_info` 查出。改了工作流或綁定會重新算圖。`params.rights` 設 `"nc_restricted": true` 會擋下商用影片。欄位說明與兩份範本：[examples/comfy_workflows](examples/comfy_workflows/README.md)。
+- v1.5.0 之後新增：`comfy_remote`、`comfy_local` 與 `custom` 送出前先把該次執行記在 `clips/<鏡頭>.comfy.json`。逾時或當機後，下次執行會取回那次的結果，不再送一次。無法確認是否送達時會停止，要重送請用 `--force-resend SHOT`。只以假伺服器測過。
 - `fal_video` 的說明見[下方](#falai-文生影片)。
 - 規則包：`general_creative`、`commercial_brand`、`short_drama`、`documentary`、`tech_explainer`，在 `framecraft/qa/rules/presets/`。複製一份就能改成自己的。
 - Flow 預設值（`FlowPolicy`，可調）來自單一帳號的觀察，不是官方承諾。
@@ -517,6 +518,8 @@ FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、�
 ## 環境變數
 
 全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FAL_KEY`、`FRAMECRAFT_VAAPI_DEVICE`、`FRAMECRAFT_STATE_DIR`（收據、fal.ai 帳本、編碼器測試結果與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
+
+FFmpeg 卡住時會被結束：`FRAMECRAFT_STALL_S` 秒沒有新的一幀（預設 120），或單一指令超過 `FRAMECRAFT_TIMEOUT_S` 秒（預設 900）。機器較慢時請調高。
 
 ## 測試與安全
 
