@@ -64,7 +64,7 @@ def add_options(ap: argparse.ArgumentParser) -> None:
     g = ap.add_argument_group("fal.ai, engine fal_video")
     g.add_argument("--max-usd", type=usd, default=Decimal(0), metavar="USD", help="most that this brief may cost over all runs, by estimate; nothing is sent without it")
     g.add_argument("--accept-usd", type=price_usd, metavar="USD", help="more than 0: you accept this price per clip where fal.ai gives no exact one; it is counted in full")
-    g.add_argument("--force-resend", action="append", default=[], metavar="SHOT", help="send this shot again and pay again, although it was sent before")
+    g.add_argument("--force-resend", action="append", default=[], metavar="SHOT", help="send this shot again although it was sent before, which costs again; also for ComfyUI")
 
 
 def options(a: argparse.Namespace) -> dict[str, Any]:

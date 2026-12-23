@@ -167,7 +167,7 @@ def cut(video, out: Path, start_s: float, end_s: float, *, copy: bool = False) -
         ["-c:v", "libx264", "-crf", "16", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]
     try:
         run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-ss", f"{start_s:.6f}", "-i", str(video), "-t", f"{end_s - start_s:.6f}", "-map", "0:v:0", "-map", "0:a:0?",
-             "-map_metadata", "-1", "-map_chapters", "-1", *how, "-movflags", "+faststart", str(out)])
+             "-map_metadata", "-1", "-map_chapters", "-1", *how, "-movflags", "+faststart", str(out)], out=out)
         info = probe(out)
     except (RuntimeError, ValueError):
         out.unlink(missing_ok=True)  # never leave a broken clip that looks finished

@@ -77,7 +77,7 @@ def duck(bed, voice, out, seconds: float, d: Ducking | None = None, loop: bool =
         a, b = Path(t) / "before.wav", Path(t) / "after.wav"
         side = ["-c:a", "pcm_f32le", "-ac", "1", "-ar", str(rate)]
         run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", *source, "-i", str(voice), "-filter_complex", graph,
-             "-map", "[mix]", "-c:a", "pcm_f32le", str(out), "-map", "[before]", *side, str(a), "-map", "[after]", *side, str(b)])
+             "-map", "[mix]", "-c:a", "pcm_f32le", str(out), "-map", "[before]", *side, str(a), "-map", "[after]", *side, str(b)], out=out)
         before, after = samples(a), samples(b)
     if abs((got := audio_seconds(out)) - seconds) > 0.01:
         raise RuntimeError(f"the mix lasts {got:.2f} s instead of {seconds:.2f} s")
@@ -93,7 +93,7 @@ def master(source, out, lufs: float = -14.0, max_peak: float = -1.0) -> dict:
         copy = Path(t) / "check.mp4"
         for _ in range(8):
             chain = f"volume={gain:.3f}dB,aresample={4 * RATE},alimiter=limit={10 ** (limit / 20):.5f}:attack=2:release=60:level=disabled,aresample={RATE}"
-            run([tool("ffmpeg"), "-v", "error", "-y", "-i", str(source), "-af", chain, "-c:a", "pcm_s24le", "-ac", "2", str(out)])
+            run([tool("ffmpeg"), "-v", "error", "-y", "-i", str(source), "-af", chain, "-c:a", "pcm_s24le", "-ac", "2", str(out)], out=out)
             # the picture is a dummy: loudness() reads films
             run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=16x16:r=5", "-i", str(out), "-shortest",
                  "-c:v", "libx264", "-c:a", "aac", "-b:a", "192k", str(copy)])

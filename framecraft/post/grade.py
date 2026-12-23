@@ -18,7 +18,7 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from framecraft.backends.base import Strict
-from framecraft.media import tool
+from framecraft.media import _Limit, kill_tree, tool, total_s
 
 MAX_GRAIN = 3.0  # above this, grain would hide a still picture from the static and frozen background checks
 MAX_BYTES = 24 * 1024**2
@@ -116,21 +116,29 @@ def _through(table: np.ndarray, frames: Iterator[tuple[int, np.ndarray]], width:
                 except OSError:
                     pass
 
-        feeder = threading.Thread(target=feed, daemon=True)
+        feeder, limit = threading.Thread(target=feed, daemon=True), _Limit(p)
         feeder.start()
+
+        def read() -> bytes:
+            with limit.within(total_s()):  # the long limit, because the wait includes the source of the frames, which has a shorter one of its own
+                return p.stdout.read(size)
+
         try:
-            while len(buf := p.stdout.read(size)) == size:
+            while len(buf := read()) == size:
                 yield numbers.get(), np.frombuffer(buf, np.uint8).reshape(height, width, 3)
             feeder.join()
             if trouble:
                 raise trouble[0]
+            if limit.hit:
+                raise RuntimeError(f"ffmpeg lut3d gave no more frames for {limit.hit:g} s") from limit.cause()
             if buf or p.wait() or not numbers.empty():
                 raise RuntimeError("ffmpeg lut3d ended early")
         finally:
-            p.kill()
+            kill_tree(p)
             p.stdout.close()
             p.wait()
             feeder.join()
+            limit.cancel()
 
 
 def sigma(strength: float, width: int, height: int) -> float:

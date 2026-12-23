@@ -121,4 +121,6 @@ def backend(name: str, out: Path, paid: dict | None = None):
         return cls(FlowGate(out / "flow_state.json"))
     if name == "fal_video":
         return cls(out, **(paid or {}))
+    if name in ("comfy_remote", "comfy_local", "custom"):
+        return cls(out, force_resend=(paid or {}).get("force_resend", ()))
     return cls(out)
