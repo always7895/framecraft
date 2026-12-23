@@ -40,6 +40,7 @@ Remotion 不是 MIT 授權，也不隨本庫散布。個人與小型團隊可免
 | llama.cpp, Ollama, vLLM | `local_llm_router.py` | Their own licenses, plus the license of the model you load |
 | Pexels, Pixabay | `framecraft/sources/stock.py` | Their API terms and content licences. People, brands and property in the footage are not cleared; credit the creator when you can |
 | FFmpeg, Chromium, Playwright | rendering and QA | Their own licenses |
+| Debian packages of FFmpeg | an image you build from `Dockerfile` | Their own licences, GPL for FFmpeg builds with libx264. FrameCraft starts it as a separate program |
 | imageio-ffmpeg | optional extra `ffmpeg` | BSD-2-Clause; its wheel carries an FFmpeg binary under FFmpeg's own licence, GPL for builds with libx264 |
 | YouTube, TikTok, Instagram, X, Bilibili, Xiaohongshu, Douyin | `framecraft/publish/` | The terms, API policies and AI disclosure rules of each platform. Some APIs need an app review or are paid |
 | Google Flow, Google Colab | adapters | Google's terms of service. Unattended automation may be restricted |

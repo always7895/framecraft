@@ -46,6 +46,9 @@ framecraft autopilot --demo --out out/demo
 | `manim`、`blender_local`、`diffusers_local` | | 無紀錄 | 替身程式 |
 | `comfy_remote`、`comfy_local`、`custom`、`local_llm_router` | | 無紀錄 | 假伺服器 |
 | `--topic`、Pexels、Pixabay | | 無紀錄 | 假伺服器；從未用真實金鑰執行 |
+| `framecraft mcp` | Ubuntu、Windows、macOS | Windows 11，以 stdio 行程實跑；未在桌面客戶端內留下紀錄 | |
+| `Dockerfile` | Ubuntu：建置、`doctor`、示範片 | 無紀錄 | |
+| `notebooks/framecraft_colab.ipynb` | | 無紀錄 | 只檢查格式與指令，未在 Colab 執行 |
 | `colab` | | 無紀錄 | 只產生並檢查筆記本，沒有執行 |
 | `flow` | | 無紀錄 | 假傳輸層；Flow 沒有公開 API |
 | `youtube_shorts`、`tiktok`、`instagram_reels`、`x_video` | | 從未用真實帳號發布 | 4 個官方 API mock 測試通過 |
@@ -55,7 +58,23 @@ framecraft autopilot --demo --out out/demo
 
 ## Skill 與實際效果
 
-所有圖都由 `python tools/make_demos.py` 用本庫程式產生。詳細說明：[docs/SKILLS_SHOWCASE.md](docs/SKILLS_SHOWCASE.md)。
+其餘圖片由 `python tools/make_demos.py` 用本庫程式產生。詳細說明：[docs/SKILLS_SHOWCASE.md](docs/SKILLS_SHOWCASE.md)。
+
+### 真實管線的實際畫面
+
+圖上每個數字都讀自同一次執行的閘門：`python tools/render_showcase_gifs.py`。
+
+![3D 物件在光束下旋轉，上面的字卡實測對比高於 4.5](docs/assets/demo_3d_card.gif)
+
+真的 Three.js 鏡頭，加上 `edge_band` 字卡後組裝。對比是編碼後成片所有幀的最低值。
+
+![中英字幕逐詞亮起，旁邊是兩種字色的實測對比](docs/assets/demo_karaoke_wcag.gif)
+
+由 `CardLayer` 繪製的逐詞字幕。正在唸的字與其他字分開量測，兩者都要達到 WCAG 4.5。
+
+![兩支影片並排：球在靜止圖前移動判定失敗，同一顆球在活動背景前通過](docs/assets/demo_qa_gates.gif)
+
+同一顆球、同一張字卡。左邊背景是一張靜止圖，字也沒有襯底：`detect_frozen_background()` 與對比閘門判定失敗，一般靜止檢查卻什麼都沒發現。
 
 ### 著色器與光影特效
 
@@ -142,7 +161,7 @@ framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 
 ## 從主題到影片
 
-v1.1.0 之後新增。`--topic` 需要一個 OpenAI 相容伺服器：OpenAI、OpenRouter、Ollama、LM Studio、llama.cpp 或 vLLM。
+v1.2.0 新增。`--topic` 需要一個 OpenAI 相容伺服器：OpenAI、OpenRouter、Ollama、LM Studio、llama.cpp 或 vLLM。
 
 | 變數 | 說明 |
 |---|---|
@@ -167,7 +186,7 @@ v1.1.0 之後新增。`--topic` 需要一個 OpenAI 相容伺服器：OpenAI、O
 
 ## 旁白與逐詞字幕
 
-v1.1.0 之後新增。在 brief 加上 `voiceover`；沒有這個欄位時，成片與過去相同。
+v1.2.0 新增。在 brief 加上 `voiceover`；沒有這個欄位時，成片與過去相同。
 
 ```json
 "voiceover": {"segments": [
@@ -224,6 +243,50 @@ framecraft publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_
 - 平台可能限制新應用：TikTok 審核前只能發私人貼文，Google 可能把未驗證專案的上傳鎖為私人。
 - `~/.framecraft/receipts.json` 的收據防止重複發布：換資料夾、同一企劃同一變體重新編碼、兩個程序同時啟動都擋得住。`--force-republish` 可刻意重發。一個平台有多個帳號時，用 `FRAMECRAFT_YOUTUBE_ACCOUNT`、`FRAMECRAFT_TIKTOK_ACCOUNT`、`FRAMECRAFT_X_ACCOUNT` 命名。狀態 `unknown` 表示最後一個請求送出後斷線，請先到帳號確認。
 - **四個平台的 API 流程是依官方文件、以假伺服器測試，還沒有用真實帳號發布過。** 請先從私人或草稿開始。
+
+## 給 AI 代理的 MCP
+
+`framecraft mcp` 讓 Claude Desktop、Cursor、T3 Code 等 MCP 客戶端準備並稽核影片。**沒有任何發片工具。** 代理只能做到發布包備妥；由人看過成片，再從終端機送出。
+
+```bash
+framecraft mcp --root /path/to/your/films
+```
+
+| 工具 | 作用 |
+|---|---|
+| `framecraft_doctor` | 檢查安裝、FFmpeg 與插件 |
+| `framecraft_plan_brief` | 檢查 `brief.json`，或用 `template` 起一份新的。不算圖，結果只有 HOLD 或 FAIL |
+| `framecraft_assemble` | 組裝 timeline 的片段，或產出離線示範片 |
+| `framecraft_audit_qa` | 凍結背景、三層字卡對比、音畫長度、結構 |
+| `framecraft_export_subtitles` | 從 `words.json` 匯出 `.srt` 與 `.ass` |
+| `framecraft_prepare_publish_pack` | 發布包與權利稽核，永遠是 dry run |
+
+伺服器由客戶端自行啟動。Claude Desktop 讀 `claude_desktop_config.json`，Cursor 讀 `.cursor/mcp.json`：
+
+```json
+{"mcpServers": {"framecraft": {"command": "framecraft", "args": ["mcp", "--root", "/path/to/your/films"]}}}
+```
+
+在 T3 Code 新增名為 `framecraft` 的 MCP 伺服器，指令填 `framecraft`，參數填 `mcp`、`--root` 與你的資料夾。客戶端找不到 `framecraft` 時請填程式的完整路徑；要用容器時，指令填 `docker`，參數照下方最後一個範例。
+
+- **只限一個資料夾。** 所有路徑都必須在 `--root` 內，包括 timeline 與 brief 裡寫的路徑，並以連結解開後的位置為準。其他一律回錯誤 `-32010`、`PATH_OUTSIDE_ROOT`。結果只寫進新的或空的資料夾，不會覆寫任何檔案。
+- **錯誤碼。** `-32700`、`-32600`、`-32601`、`-32602` 依 JSON-RPC。工具做不到時回 `isError` 與 `TOOL_FAILED`。
+- **限制。** 支援 2024-11-05 到 2025-11-25、以 `initialize` 開場的協定版本；只會說更新的無交握版本的客戶端無法連線。呼叫逐一執行，長片要數分鐘。依 brief 算圖仍要在終端機執行。這條界線只涵蓋這些工具：若代理另有執行 shell 的權限，仍能用到命令列。
+
+## Docker 與 Colab
+
+[在 Colab 開啟筆記本](https://colab.research.google.com/github/always7895/framecraft/blob/main/notebooks/framecraft_colab.ipynb)：從 GitHub 安裝 FrameCraft、執行 `doctor` 與示範片，並直接播放成片。不需 GPU、金鑰或雲端硬碟。
+
+映像檔只用 CPU，內容是 Python、FFmpeg 與本套件。沒有瀏覽器，所以不能用 `threejs`；也沒有語音引擎。
+
+```bash
+docker build -t framecraft .
+docker run --rm framecraft doctor
+docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft autopilot --demo --out out/demo
+docker run --rm -i -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft mcp --root /work
+```
+
+中日韓文字需要字型：把字型放進掛載的資料夾，並加上 `-e FRAMECRAFT_FONT=/work/your-font.ttc`。
 
 ## 後端總表
 

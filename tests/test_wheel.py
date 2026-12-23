@@ -18,5 +18,5 @@ def test_the_wheel_works_in_a_clean_environment(tmp_path):
     pytest.importorskip("build")
     from wheel_smoke import smoke
     r = smoke(tmp_path / "w")
-    assert r["wheel"] == f"framecraft_studio-{framecraft.__version__}-py3-none-any.whl" and r["demo"] == "HOLD"
+    assert r["wheel"] == f"framecraft_studio-{framecraft.__version__}-py3-none-any.whl" and r["version"] == framecraft.__version__ and r["demo"] == "HOLD"
     assert r["doctor"]["package name"] == r["doctor"]["opencv"] == r["doctor"]["ffmpeg"] == "ok"

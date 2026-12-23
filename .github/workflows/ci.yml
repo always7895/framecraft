@@ -81,6 +81,20 @@ jobs:
         working-directory: ${{ runner.temp }}
       - run: framecraft autopilot --demo --out demo && test -s demo/film_A.mp4 && test -s demo/provenance.json
         working-directory: ${{ runner.temp }}
+  docker:
+    needs: privacy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t framecraft .
+      - run: docker run --rm framecraft doctor
+      - run: |
+          mkdir work
+          docker run --rm -v "$PWD/work:/work" --user "$(id -u):$(id -g)" framecraft autopilot --demo --out demo
+          test -s work/demo/film_A.mp4
+      - run: echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | docker run --rm -i framecraft mcp --root /work | grep -q framecraft_audit_qa
   remotion-template:
     needs: privacy
     runs-on: ubuntu-latest

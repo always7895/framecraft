@@ -1,0 +1,9 @@
+# only what the wheel needs
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!NOTICE.md
+!framecraft
+**/__pycache__
+**/*.py[cod]

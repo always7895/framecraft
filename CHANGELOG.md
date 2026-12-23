@@ -2,7 +2,7 @@
 
 ## 繁體中文
 
-### 未發布
+### v1.2.0
 
 - 企劃可加 `voiceover`：每段旁白綁鏡頭或時間，A、B 各有獨立音軌。沒有此欄位時，行為、輸出檔與快取鍵不變。
 - 人聲來源：你的錄音、你的外部指令、隔離環境中的 Kokoro。FrameCraft 不內含語音引擎，也不新增相依套件。
@@ -15,6 +15,17 @@
 - 引擎 `custom`：執行任何從 ComfyUI 匯出的 API 工作流，以 `bind` 指定要填入的欄位，送出前以 `/object_info` 查缺少的節點。`examples/comfy_workflows/` 有兩份範本。
 - 插件：套件可用 entry points `framecraft.backends`、`framecraft.tts`、`framecraft.publishers` 加入引擎、人聲與平台，`doctor` 會列出。
 - `assets` 的申報改為補充已知的授權資料，不再整筆取代；`nc_restricted` 的工作流不能靠申報放行。
+- `framecraft mcp --root DIR`：純標準庫的 MCP 伺服器，六個工具（診斷、企劃、組裝、稽核、字幕、發布包），沒有任何發片工具。路徑限制在一個資料夾內，結果只寫進新資料夾。
+- `Dockerfile`（純 CPU、非 root）與一鍵 Colab 筆記本 `notebooks/framecraft_colab.ipynb`。
+- `docs/assets/` 三支由真實管線算出的展示 GIF，以 `tools/render_showcase_gifs.py` 重現。
+- `framecraft --version`。
+
+誠實限制
+
+- MCP 只支援以 `initialize` 開場的協定版本（到 2025-11-25）；已用行程實測，尚無在 Claude Desktop、Cursor 或 T3 Code 內執行的紀錄。
+- `Dockerfile` 由 CI 建置與執行，沒有實機紀錄。Colab 筆記本只檢查格式與指令，沒有在 Colab 執行過。
+- `--topic`、Pexels、Pixabay、`custom`、Kokoro 與四個平台的發布 API 只以假伺服器或替身測試，從未使用真實金鑰或帳號。
+- 未裝 faster-whisper 時字幕時間是估算值。觀看預估一律 `UNVERIFIED`。
 
 ### v1.1.0
 
@@ -66,7 +77,7 @@
 
 ## English
 
-### Unreleased
+### v1.2.0
 
 - A brief can have a `voiceover`: segments tied to a shot or a time, with separate tracks for A and B. Without it, behaviour, output files and cache keys stay the same.
 - Voices come from your recording, your own command, or Kokoro in an isolated environment. FrameCraft contains no speech engine and has no new dependency.
@@ -79,6 +90,17 @@
 - Engine `custom` runs any API workflow exported from ComfyUI. `bind` names the inputs to fill in, and `/object_info` finds missing nodes before anything is sent. Two samples are in `examples/comfy_workflows/`.
 - Plugins: packages add engines, voices and platforms through the entry points `framecraft.backends`, `framecraft.tts` and `framecraft.publishers`; `doctor` lists them.
 - A declaration in `assets` now adds to what is known about a licence instead of replacing all of it, and cannot clear a workflow marked `nc_restricted`.
+- `framecraft mcp --root DIR`: an MCP server in plain standard library Python with six tools (doctor, plan, assemble, audit, subtitles, package) and none that publishes. Paths are limited to one folder, and results go to new folders only.
+- A `Dockerfile` (CPU only, not root) and a Colab notebook, `notebooks/framecraft_colab.ipynb`.
+- Three GIFs in `docs/assets/` made by the real pipeline; `tools/render_showcase_gifs.py` makes them again.
+- `framecraft --version`.
+
+Known limits
+
+- MCP covers the protocol revisions that open with `initialize`, up to 2025-11-25. It was run as a process; there is no record of a run inside Claude Desktop, Cursor or T3 Code.
+- The `Dockerfile` is built and run by CI, with no record from a real machine. The Colab notebook is checked for format and commands and has not been executed in Colab.
+- `--topic`, Pexels, Pixabay, `custom`, Kokoro and the publishing APIs of four platforms are tested with fake servers or stand-ins only, never with a real key or account.
+- Without faster-whisper, caption times are estimates. View forecasts stay `UNVERIFIED`.
 
 ### v1.1.0
 

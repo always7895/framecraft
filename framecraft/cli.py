@@ -11,6 +11,8 @@
   framecraft autopilot --topic "SUBJECT" --out DIR  the same from a subject, planned by the language model you set up
   framecraft publish --video FILM.mp4 --platforms A,B --meta META.json   checks and package; sends only with --approve-publish
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
+  framecraft mcp --root DIR                         six tools for AI agents over MCP; they prepare and check, and cannot publish
+  framecraft --version
   framecraft fx | manim | diffusers | comfy-queue | llm | copy | vqa | structure ...   the tool's own options; add --help
 """
 from __future__ import annotations
@@ -21,10 +23,12 @@ import json
 import sys
 from pathlib import Path
 
+from framecraft import __version__
+
 TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers": "backends.diffusers_local", "comfy-queue": "backends.comfy_local",
          "llm": "backends.local_llm_router", "copy": "qa.declarative_eval", "vqa": "qa.vqa_gate", "structure": "qa.structure_gate",
          "retention": "qa.viral_retention_gate", "doctor": "doctor", "publish": "publish.cli", "autopilot": "pipeline.autopilot",
-         "subtitles": "post.subtitles"}
+         "subtitles": "post.subtitles", "mcp": "mcp_server"}
 
 
 def main(argv=None) -> int:
@@ -32,6 +36,9 @@ def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    if argv == ["--version"]:
+        print(__version__)
+        return 0
     if argv and argv[0] in TOOLS:
         return importlib.import_module(f"framecraft.{TOOLS[argv[0]]}").main(argv[1:])
     # imported here, so that "framecraft doctor" still runs when OpenCV or another dependency is broken
