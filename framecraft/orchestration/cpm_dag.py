@@ -8,25 +8,37 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from graphlib import TopologicalSorter
-from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from framecraft.backends.base import Strict
 from framecraft.backends.flow import FlowPolicy, next_slot
+from framecraft.backends.registry import BACKENDS
 
 EPS = 1e-6
 DEFAULT_CAPACITY = {"flow": 4, "colab": 1, "comfy_remote": 1, "threejs": 2, "local": 4, "local_gpu": 1}
 
 
+def capacities(changes: Mapping[str, int] | None = None) -> dict[str, int]:
+    """Jobs at a time for every lane. A backend that is new in the registry gets a lane of its own."""
+    return {**{b.lane or name: 1 for name, b in BACKENDS.items()}, **DEFAULT_CAPACITY, **(changes or {})}
+
+
 class Task(Strict):
     id: str
-    lane: Literal["flow", "colab", "comfy_remote", "threejs", "local", "local_gpu"]  # local = CPU work: Manim, assembly, QA. local_gpu = one job at a time
+    lane: str  # local = CPU work: Manim, assembly, QA. local_gpu = one job at a time
     duration_s: float = Field(ge=0)
     deps: tuple[str, ...] = ()
     project: str = ""
     credits: int = Field(default=0, ge=0)
     not_before: float = Field(default=0, ge=0)
+
+    @field_validator("lane")
+    @classmethod
+    def _lane(cls, v):
+        if v not in capacities():
+            raise ValueError(f"unknown lane {v}; choose {', '.join(capacities())}")
+        return v
 
 
 class Slot(Strict):
@@ -107,7 +119,7 @@ def fund(dag: Mapping[str, Task], projects: Iterable[str]) -> dict[str, Task]:
 def schedule(dag: Mapping[str, Task], *, capacity: Mapping[str, int] | None = None, policy: FlowPolicy | None = None,
              budget: int | None = None) -> list[Slot]:
     """Start times from t=0. Zero-credit Flow edits fill the cooldown but never push back a paid send that is ready."""
-    cap, policy = {**DEFAULT_CAPACITY, **(capacity or {})}, policy or FlowPolicy()
+    cap, policy = capacities(capacity), policy or FlowPolicy()
     if any(cap[t.lane] < 1 for t in dag.values()):
         raise ValueError("lane capacity must be at least 1")
     need = sum(t.credits for t in dag.values())
@@ -157,7 +169,7 @@ def schedule(dag: Mapping[str, Task], *, capacity: Mapping[str, int] | None = No
 
 def verify_schedule(dag: Mapping[str, Task], slots: Iterable[Slot], *, capacity: Mapping[str, int] | None = None,
                     policy: FlowPolicy | None = None, budget: int | None = None) -> list[str]:
-    cap, policy = {**DEFAULT_CAPACITY, **(capacity or {})}, policy or FlowPolicy()
+    cap, policy = capacities(capacity), policy or FlowPolicy()
     slots = sorted(slots, key=lambda s: s.start)
     by, out = {s.id: s for s in slots}, []
     if len(slots) != len(by) or by.keys() != dag.keys():

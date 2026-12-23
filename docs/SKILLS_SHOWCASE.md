@@ -10,13 +10,13 @@ Every picture is rendered by `python tools/make_demos.py` on the CPU. The number
 
 ![Eight stages](demos/demo_pipeline_architecture.png)
 
-Manual: [skills/zero-to-publish](../skills/zero-to-publish/SKILL.md)
+Manual: [skills/cloud-video-production](../skills/cloud-video-production/SKILL.md)
 
 ```bash
 framecraft autopilot --demo --out out/demo
 ```
 
-Eight stages, two films with different hooks, one package. A stage that does not pass stops the run.
+Eight stages, one film, one package. `--ab` makes a second film with the other hook. A stage that does not pass stops the run.
 
 ### 2. Shader and light effects
 
@@ -61,7 +61,7 @@ Manual: [skills/audio-mastering-vqa](../skills/audio-mastering-vqa/SKILL.md)
 
 ```bash
 framecraft vqa master.mp4 --size 720x1280
-framecraft retention master.mp4 --timeline timeline.json
+framecraft structure master.mp4 --timeline timeline.json
 ```
 
 In this sample the ball moves, so an ordinary static check passes. The border of the picture does not move for 1.75 s, so the frozen background check fails the film.
@@ -76,23 +76,23 @@ How it works: the outer 11% of the picture is split into tiles, and flat tiles a
 framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta.json --out out/publish
 ```
 
-`post.md` has the text to paste, `post.json` has the exact request, and `precheck.json` lists every check. Nothing is sent without `--approve-publish`.
+`post.md` has the text to paste, `post.json` has the exact request, and `precheck.json` lists every check, including the rights of the assets. Nothing is sent without `--approve-publish`.
 
 ### More manuals
 
-[cloud-video-production](../skills/cloud-video-production/SKILL.md), [image-keyframe-craft](../skills/image-keyframe-craft/SKILL.md), [viral-retention-eval](../skills/viral-retention-eval/SKILL.md)
+[image-keyframe-craft](../skills/image-keyframe-craft/SKILL.md), [viral-retention-eval](../skills/viral-retention-eval/SKILL.md)
 
 ## 繁體中文
 
 ### 1. 從零到發布
 
-圖見上方第 1 節。手冊：[skills/zero-to-publish](../skills/zero-to-publish/SKILL.md)
+圖見上方第 1 節。手冊：[skills/cloud-video-production](../skills/cloud-video-production/SKILL.md)
 
 ```bash
 framecraft autopilot --demo --out out/demo
 ```
 
-八個階段、兩支不同鉤子的影片、一份發布包。任何階段沒過就停。
+八個階段、一支影片、一份發布包；加 `--ab` 會多一支換鉤子的影片。任何階段沒過就停。
 
 ### 2. 著色器與光影
 
@@ -125,8 +125,8 @@ framecraft autopilot --demo --out out/demo
 
 ### 5. 六個平台
 
-`post.md` 是可直接貼上的文案，`post.json` 是實際請求內容，`precheck.json` 列出每項檢查。沒有 `--approve-publish` 就不會送出。
+`post.md` 是可直接貼上的文案，`post.json` 是實際請求內容，`precheck.json` 列出每項檢查，包括素材權利。沒有 `--approve-publish` 就不會送出。
 
 ### 其他手冊
 
-[cloud-video-production](../skills/cloud-video-production/SKILL.md)、[image-keyframe-craft](../skills/image-keyframe-craft/SKILL.md)、[viral-retention-eval](../skills/viral-retention-eval/SKILL.md)
+[image-keyframe-craft](../skills/image-keyframe-craft/SKILL.md)、[viral-retention-eval](../skills/viral-retention-eval/SKILL.md)

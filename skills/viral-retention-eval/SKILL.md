@@ -1,16 +1,16 @@
 ---
 name: viral-retention-eval
-description: Measure retention structure of a short video with framecraft - hook motion in the first 2 seconds, dead frames, cut rhythm, cut-to-sound sync, text contrast - and build A/B hook variants. Use for hook reviews, pacing problems or planning a live test. It never predicts views.
+description: Measure the structure of a short video with framecraft - hook motion in the first 2 seconds, dead frames, cut rhythm, cut-to-sound sync, text contrast - and build A/B hook variants. Use for hook reviews, pacing problems or planning a live test. It never predicts views.
 ---
 
-# Retention structure
+# Structure gate
 
 Every forecast is `UNVERIFIED`. Never report expected views or watch time from this gate, and never present its thresholds as platform data.
 
 ```bash
-framecraft retention master.mp4 --timeline timeline.json
-framecraft retention master.mp4 --json
-framecraft retention --matrix examples/hook_axes.json --suite general_creative
+framecraft structure master.mp4 --timeline timeline.json
+framecraft structure master.mp4 --json
+framecraft structure --matrix examples/hook_axes.json --suite general_creative
 framecraft copy commercial_brand --text "the hook line"
 ```
 
@@ -24,6 +24,9 @@ framecraft copy commercial_brand --text "the hook line"
 | Shot length variation (CV) | at least 0.15, at least 3 shots |
 | Cuts that land on a sound | at least 50%, and 15 points above chance |
 | Text contrast per layer: top, center, bottom | at least 4.5 on the finished film |
+
+`sync_evidence: by_construction` means the sound was synthesized from the cuts. Do not quote that score as a sign of quality.
+A still picture inside a cut with `"camera": "locked"` (tripod, slide) is a warning. Set it only when that is what was filmed.
 
 `INCOMPLETE` means nothing failed but something was not measured. Give `--timeline` for exact cuts and text. Change limits with `--policy policy.json`; for a one-take film set `{"min_shots": 1}`.
 

@@ -4,7 +4,8 @@ import pytest
 from conftest import moving, needs_ffmpeg
 
 from framecraft.media import decode, probe, read_image, write_image
-from framecraft.qa.vqa_gate import Thresholds, compare, detect_frozen_background, duplicate_frames, main, psnr, run_gate, ssim, static_runs
+from framecraft.post.master_assembler import Cut, Timeline
+from framecraft.qa.vqa_gate import Thresholds, compare, detect_frozen_background, duplicate_frames, main, psnr, run_gate, split_by_camera, ssim, static_runs
 
 W, H = 180, 320
 T = Thresholds(width=W, height=H)
@@ -150,3 +151,28 @@ def test_gate_reports_a_frozen_background_on_the_encoded_film(make_video):
     r = run_gate(v, t)
     assert r["frozen_background"] == [(0, 35)] and "background frozen" in " ".join(r["fails"])
     assert run_gate(v, t.model_copy(update={"max_frozen_bg_s": 0}))["fails"] == []
+
+
+@needs_ffmpeg
+def test_a_locked_shot_warns_where_a_moving_one_fails(make_video, tmp_path):
+    film = [np.repeat(f[..., None], 3, 2) for f in scene(36, size=(640, 360))]
+    v, t = make_video(film, audio=LOUD), Thresholds(width=360, height=640)
+
+    def timeline(*cameras):
+        edges = np.linspace(0, 36, len(cameras) + 1).astype(int).tolist()
+        cuts = [Cut(id=f"c{i}", first=a, last=b - 1, source=v, trim=a, camera=c) for i, (a, b, c) in enumerate(zip(edges, edges[1:], cameras))]
+        return Timeline(width=360, height=640, total_frames=36, cuts=cuts)
+
+    assert "background frozen" in " ".join(run_gate(v, t, timeline=timeline("moving"))["fails"])
+    r = run_gate(v, t, timeline=timeline("locked"))
+    assert r["fails"] == [] and r["frozen_background"] == [] and "in a locked shot: [(0, 35)]" in r["warnings"][0]
+    assert run_gate(v, t, timeline=timeline("moving", "locked"))["fails"] == []  # 18 loose frames are below the limit
+    assert run_gate(v, t, timeline=timeline("moving", "moving", "moving", "moving", "locked"))["fails"] != []
+    f = tmp_path / "t.json"
+    f.write_text(timeline("locked").model_dump_json(), encoding="utf-8")
+    assert main([str(v), "--size", "360x640", "--timeline", str(f)]) == 0 and main([str(v), "--size", "360x640"]) == 1
+
+
+def test_split_by_camera():
+    assert split_by_camera([(0, 39)], [(10, 39)], 10) == ([], [(0, 39)])
+    assert split_by_camera([(0, 39)], [(11, 39)], 10) == ([(0, 39)], [])

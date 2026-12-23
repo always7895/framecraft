@@ -5,9 +5,10 @@ import pytest
 from conftest import moving, needs_ffmpeg
 from test_assembler import FONT, needs_font
 
+from framecraft import cli
 from framecraft.media import decode
 from framecraft.post.master_assembler import TARGET_CONTRAST, Card, Cut, Timeline, assemble
-from framecraft.qa import viral_retention_gate as vg
+from framecraft.qa import structure_gate as vg
 from framecraft.qa.declarative_eval import PRESETS, load_suite, run
 
 W, H, FPS = 180, 320, 24
@@ -121,6 +122,40 @@ def test_hook_matrix_changes_one_thing_at_a_time(tmp_path, capsys):
     f = tmp_path / "axes.json"
     f.write_text(json.dumps(axes), encoding="utf-8")
     assert vg.main(["--matrix", str(f)]) == 1 and "H03" in capsys.readouterr().out
+
+
+# ---------- names, locked shots, evidence ----------
+def test_old_names_still_work_for_one_version(tmp_path, capsys):
+    with pytest.warns(DeprecationWarning, match="structure_gate"):
+        import importlib
+
+        import framecraft.qa.viral_retention_gate as old
+        importlib.reload(old)
+    assert old.RetentionPolicy is vg.StructurePolicy and old.run_gate is vg.run_gate and old.text_contrast is vg.text_contrast
+    f = tmp_path / "axes.json"
+    f.write_text(json.dumps({"text": ["a", "b"]}), encoding="utf-8")
+    assert cli.main(["structure", "--matrix", str(f)]) == 0
+    new = capsys.readouterr()
+    assert cli.main(["retention", "--matrix", str(f)]) == 0
+    got = capsys.readouterr()
+    assert got.out == new.out and "deprecated" in got.err and new.err == ""
+
+
+@needs_ffmpeg
+def test_a_slide_shot_is_only_a_warning_and_built_sound_is_no_evidence(make_video):
+    frames = film(120, [34, 90])
+    frames[34:90] = [frames[34]] * 56
+    v = make_video(frames, audio=clicks([34, 90]))
+
+    def gate(**kw):
+        cuts = [Cut(id=f"c{i}", first=a, last=b, source=v, trim=a, camera=c) for i, (a, b, c) in enumerate(((0, 33, "moving"), (34, 89, kw.pop("camera")), (90, 119, "moving")))]
+        return vg.run_gate(v, timeline=Timeline(width=W, height=H, total_frames=120, cuts=cuts, **kw))
+
+    r = gate(camera="moving")
+    assert any("static" in x for x in r["fails"]) and r["sync"]["sync_evidence"] == "measured" and r["warnings"] == []
+    r = gate(camera="locked", sync_evidence="by_construction")
+    assert r["fails"] == [] and r["sync"]["sync_evidence"] == "by_construction"
+    assert "locked shot" in r["warnings"][0] and "by construction" in r["warnings"][1]
 
 
 # ---------- presets ----------

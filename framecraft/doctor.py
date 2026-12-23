@@ -1,0 +1,170 @@
+"""Find a broken install, missing tools and missing tokens.
+
+  framecraft doctor [--json] [--comfy-url URL]
+
+Exit code 1 when something has to be fixed. Tokens are reported as set or not set; no value is ever printed. Only the ComfyUI check uses the
+network, and only when an address is given here or in FRAMECRAFT_COMFY_URL / FRAMECRAFT_COMFY_LOCAL_URL.
+"""
+from __future__ import annotations
+
+# This file imports the standard library only. Everything else is imported inside a check, because the point is to run on a broken install.
+import argparse
+import importlib
+import importlib.util
+import json
+import os
+import platform
+import re
+import sys
+import urllib.error
+import urllib.request
+from importlib import metadata
+
+OPENCV = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
+PACKAGES = ("numpy", "cv2", "PIL", "pydantic", "yaml")
+EXTRAS = {"render": "playwright", "manim": "manim", "diffusers": "diffusers", "ffmpeg": "imageio_ffmpeg"}
+
+
+def row(check: str, status: str, detail: str, fix: str = "") -> dict:
+    """status: ok, info (optional and absent), warning, error."""
+    return {"check": check, "status": status, "detail": detail, "fix": fix}
+
+
+def installed() -> dict[str, str]:
+    return {re.sub(r"[-_.]+", "-", name).lower(): d.version for d in metadata.distributions() if (name := d.metadata["Name"])}
+
+
+def conflicts(have: dict[str, str]) -> list[dict]:
+    """Distributions that overwrite each other's files. have: normalized name to version."""
+    pip, out = f'"{sys.executable}" -m pip', []
+    if "framecraft" in have:
+        out.append(row("package name", "error", f'the distribution "framecraft" {have["framecraft"]} is installed. On PyPI that name belongs to an unrelated project, '
+                       "and it writes into the same import folder", f"{pip} uninstall -y framecraft framecraft-studio && {pip} install framecraft-studio"))
+    else:
+        out.append(row("package name", "ok", f"framecraft-studio {have.get('framecraft-studio', 'runs from a source folder')}"))
+    if len(cv := sorted(OPENCV & have.keys())) > 1:
+        out.append(row("opencv", "error", f"{' and '.join(cv)} share the folder cv2 and break each other",
+                       f"{pip} uninstall -y {' '.join(cv)} && {pip} install --force-reinstall --no-deps opencv-python-headless"))
+    else:
+        out.append(row("opencv", "ok" if cv else "error", cv[0] if cv else "not installed", "" if cv else f"{pip} install opencv-python-headless"))
+    return out
+
+
+def dependencies() -> list[dict]:
+    bad = []
+    for name in PACKAGES:
+        try:
+            importlib.import_module(name)
+        except Exception as e:  # a broken binary package can raise anything
+            bad.append(f"{name} ({type(e).__name__})")
+    return [row("dependencies", "error" if bad else "ok", f"cannot import {', '.join(bad)}" if bad else "all import",
+                f'"{sys.executable}" -m pip install --force-reinstall framecraft-studio' if bad else "")]
+
+
+def media_tools() -> list[dict]:
+    from framecraft.media import find_tool, run
+    out = []
+    if path := find_tool("ffmpeg"):
+        try:
+            encoders = run([path, "-hide_banner", "-encoders"], timeout=30).stdout.decode("utf-8", "replace")
+            good = "libx264" in encoders
+            out.append(row("ffmpeg", "ok" if good else "error", "found, with libx264" if good else "found, but it was built without libx264",
+                           "" if good else 'pip install "framecraft-studio[ffmpeg]"'))
+        except (OSError, RuntimeError) as e:
+            out.append(row("ffmpeg", "error", f"does not start: {type(e).__name__}", 'pip install "framecraft-studio[ffmpeg]"'))
+    else:
+        out.append(row("ffmpeg", "error", "not found", 'install FFmpeg, or pip install "framecraft-studio[ffmpeg]"'))
+    out.append(row("ffprobe", "ok", "found") if find_tool("ffprobe") else row("ffprobe", "info", "not found; ffmpeg alone is used instead"))
+    return out
+
+
+def fonts() -> list[dict]:
+    from framecraft.post.master_assembler import find_font
+    try:
+        find_font()
+    except FileNotFoundError:
+        return [row("font", "warning", "no CJK font. Latin text uses the font built into Pillow; Chinese, Japanese and Korean cards will fail",
+                    "install Noto Sans CJK, or set FRAMECRAFT_FONT to a font file")]
+    return [row("font", "ok", "CJK font found")]
+
+
+def extras() -> list[dict]:
+    out = []
+    for name, module in EXTRAS.items():
+        have = importlib.util.find_spec(module) is not None
+        out.append(row(f"extra {name}", "ok" if have else "info", "installed" if have else "not installed", "" if have else f'pip install "framecraft-studio[{name}]"'))
+    return out
+
+
+def chromium() -> list[dict]:
+    fix = "python -m playwright install chromium"
+    if path := os.environ.get("FRAMECRAFT_CHROMIUM"):
+        good = os.path.isfile(path)
+        return [row("chromium", "ok" if good else "error", "FRAMECRAFT_CHROMIUM is set" if good else "FRAMECRAFT_CHROMIUM names a file that does not exist")]
+    if importlib.util.find_spec("playwright") is None:
+        return [row("chromium", "info", "needs the render extra; only the threejs engine uses it", 'pip install "framecraft-studio[render]"')]
+    from playwright.sync_api import sync_playwright
+    try:
+        with sync_playwright() as p:
+            good = os.path.isfile(p.chromium.executable_path)
+    except Exception as e:
+        return [row("chromium", "warning", f"playwright does not start: {type(e).__name__}", fix)]
+    return [row("chromium", "ok" if good else "info", "installed" if good else "not downloaded; only the threejs engine uses it", "" if good else fix)]
+
+
+def comfyui(url: str | None) -> list[dict]:
+    """Any answer counts as reachable. No token is sent and the address is not printed."""
+    url = url or os.environ.get("FRAMECRAFT_COMFY_URL") or os.environ.get("FRAMECRAFT_COMFY_LOCAL_URL")
+    if not url:
+        return [row("comfyui", "info", "no address given; not checked")]
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/system_stats", timeout=5) as r:
+            return [row("comfyui", "ok", f"answers with HTTP {r.status}")]
+    except urllib.error.HTTPError as e:
+        return [row("comfyui", "ok" if e.code in (401, 403) else "warning", f"answers with HTTP {e.code}")]
+    except (OSError, ValueError):  # the reason may quote the address
+        return [row("comfyui", "warning", "not reachable", "start the server, or correct the address")]
+
+
+def tokens() -> list[dict]:
+    from framecraft.publish.platforms import PLATFORMS
+    out = []
+    for name, cls in PLATFORMS.items():
+        if not cls.env:
+            out.append(row(f"publish {name}", "info", "package for upload by hand; no token"))
+            continue
+        names = [*cls.env, *getattr(cls, "refresh_env", ())]
+        ready = not cls().missing_env()
+        state = ", ".join(f"{e} {'set' if os.environ.get(e) else 'not set'}" for e in names)
+        out.append(row(f"publish {name}", "ok" if ready else "info", f"{state}. Automatic token refresh: {cls.refresh}"))
+    return out
+
+
+def report(comfy_url: str | None = None) -> dict:
+    rows = [row("python", "ok" if sys.version_info >= (3, 11) else "error", f"{platform.python_version()} on {platform.system()} {platform.machine()}"),
+            *conflicts(installed()), *dependencies()]
+    for check, args in ((media_tools, ()), (fonts, ()), (extras, ()), (chromium, ()), (comfyui, (comfy_url,)), (tokens, ())):
+        try:
+            rows += check(*args)
+        except Exception as e:  # a check that needs a broken package must not hide the others
+            rows.append(row(check.__name__, "error", f"could not run: {type(e).__name__}", "fix the errors above first"))
+    return {"ok": all(r["status"] != "error" for r in rows), "checks": rows}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="framecraft doctor", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--comfy-url", metavar="URL", help="also check whether this ComfyUI answers")
+    a = ap.parse_args(argv)
+    r = report(a.comfy_url)
+    if a.json:
+        print(json.dumps(r, ensure_ascii=False, indent=1))
+    else:
+        for x in r["checks"]:
+            print(f"{x['status'].upper():<8}{x['check']:<28}{x['detail']}" + (f"\n{'':<36}fix: {x['fix']}" if x["fix"] else ""))
+        print("ready" if r["ok"] else "fix the lines marked ERROR first")
+    return 0 if r["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

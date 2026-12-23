@@ -19,6 +19,7 @@ Yes: part of the project. Partly: possible with limits, a plug-in or your own co
 | Stock footage search | No | No | No | **Yes** | Yes | No | No |
 | Schedule and credit budget over several engines | Yes | No, one queue | No | No | No | No | No |
 | Hard gate on the finished film: frozen background, WCAG, loudness, mono | Yes | No | No | No | No | No | No |
+| Asset rights recorded and checked before posting | Yes, as declared by you | No | No | No | No | No | No |
 | Copy rules with red-team cases | Yes | No | No | No | No | No | No |
 | Posting to platforms | Yes, 4 APIs and 2 packages, approval needed; not yet used with a live account | No | No | **Yes, one click** | No | No | No |
 | Community and examples | Small, new | **Very large** | **Large** | **Large** | Medium | **Large** | **Very large** |
@@ -52,6 +53,7 @@ One job format over cloud, local and code engines; one plan with a budget; frame
 | 素材庫搜尋 | 否 | 否 | 否 | **是** | 是 | 否 | 否 |
 | 跨引擎排程與點數預算 | 是 | 否，單一佇列 | 否 | 否 | 否 | 否 | 否 |
 | 成片硬閘：凍結背景、WCAG、響度、單聲道 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
+| 發布前記錄並檢查素材權利 | 是，依你的申報 | 否 | 否 | 否 | 否 | 否 | 否 |
 | 文案規則與紅隊案例 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
 | 發佈到平台 | 是，4 個 API 加 2 種上傳包，需核准；尚未用真實帳號發布過 | 否 | 否 | **是，一鍵** | 否 | 否 | 否 |
 | 社群與範例 | 小、剛起步 | **非常大** | **大** | **大** | 中 | **大** | **非常大** |

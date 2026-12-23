@@ -1,6 +1,8 @@
 """Frame-by-frame technical gate: format, static runs, frozen backgrounds, black and duplicate frames, loudness, mono downmix, SSIM/PSNR.
 
-  python -m framecraft.qa.vqa_gate VIDEO [--ref REFERENCE] [--json]
+  python -m framecraft.qa.vqa_gate VIDEO [--ref REFERENCE] [--timeline TIMELINE.json] [--json]
+
+With a timeline, still pictures inside cuts marked "camera": "locked" (tripod, slides) are warnings. Everywhere else they fail the film.
 
 A PASS covers measurable defects only. It does not replace watching the film at 100% size.
 """
@@ -30,7 +32,7 @@ class Thresholds(Strict):
     total_frames: int | None = None
     max_static_s: float = Field(default=1.0, gt=0)
     static_mad: float = 0.6       # mean gray difference to the first frame of the run
-    max_frozen_bg_s: float = Field(default=1.0, ge=0)  # 0 turns the check off, for example for a real locked-off shot
+    max_frozen_bg_s: float = Field(default=1.0, ge=0)  # 0 turns the check off
     frozen_bg_mad: float = 0.8
     pulse_frames: int = Field(default=4, ge=0)
     black_mean: float = 20
@@ -53,6 +55,20 @@ def static_runs(gray: np.ndarray, limit: int, mad: float) -> list[tuple[int, int
             if i - start > limit:
                 out.append((start, i - 1))
             start = i
+    return out
+
+
+def locked_spans(timeline) -> list[tuple[int, int]]:
+    """Inclusive frame ranges of the cuts of a Timeline whose camera is locked."""
+    return [(c.first, c.last) for c in timeline.cuts if c.camera == "locked"] if timeline else []
+
+
+def split_by_camera(runs: list[tuple[int, int]], locked: list[tuple[int, int]], limit: int) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """(defects, warnings). A run is a defect when more than `limit` frames of it lie outside locked shots."""
+    out: tuple[list, list] = ([], [])
+    for a, b in runs:
+        inside = sum(max(0, min(b, y) - max(a, x) + 1) for x, y in locked)
+        out[b - a + 1 - inside <= limit].append((a, b))
     return out
 
 
@@ -143,13 +159,22 @@ def compare(reference, video, t: Thresholds) -> dict:
     return {"ssim_min": min(s for s, _ in scores), "psnr_min": min(p for _, p in scores), "bad_frames": bad}
 
 
-def run_gate(video, t: Thresholds | None = None, reference=None) -> dict:
+def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) -> dict:
+    """timeline: the Timeline of the film, to tell locked shots from frozen pictures."""
     t, info = t or Thresholds(), probe(video)
     size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
     gray = np.stack(list(decode(video, *size, gray=True)))
-    r = {"video": Path(video).name, **info, "static": static_runs(gray, round(t.max_static_s * t.fps), t.static_mad),
-         "frozen_background": detect_frozen_background(gray, round(t.max_frozen_bg_s * t.fps), t.frozen_bg_mad, t.pulse_frames) if t.max_frozen_bg_s else [],
-         "black": black_frames(gray, t.black_mean, t.black_p99), "duplicates": duplicate_frames(gray, t.dup_mad, t.dup_ratio)}
+    if timeline and timeline.total_frames != info["frames"]:
+        raise ValueError("the timeline does not describe this video")
+    locked, still, frozen = locked_spans(timeline), round(t.max_static_s * t.fps), round(t.max_frozen_bg_s * t.fps)
+    static, held = split_by_camera(static_runs(gray, still, t.static_mad), locked, still)
+    background, held_background = split_by_camera(detect_frozen_background(gray, frozen, t.frozen_bg_mad, t.pulse_frames) if frozen else [], locked, frozen)
+    repeated = duplicate_frames(gray, t.dup_mad, t.dup_ratio)
+    duplicates = [i for i in repeated if not any(a <= i <= b for a, b in locked)]  # a slide repeats its own picture
+    r = {"video": Path(video).name, **info, "static": static, "frozen_background": background, "black": black_frames(gray, t.black_mean, t.black_p99), "duplicates": duplicates}
+    warnings = [f"{what} in a locked shot: {x}" for what, x in ((f"static longer than {t.max_static_s:g} s", held),
+                                                              (f"background still longer than {t.max_frozen_bg_s:g} s", held_background),
+                                                              ("repeated frames", sorted(set(repeated) - set(duplicates))[:10])) if x]
     fails = [msg for bad, msg in (
         ((info["width"], info["height"]) != (t.width, t.height), f"size {info['width']}x{info['height']}, expected {t.width}x{t.height}"),
         (info["fps"] != f"{t.fps}/1" or not info["cfr"], f"frame rate {info['fps']} is not a constant {t.fps}"),
@@ -176,7 +201,7 @@ def run_gate(video, t: Thresholds | None = None, reference=None) -> dict:
         r["reference"] = compare(reference, video, t)
         if r["reference"]["bad_frames"]:
             fails.append(f"{len(r['reference']['bad_frames'])} frames below SSIM {t.min_ssim} or PSNR {t.min_psnr}")
-    return r | {"fails": fails, "verdict": "FAIL" if fails else "PASS"}
+    return r | {"fails": fails, "warnings": warnings, "verdict": "FAIL" if fails else "PASS"}
 
 
 def main(argv=None) -> int:
@@ -185,12 +210,18 @@ def main(argv=None) -> int:
     ap.add_argument("--ref", type=Path)
     ap.add_argument("--size", default="1080x1920", help="WIDTHxHEIGHT")
     ap.add_argument("--fps", type=int, default=24)
-    ap.add_argument("--max-frozen-bg", type=float, default=1.0, metavar="SECONDS", help="0 turns the check off, for a real locked-off shot")
+    ap.add_argument("--max-frozen-bg", type=float, default=1.0, metavar="SECONDS", help="0 turns the check off")
+    ap.add_argument("--timeline", type=Path, help='cuts with "camera": "locked" only warn about still pictures')
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     w, h = map(int, a.size.split("x"))
-    r = run_gate(a.video, Thresholds(width=w, height=h, fps=a.fps, max_frozen_bg_s=a.max_frozen_bg), a.ref)
-    print(json.dumps(r, ensure_ascii=False, indent=1) if a.json else "\n".join([f"{r['verdict']} {r['video']} {r['frames']} frames", *r["fails"]]))
+    timeline = None
+    if a.timeline:
+        from framecraft.post.master_assembler import Timeline
+        timeline = Timeline.model_validate_json(a.timeline.read_bytes())
+    r = run_gate(a.video, Thresholds(width=w, height=h, fps=a.fps, max_frozen_bg_s=a.max_frozen_bg), a.ref, timeline)
+    print(json.dumps(r, ensure_ascii=False, indent=1) if a.json else
+          "\n".join([f"{r['verdict']} {r['video']} {r['frames']} frames", *r["fails"], *(f"warning: {x}" for x in r["warnings"])]))
     return 1 if r["fails"] else 0
 
 

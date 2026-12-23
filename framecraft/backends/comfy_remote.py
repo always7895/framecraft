@@ -15,13 +15,13 @@ import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from framecraft.media import Encoder, probe, read_image
 
 from .base import BackendError, JobSpec, RenderBackend, RenderResult, Strict
+from .registry import known_model, model
 
 _WAN22, _WAN21 = "Comfy-Org/Wan_2.2_ComfyUI_Repackaged", "Comfy-Org/Wan_2.1_ComfyUI_repackaged"
 _REV = {_WAN22: "5df3a4a3ed0628002308022198249dbbbd045d09", _WAN21: "ddc3310a3aea914622253a6ef0f14b114ef62f3d",
@@ -45,15 +45,17 @@ IMAGE_MODELS = [_model("Comfy-Org/flux1-schnell", "flux1-schnell-fp8.safetensors
                        "ead426278b49030e9da5df862994f25ce94ab2ee4df38b556ddddb3db093bf72")]
 
 
-RULES = {"wan": (16, 4), "ltx": (32, 8), "cogvideox": (16, 4)}  # engine: (size multiple, n in "n * k + 1 frames")
-
-
 class ComfyParams(Strict):
     """params of a ComfyUI job. files replaces model names by graph node, for example {"high": "my_quantised_model.safetensors"}."""
-    engine: Literal["wan", "ltx", "cogvideox"] = "wan"
+    engine: str = "wan"
     steps: int | None = Field(default=None, ge=2, le=200)
     cfg: float | None = Field(default=None, ge=0, le=30)
     files: dict[str, str] = {}
+
+    @field_validator("engine")
+    @classmethod
+    def _engine(cls, v):
+        return known_model("comfy_remote", v)
 
 
 def comfy_errors(job: JobSpec) -> list[str]:
@@ -61,7 +63,8 @@ def comfy_errors(job: JobSpec) -> list[str]:
         p = ComfyParams(**job.params)
     except (ValueError, TypeError) as e:
         return [str(e)]
-    out, (grid, step) = [], RULES[p.engine] if job.kind == "video" else (16, 1)
+    family = model("comfy_remote", {"engine": p.engine})
+    out, (grid, step) = [], (family.grid, family.step) if job.kind == "video" else (16, 1)
     if not job.prompt.strip():
         out.append("prompt is empty")
     if job.width % grid or job.height % grid:
@@ -234,6 +237,9 @@ class ComfyRemoteBackend(RenderBackend):
 
     def validate(self, job: JobSpec) -> list[str]:
         return super().validate(job) + comfy_errors(job)
+
+    def workflow(self, job: JobSpec) -> dict:
+        return build_workflow(job)
 
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)

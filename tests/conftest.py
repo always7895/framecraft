@@ -1,4 +1,3 @@
-import shutil
 import sys
 from pathlib import Path
 
@@ -8,9 +7,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
-from framecraft.media import Encoder, run, tool, write_image  # noqa: E402
+from framecraft.media import Encoder, find_tool, run, tool, write_image  # noqa: E402
 
-needs_ffmpeg = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg not installed")
+needs_ffmpeg = pytest.mark.skipif(not find_tool("ffmpeg"), reason="ffmpeg not installed")
 
 
 def moving(n, w, h, start=0):
@@ -39,6 +38,12 @@ def make_video(tmp_path_factory):
         return out
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def own_state(tmp_path, monkeypatch):
+    """Receipts of a test never reach the home folder of the person who runs it."""
+    monkeypatch.setenv("FRAMECRAFT_STATE_DIR", str(tmp_path / "state"))
 
 
 @pytest.fixture

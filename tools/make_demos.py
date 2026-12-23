@@ -29,7 +29,7 @@ from framecraft.pipeline.autopilot import DEMO, Autopilot, Brief  # noqa: E402
 from framecraft.post import audio_master  # noqa: E402
 from framecraft.post.master_assembler import Card, Cut, Timeline, assemble, find_font  # noqa: E402
 from framecraft.publish import PLATFORMS  # noqa: E402
-from framecraft.qa import viral_retention_gate, visual_report, vqa_gate  # noqa: E402
+from framecraft.qa import structure_gate, visual_report, vqa_gate  # noqa: E402
 
 OUT = ROOT / "docs" / "demos"
 BG, PANEL, INK, DIM, LINE = "#0C1117", "#151C25", "#F1F5F9", "#9AA8B8", "#2F3D4D"
@@ -67,8 +67,12 @@ class Board:
 
 
 def png(name: str, bgr: np.ndarray) -> None:
-    """256 colours: the pages are flat drawings, and the files stay small."""
-    Image.fromarray(bgr[..., ::-1]).quantize(256, dither=Image.Dither.FLOYDSTEINBERG).save(OUT / name, optimize=True)
+    """256 colours: the pages are flat drawings, and the files stay small. Fewer when the bytes would trip the privacy scan, see gif()."""
+    for n in range(256, 240, -1):
+        Image.fromarray(bgr[..., ::-1]).quantize(n, dither=Image.Dither.FLOYDSTEINBERG).save(OUT / name, optimize=True)
+        if not scan_blob(name, (OUT / name).read_bytes(), frozenset()):
+            return
+    raise RuntimeError(f"{name} does not pass the privacy scan")
 
 
 def gif(frames: list[np.ndarray], fps: int, out: Path, colors: int = 128) -> None:
@@ -90,7 +94,7 @@ def architecture(work: Path) -> None:
     b = Board(1600, 900)
     b.text(60, 44, "FrameCraft: from a brief to an upload package", 36)
     b.text(60, 96, "從企劃到發布包，八個階段，一個指令    framecraft autopilot BRIEF.json", 20, DIM)
-    stages = (("1", "Storyboard", "分鏡與 A/B 鉤子", "two hooks of equal length", BLUE), ("2", "Schedule", "排程與預算", "critical path, credit budget", BLUE),
+    stages = (("1", "Storyboard", "分鏡與 A/B 鉤子", "one hook, or two to test", BLUE), ("2", "Schedule", "排程與預算", "critical path, credit budget", BLUE),
               ("3", "Engines", "引擎路由", "first engine that accepts the job", BLUE), ("4", "Look", "視覺與字卡", "text motion, backings, transitions", BLUE),
               ("5", "Sound", "聲音母帶", "LUFS and dBTP after AAC", AMBER), ("6", "Quality gates", "品質硬閘", "frozen background, WCAG, mono", GREEN),
               ("7", "Rules", "規則與紅隊", "your YAML rules, attack variants", GREEN), ("8", "Publish", "發布包", "dry run until you approve", ROSE))
@@ -125,7 +129,7 @@ def architecture(work: Path) -> None:
     b.arrow((1510, 306), (1510, 575), (230, 575), (230, 592))
     b.text(60, 790, "Any stage that does not pass stops the run. A film that failed a gate is not packaged and not sent.", 20)
     b.text(60, 824, "任何一關沒過就停。沒過閘的影片不會打包，也不會送出。", 20, DIM)
-    b.text(1540, 860, "Views and retention are never promised: UNVERIFIED", 16, AMBER, "ra")
+    b.text(1540, 860, "Views and watch time are never promised: UNVERIFIED", 16, AMBER, "ra")
     png("demo_pipeline_architecture.png", b.pixels())
 
 
@@ -168,7 +172,7 @@ def typography(work: Path) -> None:
     t = Timeline(width=720, height=1280, total_frames=120, cuts=cuts, cards=cards)
     film = work / "type.mp4"
     assemble(t, film)
-    got = viral_retention_gate.text_contrast(film, t)
+    got = structure_gate.text_contrast(film, t)
     if min(got.values()) < 5:
         raise RuntimeError(f"contrast {got} is below the 5.0 this demo claims")
     w, h = 288, 512
@@ -216,11 +220,11 @@ def vqa(work: Path) -> None:
     cards = [Card(text="A live sky", first=3, last=51, position="top", backing="edge_band"),
              Card(text="A painted wall", first=57, last=93, position="center", backing="clean_shadow"),
              Card(text="Live again", first=99, last=123, backing="edge_band")]
-    t = Timeline(width=720, height=1280, total_frames=total, audio=audio, cuts=cuts, cards=cards)
+    t = Timeline(width=720, height=1280, total_frames=total, audio=audio, sync_evidence="by_construction", cuts=cuts, cards=cards)
     film = work / "vqa.mp4"
     assemble(t, film)
     limits = vqa_gate.Thresholds(width=720, height=1280)
-    tech, kept = vqa_gate.run_gate(film, limits), viral_retention_gate.run_gate(film, None, t)
+    tech, kept = vqa_gate.run_gate(film, limits, None, t), structure_gate.run_gate(film, None, t)
     if len(tech["frozen_background"]) != 1 or tech["static"] or kept["fails"] or len(tech["fails"]) != 1:
         raise RuntimeError(f"the sample should fail on its background only: {tech['fails']} {kept['fails']}")
     visual_report.draw(film, tech, kept, OUT / "demo_skill_vqa_frozen_bg.png", title="Sample film with a frozen background in shot 2", limits=limits)
@@ -242,7 +246,7 @@ def publish(work: Path) -> None:
     b.box(60, 140, 1120, 780)
     for name, x in head:
         b.text(x, 160, name, 17, DIM)
-    for i, row in enumerate(r["stages"][7]["platforms"]):
+    for i, row in enumerate(r["stages"][-1]["platforms"]):
         cls, y = PLATFORMS[row["platform"]], 200 + i * 94
         report = json.loads((out / "publish" / row["platform"] / "precheck.json").read_text(encoding="utf-8"))
         checks = report["checks"]
@@ -269,8 +273,9 @@ def publish(work: Path) -> None:
     b.text(1174, 524, "and time stamps in every", 16, DIM)
     b.text(1174, 548, "language, ready to paste.", 16, DIM)
     b.text(1174, 600, "Guards", 18)
-    for i, line in enumerate(("dry run unless --approve-publish", "token from the environment only", "known hosts only, https only", "a receipt stops a second post")):
-        b.text(1174, 634 + i * 30, line, 17, GREEN)
+    for i, line in enumerate(("dry run unless --approve-publish", "token from the environment only", "known hosts only, https only",
+                              "receipts stop a second post", "asset rights must be declared")):
+        b.text(1174, 634 + i * 28, line, 17, GREEN)
     b.text(60, 806, "framecraft publish --video film.mp4 --platforms all --meta meta.json", 20)
     b.text(60, 842, "Limits: platform documents read in December 2026, some set stricter here. They can change. Text limits of package-only platforms only warn.", 16, DIM)
     page = b.pixels()

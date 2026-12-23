@@ -3,7 +3,7 @@
   python -m framecraft.backends.manim_fx CHART.json                 offline check, prints the spec and the command
   python -m framecraft.backends.manim_fx CHART.json --out clip.mp4  render
 
-Needs: pip install "framecraft[manim]". Only kind "formula" needs LaTeX. The text of a spec is data and never becomes code.
+Needs: pip install "framecraft-studio[manim]". Only kind "formula" needs LaTeX. The text of a spec is data and never becomes code.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from framecraft.media import probe
+from framecraft.media import probe, sha256_file
 
 from .base import BackendError, JobSpec, RenderBackend, RenderResult, Strict
 from .threejs_fx import HEX, SIZES
@@ -85,7 +85,7 @@ def render(spec: ManimSpec, out, python: str | None = None, timeout_s: float = 3
         made = [f for f in (folder / "media").rglob("clip.mp4") if "partial_movie_files" not in f.parts]
         if p.returncode or len(made) != 1:
             log = (p.stdout + p.stderr).decode("utf-8", "replace")
-            hint = ('; install it with pip install "framecraft[manim]"' if "No module named manim" in log else
+            hint = ('; install it with pip install "framecraft-studio[manim]"' if "No module named manim" in log else
                     "; kind formula needs LaTeX on PATH" if spec.kind == "formula" and not shutil.which("latex") else "")
             raise BackendError(f"Manim exit code {p.returncode}{hint}: {log[-600:].strip()}")
         info = probe(made[0])
@@ -115,6 +115,9 @@ class ManimBackend(RenderBackend):
         except (ValueError, TypeError) as e:
             out.append(str(e))
         return out
+
+    def workflow(self, job: JobSpec) -> str:
+        return sha256_file(SCENES)
 
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)

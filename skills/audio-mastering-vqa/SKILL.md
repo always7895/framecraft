@@ -7,7 +7,7 @@ description: Master the sound of a finished video and run the framecraft technic
 
 ```bash
 framecraft vqa master.mp4 --size 1080x1920 --fps 24
-framecraft vqa master.mp4 --size 1080x1920 --fps 24 --json
+framecraft vqa master.mp4 --size 1080x1920 --fps 24 --timeline timeline.json --json
 framecraft vqa encoded.mp4 --ref master.mp4 --size 1080x1920
 ```
 
@@ -22,7 +22,7 @@ ffmpeg -i mix.wav -af loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json -f null -
 ffmpeg -i mix.wav -af loudnorm=I=-14:TP=-1.5:LRA=11:measured_I=A:measured_TP=B:measured_LRA=C:measured_thresh=D:offset=E:linear=true -ar 48000 out.wav
 ```
 
-Fill A to E from the first pass. Pass `out.wav` as `audio` of the timeline. The assembler pads or cuts sound, never picture.
+Fill A to E from the first pass. Pass `out.wav` as `audio` of the timeline. It must be as long as the film, within 0.1 s; otherwise assembly stops with `AudioDurationMismatchError`. Set `audio_loop` to true only for background music without a voice.
 
 ## Mix order
 
@@ -34,7 +34,7 @@ Fill A to E from the first pass. Pass `out.wav` as `audio` of the timeline. The 
 ## Reading a FAIL
 
 - static: extend real motion or cut earlier. Do not add fake zoom to a dead shot.
-- background frozen: a still picture stands behind a moving subject. Render the background with motion, or add real parallax. For a real locked-off camera use `--max-frozen-bg 0`.
+- background frozen: a still picture stands behind a moving subject. Render the background with motion, or add real parallax. For a tripod or slide shot set `"camera": "locked"` on its cut and pass `--timeline`; it then only warns.
 - duplicate frames: usually a frame-rate conversion. Re-export at the source rate.
 - loudness fine but peak high: use a limiter at -1.5 dBTP, not a lower fader.
 

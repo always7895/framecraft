@@ -5,14 +5,22 @@ import shutil
 from pathlib import Path
 
 from framecraft.media import atomic_write_json, decode, sha256_file, write_image
+from framecraft.schema.provenance import Provenance
 
 from .base import Meta, PublishResult, facts
 from .platforms import PLATFORMS, pick
 
 
+def film_variant(p: Provenance, sha256: str) -> str:
+    """Autopilot names its films film-A and film-B."""
+    film = p.film(sha256)
+    return film.asset_id.removeprefix("film-") if film else ""
+
+
 def publish_all(video, meta: Meta, out, platforms: str | list[str] = "all", *, dry_run: bool | None = None, approve_publish: bool = False,
-                publishers: dict | None = None) -> list[PublishResult]:
-    """OUT/video.mp4 and cover.jpg are shared; OUT/<platform>/ holds post.json, post.md, precheck.json and, after a send, receipt.json.
+                publishers: dict | None = None, provenance: Provenance | None = None, rights_confirmed: bool = False, brief_id: str = "", variant: str = "",
+                force_republish: bool = False) -> list[PublishResult]:
+    """OUT/video.mp4 and cover.jpg are shared; OUT/<platform>/ holds post.json, post.md and precheck.json. Receipts are kept per user, see receipts.py.
 
     One platform that fails does not stop the others. publishers replaces classes, for tests or your own adapters."""
     video, out, names = Path(video), Path(out), pick(platforms)
@@ -24,7 +32,10 @@ def publish_all(video, meta: Meta, out, platforms: str | list[str] = "all", *, d
     f["bytes"], f["sha256"] = film.stat().st_size, sha256_file(film)  # what is sent, whatever happens to the source meanwhile
     index = min(round(meta.cover_s * f["fps"]), f["frames"] - 1)
     write_image(out / "cover.jpg", next(iter(decode(film, f["width"], f["height"], start=index, count=1))))
-    results = [(publishers or PLATFORMS)[n]().publish(film, meta, out / n, f=f, dry_run=dry_run, approve_publish=approve_publish) for n in names]
+    results = [(publishers or PLATFORMS)[n]().publish(film, meta, out / n, f=f, dry_run=dry_run, approve_publish=approve_publish, provenance=provenance,
+                                                            rights_confirmed=rights_confirmed, brief_id=brief_id or (provenance.brief_id if provenance else ""),
+                                                            variant=variant or (film_variant(provenance, f["sha256"]) if provenance else ""),
+                                                            force_republish=force_republish) for n in names]
     atomic_write_json(out / "manifest.json", {"video": {"file": "video.mp4", "sha256": f["sha256"]},
                                               "cover": {"file": "cover.jpg", "sha256": sha256_file(out / "cover.jpg"), "frame": index},
                                               "results": [r.model_dump() for r in results]})

@@ -5,6 +5,7 @@ and network (orbiting data points). For real 3D geometry and GLSL use the threej
 """
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -149,6 +150,9 @@ class ProceduralBackend(RenderBackend):
         except (ValueError, TypeError) as e:
             out.append(str(e))
         return out
+
+    def workflow(self, job: JobSpec) -> str:
+        return inspect.getsource(painter)
 
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)

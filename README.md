@@ -1,30 +1,53 @@
+**English** | [Traditional Chinese](README.zh-TW.md)
+
 # FrameCraft
 
-**English** | [繁體中文](README.zh-TW.md)
+**Install `framecraft-studio`, not `framecraft`.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder. Use `pip install framecraft-studio`, or `uvx framecraft-studio doctor` without installing. The import name and the command stay `framecraft`. If pip cannot find `framecraft-studio` yet, the PyPI release is still pending: install from a clone as shown below. `framecraft doctor` finds a mixed-up installation and prints the repair command.
 
 A video production engine for any genre, from a brief to an upload package. Cloud, local and programmatic backends share one job format. The result is scheduled, assembled frame by frame, measured by hard quality gates and packed for six platforms. No local GPU is required.
 
 ![Eight stages from brief to upload package, with the engines of stage 3](docs/demos/demo_pipeline_architecture.png)
 
-FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, sound level, no frozen pictures, and two openings to test against each other. **It does not promise views.** Reach depends on your content, your account and your audience, so every forecast field says `UNVERIFIED`.
+FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, sound level, no frozen pictures, and, if you want, two openings to test against each other. **It does not promise views.** Reach depends on your content, your account and your audience, so every forecast field says `UNVERIFIED`.
 
 ## See it run
 
-Needs Python 3.11+ and FFmpeg.
+Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install -e ".[dev,render]"
+pip install -e ".[dev,render,ffmpeg]"
+framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
 
-The demo works offline on the CPU: no key, no model, no browser. It took 8 seconds on a 16-thread desktop, and up to 14 when the machine was busy with other work. You get:
+The demo works offline on the CPU: no key, no model, no browser. It takes seconds, not minutes, on a desktop. You get:
 
 | File in `out/demo` | What it is |
 |---|---|
-| `film_A.mp4`, `film_B.mp4` | Two playable 9:16 films, same body, different hook |
-| `report_A.png`, `report_B.png` | What the gates measured |
+| `film_A.mp4` | A playable 9:16 film. With `--ab` also `film_B.mp4`: same body, different hook |
+| `report_A.png` | What the gates measured |
 | `publish/` | Film, cover, texts and a check report per platform |
-| `report.json`, `storyboard.json` | Every stage and every number |
+| `report.json`, `storyboard.json` | Every stage and every number, with stable status and error codes |
+| `provenance.json` | Every file in the film, what it was made from and its declared rights |
+
+The score of the demo is synthesized from its own cuts. Its sync result is therefore marked `sync_evidence: "by_construction"` and proves nothing about editing quality.
+
+## What has been tested, and how
+
+| Part | Run in CI | Run on a real machine | Interface or mock tests only |
+|---|---|---|---|
+| Wheel install, `doctor`, `autopilot --demo` | Ubuntu, Windows, macOS | Windows 11 | |
+| `procedural`, assembly, sound master, gates | Ubuntu, Windows, macOS | Windows 11 | |
+| `threejs` | Ubuntu, headless Chromium | Windows 11 | |
+| Remotion template | Type check only | not recorded | |
+| `manim`, `blender_local`, `diffusers_local` | | not recorded | Stand-in programs |
+| `comfy_remote`, `comfy_local`, `local_llm_router` | | not recorded | Fake servers |
+| `colab` | | not recorded | Notebook is written and checked, not executed |
+| `flow` | | not recorded | Fake transport; Flow has no public API |
+| `youtube_shorts`, `tiktok`, `instagram_reels`, `x_video` | | never used with a live account | 4 official APIs, mock tests pass |
+| `bilibili`, `xiaohongshu_douyin` | | upload is your own manual step | 2 offline packages for creators |
+
+"Run in CI" describes what `.github/workflows/ci.yml` does on every push. See the Actions tab for the current result.
 
 ## Skills and what they look like
 
@@ -56,10 +79,10 @@ framecraft assemble timeline.json --out master.mp4
 
 ```bash
 framecraft vqa master.mp4
-framecraft retention master.mp4 --timeline timeline.json
+framecraft structure master.mp4 --timeline timeline.json
 ```
 
-A subject that moves in front of a still picture fools a normal static check. This gate looks at the border of the picture and tolerates encoder pulses of up to 4 frames.
+A subject that moves in front of a still picture fools a normal static check. This gate looks at the border of the picture and tolerates encoder pulses of up to 4 frames. For a tripod or slide shot set `"camera": "locked"` on its cut: a still picture is then a warning instead of a failure.
 
 ### One film, six platforms
 
@@ -73,34 +96,42 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 
 | Skill | For |
 |---|---|
-| [zero-to-publish](skills/zero-to-publish/SKILL.md) | Brief to upload package |
-| [cloud-video-production](skills/cloud-video-production/SKILL.md) | Choosing a backend, sending jobs, scheduling, assembly |
+| [cloud-video-production](skills/cloud-video-production/SKILL.md) | Brief to upload package, choosing a backend, sending jobs, assembly |
 | [threejs-shader-motion](skills/threejs-shader-motion/SKILL.md) | Three.js, GLB, Manim, Remotion |
 | [image-keyframe-craft](skills/image-keyframe-craft/SKILL.md) | Making and fixing start and end frames |
 | [audio-mastering-vqa](skills/audio-mastering-vqa/SKILL.md) | Loudness and technical checks |
-| [viral-retention-eval](skills/viral-retention-eval/SKILL.md) | Retention structure and A/B tests |
+| [viral-retention-eval](skills/viral-retention-eval/SKILL.md) | Structure gate and A/B tests |
 
 ## Zero to publish in 8 steps
 
 One command runs all eight. Each step says what you do and what you can check.
 
 ```bash
-framecraft autopilot --topic "How rivers bend" --out out/rivers
 framecraft autopilot examples/brief.json --out out/orbit
+framecraft autopilot examples/brief.json --ab --out out/orbit
+framecraft autopilot --template "How rivers bend" --out out/rivers
 ```
 
-1. **Storyboard and two hooks.** Copy `examples/brief.json`. Write `picture` and `cause` for each shot. Both hooks need the same length; change one thing between them. With `--topic` a neutral storyboard is filled in, and `--llm` lets a local model write the shots. Result: `storyboard.json`.
+`--template` puts your title on the sample storyboard, so you have a `brief.json` to work on. **It does not make a film about your subject**, and its result cannot be sent.
+
+1. **Storyboard and hooks.** Copy `examples/brief.json`. Write `picture` and `cause` for each shot. One film is made from the first hook; `--ab` makes both. Two hooks need the same length; change one thing between them. Shots without an `id` get one, and the complete brief is written to `brief.json` in the output folder: go on from that file, so that finished clips stay with their shot when you reorder. With `--template`, `--llm` lets a local model draft the texts. Result: `storyboard.json`.
 2. **Schedule and budget.** The critical path, the lanes and the credits are planned. A plan above `budget_credits` stops here. Times are planning values.
-3. **Engines and shots.** `kind` is `fx`, `scene3d` or `video`; `engine: "auto"` takes the first engine that accepts the job. CPU engines render at once. Others need `--submit`. If a clip is missing, the run ends with `WAITING` and names the file. Put it there and run the same command again.
+3. **Engines and shots.** `kind` is `fx`, `scene3d` or `video`; `engine: "auto"` takes the first engine that accepts the job. CPU engines render at once. Others need `--submit`. If a clip is missing, the run ends with `WAITING` and names the file. Put it there and run the same command again. Clips from outside may have any size and frame rate; they are cut and converted to the film.
 4. **Look.** Per shot: `card`, `card_position`, `card_style` (`edge_band`, `clean_shadow`, `box`), `card_motion` (`rise`), `enter` (`cut`, `punch`, `dip`).
-5. **Sound.** Give your mix in `audio`, or a placeholder score with a hit on every cut is made. The master is set to -14 LUFS and measured after AAC encoding.
-6. **Quality gates.** Both films are measured: format, black, duplicate and static frames, frozen background, loudness, true peak, mono, hook motion, rhythm, sync, contrast of three layers. Look at `report_A.png`.
+5. **Sound.** Give your mix in `audio`, or a placeholder score with a hit on every cut is made. Your mix has to be as long as the film, within 0.1 s: narration is never cut off in silence. Set `audio_loop` only for background music. Each variant has its own `master_A.wav`, `master_B.wav`. The master is set to -14 LUFS and measured after AAC encoding.
+6. **Quality gates.** Every film is measured: format, black, duplicate and static frames, frozen background, loudness, true peak, mono, hook motion, rhythm, sync, contrast of three layers. Look at `report_A.png`.
 7. **Rules and red team.** Titles, cards and every platform text go through your YAML rules. The rule file is tested against its own evasion cases.
-8. **Package or publish.** The default ends with `HOLD`: package ready, nothing sent. Watch the film at full size, then repeat with `--approve-publish` if you want to send it.
+8. **Package or publish.** `provenance.json` is written first. In a commercial brief (`intended_use`, the default) any asset whose commercial use is `forbidden` or `unknown` stops here with `RIGHTS_BLOCKED`. The default ends with `HOLD`: package ready, nothing sent. Watch the film at full size, then repeat with `--approve-publish` if you want to send it.
 
-Exit codes: 0 for HOLD or PASS, 2 for WAITING, 1 for FAIL. Any stage that does not pass stops the run.
+Exit codes: 0 for HOLD or PASS, 2 for WAITING, 1 for FAIL. Any stage that does not pass stops the run. `report.json` names it in `status` (`PASS`, `HOLD`, `WAITING`, `FAIL`) and `error_code`. Timing and engine routing are settled before step 1 and are listed as stage 0.
 
-Fields of a shot that are not in the example: `engine`, `start` and `end` (keyframes), `source` (a finished clip), `job` (other job fields such as `width` or `num_frames`), `estimate_s`.
+Fields of a shot that are not in the example: `engine`, `start` and `end` (keyframes), `source` (a finished clip), `camera` (`moving` or `locked`), `job` (other job fields such as `width` or `num_frames`), `estimate_s`. Files are a path, or an object with `path`, `sha256`, `in_s` (start inside a clip) and `asset_id`.
+
+What you know about the rights of your files goes into the brief. The ids are the `asset_id` you gave, or the shot id, `<shot id>-start`, `<shot id>-end` and `audio`. FrameCraft records what you declare; it does not check a licence.
+
+```json
+"assets": [{"asset_id": "shot-02", "license_id": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/", "creator": "...", "source_url": "...", "commercial_use": "allowed", "attribution": "..."}]
+```
 
 ## Publishing
 
@@ -111,7 +142,7 @@ framecraft publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_
 
 | Platform | Profile | When approved | Environment variables |
 |---|---|---|---|
-| `youtube_shorts` | 60 s, 9:16 | YouTube Data API v3 | `FRAMECRAFT_YOUTUBE_TOKEN` |
+| `youtube_shorts` | 60 s, 9:16 | YouTube Data API v3 | `FRAMECRAFT_YOUTUBE_TOKEN`, or `YOUTUBE_REFRESH_TOKEN` with `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` |
 | `tiktok` | 600 s, 9:16 | Content Posting API v2, inbox draft or direct post | `FRAMECRAFT_TIKTOK_TOKEN` |
 | `instagram_reels` | 3 to 90 s, 9:16 | Instagram Graph API, always public | `FRAMECRAFT_INSTAGRAM_TOKEN`, `FRAMECRAFT_INSTAGRAM_USER_ID` |
 | `x_video` | 140 s, 9:16 | X API v2, always public | `FRAMECRAFT_X_TOKEN` |
@@ -131,10 +162,11 @@ Fields of `meta.json`:
 | `mode` | `draft` | TikTok only: `draft` or `direct` |
 | `made_with_ai`, `made_for_kids`, `paid_partnership`, `own_brand` | true, then false | Disclosures. Set them to what is true for your film |
 
-- Nothing is sent without `--approve-publish`, a token and passed checks. Without a token you still get the package.
-- You obtain the OAuth token yourself, from your own app on each platform. FrameCraft does not log in, store or refresh tokens, and has no way around a login or CAPTCHA.
+- Nothing is sent without `--approve-publish`, a token, passed checks and cleared rights. Without a token you still get the package. A film that did not come from `autopilot` has no `provenance.json`; sending it needs `--confirm-rights`, your word that you may publish everything in it.
+- You obtain the OAuth token yourself, from your own app on each platform. YouTube access tokens are renewed from a refresh token. The other platforms have no automatic renewal here; `framecraft doctor` says so. FrameCraft does not log in, stores no token, and has no way around a login or CAPTCHA.
+- `published` means that the platform confirmed it. TikTok processes a film after the upload: FrameCraft asks for up to five minutes and then reports `processing` with exit code 2. Run the same command again to ask; the film is not sent twice.
 - Platforms may limit new apps: TikTok allows only private posts before its audit, and Google may lock uploads of unverified projects to private.
-- `receipt.json` in the package stops a second post. Status `unknown` means the connection broke after the last request: check the account first.
+- Receipts in `~/.framecraft/receipts.json` stop a second post from any folder, also of a new encode of the same brief and variant, and when two runs start at once. `--force-republish` goes past them. Name your accounts in `FRAMECRAFT_YOUTUBE_ACCOUNT`, `FRAMECRAFT_TIKTOK_ACCOUNT` or `FRAMECRAFT_X_ACCOUNT` if you use more than one. Status `unknown` means the connection broke after the last request: check the account first.
 - **The four API flows are tested against fake servers built from the official documents. They have not been used with a live account yet.** Start with a private or draft post.
 
 ## Backends
@@ -157,7 +189,7 @@ Fields of `meta.json`:
 framecraft backends                            # what is ready here
 framecraft plan blender_local examples/job_scene3d.json
 framecraft copy commercial_brand --text "copy to check"
-framecraft retention --matrix examples/hook_axes.json
+framecraft structure --matrix examples/hook_axes.json
 ```
 
 - `plan` is offline and free, and reports every problem at once. Only `submit` renders or spends credits.
@@ -165,7 +197,8 @@ framecraft retention --matrix examples/hook_axes.json
 - `params.engine` selects the ComfyUI video engine: `wan` (default), `ltx`, or `cogvideox` (needs `ComfyUI-CogVideoXWrapper`). `params.files` sets other model file names.
 - Rule presets: `general_creative`, `commercial_brand`, `short_drama`, `documentary`, `tech_explainer`, in `framecraft/qa/rules/presets/`. Copy one to start your own.
 - Flow defaults (`FlowPolicy`, adjustable) were observed on one account and are not a vendor promise.
-- Optional: `pip install -e ".[manim]"`, `pip install -e ".[diffusers]"`.
+- Autopilot asks each engine for a length and frame rate it can deliver, from `framecraft/backends/registry.py`, and converts the result.
+- Extras: `ffmpeg`, `render`, `manim`, `diffusers`, for example `pip install -e ".[manim]"`.
 
 ## Compared with other projects
 
@@ -184,7 +217,7 @@ FrameCraft has no graphical editor, no built-in voice-over and a much smaller co
 
 ## Environment variables
 
-All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, and the publishing tokens above.
+All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_STATE_DIR` (receipts), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
 
 ## Tests and safety
 
@@ -192,6 +225,7 @@ All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, 
 pytest
 ruff check .
 python tools/privacy_scan.py        # files, names, git history, archives in dist
+python tools/wheel_smoke.py         # wheel in a clean environment: doctor and demo
 ```
 
 - Tests check the interface to outside tools and platforms with fake servers and programs. They download no model, spend no credits and post nothing.
@@ -201,7 +235,8 @@ python tools/privacy_scan.py        # files, names, git history, archives in dis
 
 ## Limits
 
-- The frozen background check cannot tell a still picture from a real locked-off camera. For such shots use `framecraft vqa --max-frozen-bg 0`. It does not judge plain, untextured borders.
+- The frozen background check cannot tell a still picture from a real locked-off camera; you say so with `"camera": "locked"`. It does not judge plain, untextured borders.
+- Without a CJK font Latin text uses the small font built into Pillow, which has no accented letters. Chinese, Japanese and Korean text needs a font, for example Noto Sans CJK.
 - Contrast is measured once a card has settled, not during its entry motion.
 - Three.js loads self-contained GLB files only: no Draco, KTX2 or model animation.
 - Cut detection misses dissolves; provide a timeline.

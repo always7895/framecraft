@@ -1,11 +1,13 @@
 """From a brief to an upload package in eight stages, with hard gates in between.
 
-  framecraft autopilot --demo --out out/demo                  offline sample on the CPU: two playable 9:16 films, report, package
-  framecraft autopilot --topic "How rivers bend" --out DIR    built-in storyboard, drawn on the CPU
-  framecraft autopilot BRIEF.json --out DIR                   your storyboard; add --submit to allow cloud or GPU rendering
+  framecraft autopilot --demo --out out/demo                     offline sample on the CPU: one playable 9:16 film, report, package
+  framecraft autopilot --template "How rivers bend" --out DIR    your title on the sample storyboard; only the title is yours
+  framecraft autopilot BRIEF.json --out DIR                      your storyboard; add --submit to allow cloud or GPU rendering
+  framecraft autopilot BRIEF.json --ab --out DIR                 both hooks: film_A.mp4 and film_B.mp4
 
-1 storyboard and two hook variants   2 schedule and budget   3 engine routing and shots   4 look: text, backings, transitions
-5 sound master   6 picture, sound and retention gates   7 rules and red team   8 package, or publishing when approved
+1 storyboard and hooks           2 schedule and budget   3 engines and shots   4 look: text, backings, transitions
+5 sound master   6 picture, sound and structure gates    7 rules and red team   8 package, or publishing when approved
+Timing and engine routing are settled before stage 1 and appear in the report as stage 0.
 
 A shot that a cloud engine has to deliver stops the run with status WAITING and says which file is missing. Put it in place and run the
 same command again; finished shots are kept. The last stage is a dry run (HOLD) unless --approve-publish is given and all gates pass.
@@ -13,47 +15,59 @@ same command again; finished shots are kept. The last stage is a dry run (HOLD) 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
-from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, StartEndFrameSpec, Strict
+from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, SourceRef, StartEndFrameSpec, Strict, Versioned
 from framecraft.backends.flow import FlowPolicy
-from framecraft.cli import BACKENDS, backend, ready
-from framecraft.media import atomic_write_json, sha256_file, sha256_json
+from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, model, native, ready
+from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, sha256_file, sha256_json
 from framecraft.orchestration.cpm_dag import Task, critical_path, index, schedule, verify_schedule
 from framecraft.post import audio_master
 from framecraft.post.master_assembler import Card, Cut, Timeline, assemble
 from framecraft.publish import Meta, publish_all
 from framecraft.publish.platforms import pick
-from framecraft.qa import declarative_eval, viral_retention_gate, visual_report, vqa_gate
+from framecraft.qa import declarative_eval, structure_gate, visual_report, vqa_gate
 from framecraft.schema.drama_bible import EpisodeSpec, SeriesBible, ShotSpec, check_series
+from framecraft.schema.provenance import Asset, IntendedUse, Provenance, Rights, combined
+
+from .report import ErrorCode, Report, Stage, Status
+from .timing import resolve_timing
 
 DEMO = Path(__file__).with_name("demo_brief.json")
-FREE = ("procedural", "threejs", "manim")  # run here on the CPU without asking
-ENGINES = {"fx": ("procedural", "threejs", "manim"), "scene3d": ("blender_local", "colab"), "image": ("comfy_remote", "comfy_local"),
+# Which engine "auto" tries first for each kind of shot
+ENGINES = {"fx": ("procedural", "threejs", "manim"), "scene3d": ("blender_local", "colab"),
            "video": ("comfy_remote", "colab", "flow", "diffusers_local", "comfy_local")}
-LANE = {"comfy_local": "local_gpu", "diffusers_local": "local_gpu", "blender_local": "local", "manim": "local", "procedural": "local"}
-# Planning values in seconds for one shot, not measurements. Replace them with your own times through BriefShot.estimate_s.
-ESTIMATE = {"procedural": 5, "threejs": 60, "manim": 45, "blender_local": 1800, "colab": 1200, "comfy_remote": 420, "comfy_local": 600, "diffusers_local": 900, "flow": 180}
+CACHE_VERSION = 1  # raise it when a default of JobSpec changes its meaning, or when finished shots must be rendered again
+
+
+def cache_key(engine: str, job: JobSpec, workflow: Any) -> str:
+    """Defaults are left out, so a new optional field in JobSpec does not throw away finished shots."""
+    return sha256_json({"cache_version": CACHE_VERSION, "engine": engine, "job": job.model_dump(mode="json", exclude_defaults=True), "workflow": sha256_json(workflow)})
 
 
 class BriefShot(Strict):
+    id: str | None = Field(default=None, pattern=SAFE_ID)  # filled in when empty and written to brief.json; keep it when you reorder shots
     picture: str = Field(min_length=1)
     cause: str = Field(min_length=1)  # what drives the motion
     seconds: float = Field(gt=0, le=60)
     kind: Literal["fx", "scene3d", "video"] = "fx"
-    engine: str = "auto"
+    engine: str = "auto"            # auto, or a name from framecraft.backends.registry
     params: dict[str, Any] = {}     # parameters of the engine
     job: dict[str, Any] = {}        # other JobSpec fields, such as width, height, num_frames or negative_prompt
-    start: Path | None = None       # keyframes, hashed on use
-    end: Path | None = None
-    source: Path | None = None      # a finished clip; nothing is rendered
+    start: SourceRef | None = None  # keyframes, hashed on use
+    end: SourceRef | None = None
+    source: SourceRef | None = None  # a finished clip; nothing is rendered
+    camera: Literal["locked", "moving"] = "moving"  # locked: tripod or slide, a still background is only a warning
     card: str = ""
     card_position: Literal["top", "center", "bottom"] = "bottom"
     card_style: Literal["box", "edge_band", "clean_shadow"] = "edge_band"
@@ -63,12 +77,20 @@ class BriefShot(Strict):
 
     @model_validator(mode="after")
     def _engine(self):
-        if self.engine != "auto" and self.engine not in BACKENDS:
-            raise ValueError(f"unknown engine {self.engine}; choose auto or one of {', '.join(BACKENDS)}")
+        known(self.engine, "auto", SOURCE)
+        if self.engine == SOURCE and not self.source:
+            raise ValueError("engine source needs a source file")
+        if any(x and x.in_s for x in (self.start, self.end)):
+            raise ValueError("in_s is for clips, not for keyframes")
         return self
 
+    def asset_ids(self) -> dict[str, str]:
+        """Names of the assets of this shot in provenance.json."""
+        return {"clip": self.source and self.source.asset_id or self.id, "start": self.start and self.start.asset_id or f"{self.id}-start",
+                "end": self.end and self.end.asset_id or f"{self.id}-end", "model": f"{self.id}-model"}
 
-class Brief(Strict):
+
+class Brief(Versioned):
     id: str = Field(pattern=SAFE_ID)
     meta: Meta
     width: int = Field(default=1080, ge=16, multiple_of=2)
@@ -76,131 +98,176 @@ class Brief(Strict):
     fps: int = Field(default=24, ge=1, le=60)
     seed: int = Field(default=1, ge=0, le=2**32 - 100)
     scene: str = "One continuous look: same light, same palette"
-    hooks: tuple[BriefShot, ...] = Field(min_length=2, max_length=2)  # A and B: two ways to open the film
+    hooks: tuple[BriefShot, ...] = Field(min_length=1, max_length=2)  # ways to open the film: A, and B for a test
     shots: tuple[BriefShot, ...] = Field(min_length=1)
-    audio: Path | None = None       # a finished mix; without it a placeholder score is synthesized
+    audio: SourceRef | None = None  # a finished mix as long as the film; without it a placeholder score is synthesized
+    audio_loop: bool = False        # background music only: repeat it and cut it at the end
     suite: str = "general_creative"  # preset or YAML path
     budget_credits: int = Field(default=0, ge=0)
     platforms: tuple[str, ...] = ("all",)
+    intended_use: IntendedUse = "commercial"  # commercial films are not published while the rights of any asset are unknown
+    assets: tuple[Rights, ...] = ()  # what you declare about clips, keyframes and sound
 
     @model_validator(mode="after")
-    def _hook_length(self):
-        a, b = (round(h.seconds * self.fps) for h in self.hooks)
-        if a != b:
+    def _check(self):
+        lengths = {round(h.seconds * self.fps) for h in self.hooks}
+        if len(lengths) != 1:
             raise ValueError("both hooks need the same length, or the A/B test compares two things at once")
         pick(list(self.platforms))
+        if self.audio and self.audio.in_s:
+            raise ValueError("in_s is for clips, not for the mix")
+        used = {s.id for s in (*self.hooks, *self.shots) if s.id}
+
+        def named(shot: BriefShot, name: str) -> BriefShot:
+            if shot.id:
+                return shot
+            free = next(x for x in (name, *(f"{name}-{i}" for i in range(2, 10**6))) if x not in used)
+            used.add(free)
+            return shot.model_copy(update={"id": free})
+
+        object.__setattr__(self, "hooks", tuple(named(h, f"hook-{x}") for h, x in zip(self.hooks, "ab")))
+        object.__setattr__(self, "shots", tuple(named(s, f"shot-{i:02d}") for i, s in enumerate(self.shots, 2)))
+        shots = (*self.hooks, *self.shots)
+        if len({s.id for s in shots}) != len(shots):
+            raise ValueError("duplicate shot id")
+        names = [a.asset_id for a in self.assets]
+        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id}:
+            raise ValueError(f"assets describes {sorted(bad)}, but nothing in the brief has that id")
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate asset_id")
         return self
 
+    @property
+    def audio_id(self) -> str:
+        return self.audio and self.audio.asset_id or "audio"
 
-def from_topic(topic: str, seed: int = 1) -> Brief:
-    """A neutral four-shot storyboard around the topic. The wording is a starting point: edit brief.json before you publish."""
+
+def from_template(title: str, seed: int = 1) -> Brief:
+    """The sample storyboard with your title. It does not know your subject: pictures and body cards are fixed sample material."""
     base = json.loads(DEMO.read_text(encoding="utf-8"))
-    base |= {"id": "topic-film", "seed": seed, "width": 1080, "height": 1920,
-             "meta": {"title": topic, "description": f"{topic}. A short visual essay.", "tags": ["shorts", "motiongraphics"], "cover_s": 1.0}}
-    base["hooks"][0]["card"], base["hooks"][1]["card"] = topic, f"{topic}?"
+    base |= {"id": f"template-{hashlib.sha256(title.encode()).hexdigest()[:8]}", "seed": seed, "width": 1080, "height": 1920,
+             "meta": {"title": title, "description": "", "tags": ["motiongraphics"], "cover_s": 1.0, "made_with_ai": False}}
+    base["hooks"][0]["card"], base["hooks"][1]["card"] = title, f"{title}?"
     for shot, card in zip(base["shots"], ("Look at the pattern", "Follow the movement", "Now see it again")):
         shot["card"] = card
     return Brief.model_validate(base)
 
 
-def from_llm(topic: str) -> Brief:
-    """Same frame, but a local model writes picture and cause of each shot. Nothing is sent to a cloud."""
+def from_llm(title: str) -> Brief:
+    """Same, but a local model drafts the picture and cause texts of brief.json for you to work on. The film still shows the sample effects."""
     from framecraft.backends.local_llm_router import LocalLLMRouter
-    brief = from_topic(topic)
-    drafts, _ = LocalLLMRouter().draft_shots(topic, len(brief.shots))
+    brief = from_template(title)
+    drafts, _ = LocalLLMRouter().draft_shots(title, len(brief.shots))
     return brief.model_copy(update={"shots": tuple(s.model_copy(update={"picture": d.picture, "cause": d.cause}) for s, d in zip(brief.shots, drafts))})
 
 
 class Autopilot:
-    def __init__(self, brief: Brief, out, *, submit: bool = False, approve_publish: bool = False, variant: Literal["A", "B"] = "A"):
-        self.b, self.out, self.submit, self.approve, self.variant = brief, Path(out), submit, approve_publish, variant
-        self.shots = {"hook-a": brief.hooks[0], "hook-b": brief.hooks[1], **{f"shot-{i:02d}": s for i, s in enumerate(brief.shots, 2)}}
-        self.frames = {k: max(1, round(s.seconds * brief.fps)) for k, s in self.shots.items()}
-        self.body = [k for k in self.shots if not k.startswith("hook")]
-        self.total = self.frames["hook-a"] + sum(self.frames[k] for k in self.body)
+    def __init__(self, brief: Brief, out, *, ab: bool = False, submit: bool = False, approve_publish: bool = False, variant: Literal["A", "B"] = "A",
+                 force_republish: bool = False):
+        """ab: make both films. variant: the film that is made when ab is off, and the one that goes into the package."""
+        if (ab or variant == "B") and len(brief.hooks) < 2:
+            raise ValueError("this needs two hooks in the brief")
+        self.b, self.out, self.submit, self.approve, self.variant, self.force = brief, Path(out), submit, approve_publish, variant, force_republish
+        self.variants = "AB" if ab else variant
+        self.hooks = {v: brief.hooks["AB".index(v)] for v in self.variants}
+        self.shots = {s.id: s for s in (*self.hooks.values(), *brief.shots)}
         self.suite = declarative_eval.load_suite(brief.suite)
-        self.stages: list[dict] = []
+        self.stages: list[Stage] = []
         self.engine: dict[str, str] = {}
         self.jobs: dict[str, JobSpec] = {}
-        self.twin: dict[str, str] = {}  # hook-b when it shows the same picture as hook-a: rendered and paid for once
+        self.twin: dict[str, str] = {}   # hook B when it shows the same picture as hook A: rendered and paid for once
+        self.media: dict[str, Path] = {}  # shot: the clip that goes into the film
 
-    def order(self, variant: str) -> list[str]:
-        return ["hook-a" if variant == "A" else "hook-b", *self.body]
+    # ---------- 0 ----------
+    def resolve(self) -> dict:
+        self.timing = resolve_timing(self.b, self.variants)
+        self.frames = {s.id: s.frames for t in self.timing.values() for s in t.shots}
+        self.total = next(iter(self.timing.values())).total_frames  # hooks have the same length, so all variants do
+        return {"status": Status.PASS, "fps": self.b.fps, "frames": self.total, "variants": {v: {s.id: [s.first, s.last] for s in t.shots} for v, t in self.timing.items()}}
 
-    # ---------- 1 ----------
-    def storyboard(self) -> dict:
-        def episode(v):
-            at, shots = 0, []
-            for k in self.order(v):
-                s = self.shots[k]
-                shots.append(ShotSpec(id=k, first=at, last=at + self.frames[k] - 1, backend=self.engine[k], scene="main", picture=s.picture, cause=s.cause,
-                                      card=s.card))
-                at += self.frames[k]
-            return EpisodeSpec(id=f"film-{v.lower()}", title=self.b.meta.title, description=self.b.meta.description, total_frames=at, shots=tuple(shots))
+    def job(self, k: str, engine: str) -> JobSpec:
+        """The job of a shot as this engine can deliver it. Its clip is cut and converted to the film afterwards."""
+        s = self.shots[k]
+        frames = {"frames": StartEndFrameSpec.lock(s.start.path, s.end.path if s.end else None)} if s.start else {}
+        count, fps = native(engine, s.kind, s.params, self.frames[k], self.b.fps)
+        place = next((i for i, x in enumerate(self.b.shots, 1) if x.id == k), 0)  # all hooks share one seed
+        return JobSpec(**{"id": k, "project": self.b.id, "kind": s.kind, "prompt": f"{s.picture}. Motion: {s.cause}. {self.b.scene}", "width": self.b.width,
+                          "height": self.b.height, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": s.params, **frames, **s.job})
 
-        self.series = SeriesBible(title=self.b.meta.title, fps=self.b.fps, scenes={"main": self.b.scene}, episodes=(episode("A"), episode("B")))
-        atomic_write_json(self.out / "storyboard.json", self.series.model_dump(mode="json"))
-        a, b = self.b.hooks
-        changed = [k for k in ("picture", "card", "card_position", "card_style", "enter") if getattr(a, k) != getattr(b, k)]
-        return {"status": "PASS", "shots": len(self.body) + 1, "frames": self.total, "hooks": {"A": a.card or a.picture, "B": b.card or b.picture}, "hook_differs_in": changed,
-                "note": "" if len(changed) == 1 else "The hooks differ in more than one way, so a test shows which film wins, not why."}
-
-    # ---------- 3a: routing comes before the schedule needs it ----------
-    def route(self) -> None:
+    def route(self) -> dict:
         """First engine of the list for this kind of shot that accepts the job and is not known to be missing here."""
-        for n, (k, s) in enumerate(self.shots.items()):
+        for k, s in self.shots.items():
+            if errors := [e for x in (s.source, s.start, s.end) if x for e in x.errors()]:
+                raise BackendError(f"{k}: {'; '.join(errors)}")
             if s.source:
-                self.engine[k] = "procedural" if s.engine == "auto" else s.engine
-                continue
-            frames = {"frames": StartEndFrameSpec.lock(s.start, s.end)} if s.start else {}
-            count = self.frames[k] if s.kind != "video" else (self.frames[k] + 2) // 4 * 4 + 1  # video models want 4n+1
-            self.jobs[k] = job = JobSpec(**{"id": k, "project": self.b.id, "kind": s.kind, "prompt": f"{s.picture}. Motion: {s.cause}. {self.b.scene}", "width": self.b.width,
-                                            "height": self.b.height, "fps": self.b.fps, "num_frames": count, "seed": self.b.seed + max(0, n - 1),  # both hooks share one seed
-                                             "params": s.params, **frames, **s.job})
-            if k == "hook-b" and self.jobs.get("hook-a") == job.model_copy(update={"id": "hook-a"}):
-                self.twin[k], self.engine[k] = "hook-a", self.engine["hook-a"]
-                del self.jobs[k]
+                self.engine[k] = SOURCE
                 continue
             tried = {}
             for name in ENGINES[s.kind] if s.engine == "auto" else (s.engine,):
                 if s.engine == "auto" and ready(name) is False:
                     tried[name] = "not installed or not configured"
                     continue
-                errors = backend(name, self.out / "clips").validate(job)
-                if not errors:
-                    self.engine[k] = name
+                job = self.job(k, name)
+                if not (errors := backend(name, self.out / "clips").validate(job)):
                     break
                 tried[name] = "; ".join(errors)
             else:
                 raise BackendError(f"{k}: no engine can render this shot: {tried}")
+            self.engine[k] = name
+            a, b = self.hooks.get("A"), self.hooks.get("B")
+            if a and b and k == b.id and self.engine[a.id] == name and self.jobs.get(a.id) == job.model_copy(update={"id": a.id}):
+                self.twin[k] = a.id
+            else:
+                self.jobs[k] = job
+        return {"status": Status.PASS, "engines": dict(self.engine)}
+
+    # ---------- 1 ----------
+    def storyboard(self) -> dict:
+        def episode(v):
+            shots = [ShotSpec(id=t.id, first=t.first, last=t.last, backend=self.engine[t.id], scene="main", picture=self.shots[t.id].picture, cause=self.shots[t.id].cause,
+                              card=self.shots[t.id].card) for t in self.timing[v].shots]
+            return EpisodeSpec(id=f"film-{v.lower()}", title=self.b.meta.title, description=self.b.meta.description, total_frames=self.total, shots=tuple(shots))
+
+        self.series = SeriesBible(title=self.b.meta.title, fps=self.b.fps, scenes={"main": self.b.scene}, episodes=tuple(episode(v) for v in self.variants))
+        atomic_write_json(self.out / "storyboard.json", self.series.model_dump(mode="json"))
+        row = {"status": Status.PASS, "shots": len(self.b.shots) + 1, "frames": self.total, "hooks": {v: h.card or h.picture for v, h in self.hooks.items()}}
+        if len(self.hooks) == 2:
+            a, b = self.hooks.values()
+            changed = [k for k in ("picture", "card", "card_position", "card_style", "enter") if getattr(a, k) != getattr(b, k)]
+            row |= {"hook_differs_in": changed, "note": "" if len(changed) == 1 else "The hooks differ in more than one way, so a test shows which film wins, not why."}
+        return row
 
     # ---------- 2 ----------
     def plan(self) -> dict:
-        def lane(e):
-            return LANE.get(e, e)
-
-        tasks = [Task(id=k, lane=lane(e), duration_s=self.shots[k].estimate_s or ESTIMATE[e], project=k,
+        tasks = [Task(id=k, lane=BACKENDS[e].lane or e, duration_s=self.shots[k].estimate_s or BACKENDS[e].estimate_s, project=k,
                       credits=FlowPolicy().cost(self.shots[k].kind) if e == "flow" else 0) for k, e in self.engine.items() if k in self.jobs]
         made = tuple(t.id for t in tasks)
-        tasks += [Task(id="sound", lane="local", duration_s=5), Task(id="films", lane="local", duration_s=15, deps=(*made, "sound")),
-                  Task(id="gates", lane="local", duration_s=20, deps=("films",)), Task(id="package", lane="local", duration_s=5, deps=("gates",))]
+        # names with a dot cannot collide with a shot id
+        tasks += [Task(id="film.sound", lane="local", duration_s=5), Task(id="film.assembly", lane="local", duration_s=15, deps=(*made, "film.sound")),
+                  Task(id="film.gates", lane="local", duration_s=20, deps=("film.assembly",)), Task(id="film.package", lane="local", duration_s=5, deps=("film.gates",))]
         dag = index(tasks)
         cost = sum(t.credits for t in tasks)
         if cost > self.b.budget_credits:
-            return {"status": "FAIL", "detail": f"the plan costs {cost} Flow credits, the budget is {self.b.budget_credits}"}
+            return {"status": Status.FAIL, "error_code": ErrorCode.BUDGET_EXCEEDED, "detail": f"the plan costs {cost} Flow credits, the budget is {self.b.budget_credits}"}
         slots = schedule(dag, budget=self.b.budget_credits)
         if errors := verify_schedule(dag, slots, budget=self.b.budget_credits):
-            return {"status": "FAIL", "detail": "; ".join(errors)}
+            return {"status": Status.FAIL, "error_code": ErrorCode.SCHEDULE_INVALID, "detail": "; ".join(errors)}
         cpm = critical_path(dag)
         self.start = {s.id: s.start for s in slots}
-        return {"status": "PASS", "credits": cost, "budget": self.b.budget_credits, "estimated_s": max(s.end for s in slots),
+        return {"status": Status.PASS, "credits": cost, "budget": self.b.budget_credits, "estimated_s": max(s.end for s in slots),
                 "critical_path_s": cpm["makespan_s"], "critical_path": cpm["path"],
                 "note": "Durations are planning values, not measurements."}
 
-    # ---------- 3b ----------
+    # ---------- 3 ----------
     def clip(self, k: str) -> Path:
+        """The clip as it was rendered or delivered."""
         k = self.twin.get(k, k)
-        return self.shots[k].source or self.out / "clips" / f"{k}.mp4"
+        return self.shots[k].source.path if self.shots[k].source else self.out / "clips" / f"{k}.mp4"
+
+    def mark(self, k: str) -> dict:
+        """What this pipeline noted when it rendered the shot. Empty for a clip that was put there by hand."""
+        f = self.out / "clips" / f"{self.twin.get(k, k)}.done.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
 
     def render(self) -> dict:
         clips = self.out / "clips"
@@ -208,18 +275,20 @@ class Autopilot:
         waiting: dict[str, str] = {}
         todo = []
         for k, job in self.jobs.items():
+            free = BACKENDS[self.engine[k]].free
             atomic_write_json(clips / f"{k}.job.json", {"engine": self.engine[k], "job": job.model_dump(mode="json")})
-            mark, key = clips / f"{k}.done.json", sha256_json([self.engine[k], job.model_dump(mode="json")])
-            old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
-            if self.clip(k).is_file() and (self.engine[k] not in FREE and not old or old.get("job") == key and old.get("clip") == sha256_file(self.clip(k))):
-                continue  # rendered from this very job, or delivered by hand
-            if self.engine[k] not in FREE and not self.submit:
+            key, old = cache_key(self.engine[k], job, backend(self.engine[k], clips).workflow(job)), self.mark(k)
+            if self.clip(k).is_file():
+                ours = old.get("clip") == sha256_file(self.clip(k))
+                if ours and old.get("job") == key or not ours and not free:
+                    continue  # rendered from this very job, or delivered by hand
+            if not free and not self.submit:
                 waiting[k] = f"{self.engine[k]}: run again with --submit, or put the finished clip at clips/{k}.mp4"
             else:
-                todo.append((k, job, mark, key))
+                todo.append((k, job, key))
 
         def one(item):
-            k, job, mark, key = item
+            k, job, key = item
             try:
                 r = backend(self.engine[k], clips).submit(job)
             except (BackendError, OSError) as e:
@@ -228,7 +297,7 @@ class Autopilot:
                 return k, f"{self.engine[k]}: {r.metadata.get('next', 'handed over')}; then put the clip at clips/{k}.mp4"
             if r.outputs[0].resolve() != self.clip(k).resolve():
                 r.outputs[0].replace(self.clip(k))
-            atomic_write_json(mark, {"job": key, "clip": sha256_file(self.clip(k))})
+            atomic_write_json(clips / f"{k}.done.json", {"job": key, "clip": sha256_file(self.clip(k))})
             return k, ""
 
         todo.sort(key=lambda x: self.start[x[0]])
@@ -236,61 +305,92 @@ class Autopilot:
         with ThreadPoolExecutor(4) as pool:
             done = list(pool.map(one, light)) + [one(x) for x in todo if x not in light]
         waiting |= {k: why for k, why in done if why}
-        return {"status": "WAITING" if waiting else "PASS", "engines": self.engine, "rendered": [k for k, why in done if not why], "waiting": waiting}
+        row = {"engines": self.engine, "rendered": [k for k, why in done if not why], "waiting": waiting}
+        if waiting:
+            return row | {"status": Status.WAITING, "error_code": ErrorCode.CLIP_MISSING}
+        for k in self.shots:
+            self.media[k] = self.fit(self.twin.get(k, k))
+        return row | {"status": Status.PASS, "converted": [k for k, p in self.media.items() if p != self.clip(k)]}
+
+    def fit(self, k: str) -> Path:
+        """Clips from outside come in any size and frame rate, so they all go through one conversion. CPU engines already render to measure."""
+        s, src = self.shots[k], self.clip(k)
+        if self.engine[k] != SOURCE and BACKENDS[self.engine[k]].free:
+            return src
+        out, mark = (self.out / "clips" / f"{k}.fit{x}" for x in (".mp4", ".json"))
+        want = {"source": sha256_file(src), "in_s": s.source.in_s if s.source else 0, "size": [self.b.width, self.b.height], "fps": self.b.fps, "frames": self.frames[k]}
+        old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
+        if not out.is_file() or old != want | {"clip": sha256_file(out)}:
+            conform(src, out, self.b.width, self.b.height, self.b.fps, self.frames[k], want["in_s"])
+            atomic_write_json(mark, want | {"clip": sha256_file(out)})
+        return out
 
     # ---------- 4 ----------
     def timeline(self, variant: str, audio: Path | None) -> Timeline:
-        at, cuts, cards = 0, [], []
-        for k in self.order(variant):
-            s, n = self.shots[k], self.frames[k]
-            cuts.append(Cut(id=k, first=at, last=at + n - 1, source=self.clip(k), enter=s.enter))
+        cuts, cards = [], []
+        for t in self.timing[variant].shots:
+            s, n = self.shots[t.id], t.frames
+            cuts.append(Cut(id=t.id, first=t.first, last=t.last, source=self.media.get(t.id, self.clip(t.id)), enter=s.enter, camera=s.camera))
             if s.card:
                 inset = min(2, n // 8)
-                cards.append(Card(text=s.card, first=at + inset, last=at + n - 1 - inset, position=s.card_position, backing=s.card_style,
-                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=0.085 if k.startswith("hook") else 0.07))
-            at += n
-        return Timeline(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=at, cuts=tuple(cuts), cards=tuple(cards), audio=audio)
+                cards.append(Card(text=s.card, first=t.first + inset, last=t.last - inset, position=s.card_position, backing=s.card_style,
+                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=0.085 if s is self.hooks[variant] else 0.07))
+        return Timeline(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total, cuts=tuple(cuts), cards=tuple(cards), audio=audio,
+                        audio_loop=bool(self.b.audio and self.b.audio_loop), sync_evidence="measured" if self.b.audio else "by_construction")
 
     def look(self) -> dict:
-        used = [self.shots[k] for k in self.shots]
-        self.timeline("A", None), self.timeline("B", None)  # raises when a card does not fit its shot
-        return {"status": "PASS", "backings": sorted({s.card_style for s in used if s.card}),
+        used = list(self.shots.values())
+        for v in self.variants:
+            self.timeline(v, None)  # raises when a card does not fit its shot
+        return {"status": Status.PASS, "backings": sorted({s.card_style for s in used if s.card}),
                 "text_motion": sorted({s.card_motion for s in used if s.card}), "transitions": sorted({s.enter for s in used})}
 
     # ---------- 5 ----------
+    def wav(self, variant: str) -> Path:
+        return self.out / f"master_{variant}.wav"
+
     def sound(self) -> dict:
-        self.wav, mix = self.out / "master.wav", self.b.audio
-        if not mix:
-            starts, at = [], 0
-            for k in self.order("A"):
-                starts.append(at)
-                at += self.frames[k]
-            mix = audio_master.score(starts, self.total, self.b.fps, self.out / "score.wav", self.b.seed)
-        return {"status": "PASS", "source": "your mix" if self.b.audio else "synthesized placeholder score", **audio_master.master(mix, self.wav)}
+        if self.b.audio:
+            if errors := self.b.audio.errors():
+                raise ValueError("; ".join(errors))
+            got, want = audio_seconds(self.b.audio.path), self.total / self.b.fps
+            if not self.b.audio_loop and abs(got - want) > Encoder.AUDIO_TOLERANCE_S:
+                raise AudioDurationMismatchError(f"the mix lasts {got:.2f} s, the film {want:.2f} s; fix the length, or set audio_loop for background music")
+
+        def one(v):
+            t = self.timing[v]
+            mix = self.b.audio.path if self.b.audio else audio_master.score(t.starts, t.total_frames, self.b.fps, self.out / f"score_{v}.wav", self.b.seed)
+            return v, {"file": self.wav(v).name, **audio_master.master(mix, self.wav(v))}
+
+        with ThreadPoolExecutor(2) as pool:
+            films = dict(pool.map(one, self.variants))
+        return {"status": Status.PASS, "source": "your mix" if self.b.audio else "synthesized placeholder score",
+                "sync_evidence": "measured" if self.b.audio else "by_construction", "films": films}
 
     # ---------- 6 ----------
     def gates(self) -> dict:
         limits = vqa_gate.Thresholds(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total)
-        policy = viral_retention_gate.RetentionPolicy(max_static_s=self.suite.limits.max_static_s or 1.0, min_shots=min(3, len(self.body) + 1))
+        policy = structure_gate.StructurePolicy(max_static_s=self.suite.limits.max_static_s or 1.0, min_shots=min(3, len(self.b.shots) + 1))
 
         def one(v):
-            film, tl = self.out / f"film_{v}.mp4", self.timeline(v, self.wav)
+            film, tl = self.out / f"film_{v}.mp4", self.timeline(v, self.wav(v))
             try:
                 made = assemble(tl, film)
             except ValueError as e:
                 return v, {"film": "", "fails": [str(e)]}
             atomic_write_json(self.out / f"film_{v}.timeline.json", tl.model_dump(mode="json"))
             with ThreadPoolExecutor(2) as both:
-                first = both.submit(vqa_gate.run_gate, film, limits)
-                kept, tech = viral_retention_gate.run_gate(film, policy, tl), first.result()
+                first = both.submit(vqa_gate.run_gate, film, limits, None, tl)
+                kept, tech = structure_gate.run_gate(film, policy, tl), first.result()
             visual_report.draw(film, tech, kept, self.out / f"report_{v}.png", title=f"{self.b.meta.title} [{v}]", limits=limits)
-            return v, {"film": film.name, "sha256": made["sha256"], "cards": made["cards"], "technical": tech, "retention": kept,
-                       "fails": [*tech["fails"], *kept["fails"]]}
+            return v, {"film": film.name, "sha256": made["sha256"], "cards": made["cards"], "technical": tech, "structure": kept,
+                       "fails": [*tech["fails"], *kept["fails"]], "warnings": [*tech["warnings"], *kept["warnings"]]}
 
         with ThreadPoolExecutor(2) as pool:
-            films = dict(pool.map(one, "AB"))
-        fails = [f"{v}: {x}" for v, r in films.items() for x in r["fails"]]
-        return {"status": "FAIL" if fails else "PASS", "detail": "; ".join(fails), "films": films}
+            films = dict(pool.map(one, self.variants))
+        if fails := [f"{v}: {x}" for v, r in films.items() for x in r["fails"]]:
+            return {"status": Status.FAIL, "error_code": ErrorCode.QUALITY_GATE, "detail": "; ".join(fails), "films": films}
+        return {"status": Status.PASS, "films": films}
 
     # ---------- 7 ----------
     def rules(self) -> dict:
@@ -302,33 +402,93 @@ class Autopilot:
         team = declarative_eval.run(self.suite)["counts"]
         errors = [f for f in found if f["severity"] == "error"]
         bad = [f"{f['where']}: {f['rule']} ({f['detail']})" for f in errors] + ([f"{team['FAIL']} red-team cases of the rule file fail"] if team["FAIL"] else [])
-        return {"status": "FAIL" if bad else "PASS", "detail": "; ".join(bad), "suite": self.b.suite, "findings": found, "red_team": team,
-                "note": "No match is not legal approval."}
+        return {"status": Status.FAIL if bad else Status.PASS, "error_code": ErrorCode.RULES if bad else ErrorCode.NONE, "detail": "; ".join(bad), "suite": self.b.suite,
+                "findings": found, "red_team": team, "note": "No match is not legal approval."}
 
     # ---------- 8 ----------
+    def provenance(self) -> Provenance:
+        """Every file in the films, what it was made from and what is known about its rights. Nothing is assumed about files from outside."""
+        declared, assets = {r.asset_id: r for r in self.b.assets}, {}
+
+        def add(asset_id: str, path: Path | None, role: str, origin: str, *, sha256: str = "", rights: dict | None = None, **facts) -> str:
+            d = declared[asset_id].model_dump() if asset_id in declared else {"asset_id": asset_id, **(rights or {})}
+            new = Asset(**d, sha256=sha256 or sha256_file(path), role=role, origin=origin,
+                        retrieved_at=datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds") if path else "", **facts)
+            if asset_id in assets and assets[asset_id].sha256 != new.sha256:
+                raise ValueError(f"asset_id {asset_id} is used for two different files")
+            assets.setdefault(asset_id, new)
+            return asset_id
+
+        def clip(k: str) -> str:
+            k = self.twin.get(k, k)
+            s, names, engine, path = self.shots[k], self.shots[k].asset_ids(), self.engine[k], self.clip(k)
+            if engine == SOURCE:
+                return add(names["clip"], path, "clip", "provided")
+            parents = [add(names[x], ref.path, "keyframe", "provided") for x, ref in (("start", s.start), ("end", s.end)) if ref]
+            job = self.jobs[k]
+            glb = job.params.get("subject", {}).get("glb") if engine == "threejs" else job.params.get("model_glb") and self.out / "clips" / k / job.params["model_glb"]
+            if glb and Path(glb).is_file():
+                parents.append(add(names["model"], Path(glb), "model3d", "provided"))
+            if self.mark(k).get("clip") != sha256_file(path):  # put there by hand: the engine is a plan, not a fact
+                return add(names["clip"], path, "clip", "provided", parents=tuple(parents))
+            family = model(engine, job.params) if job.kind == "video" else None
+            stock = not (job.params.get("files") or job.params.get("model"))  # other weights have other licences
+            rights = {"license_id": family.license_id, "license_url": family.license_url, "commercial_use": family.commercial_use} if family and stock else \
+                {"commercial_use": "unknown" if job.kind == "video" else BACKENDS[engine].commercial_use}
+            return add(names["clip"], path, "clip", "generated", rights=rights, provider=engine, parents=tuple(parents),
+                       model=job.params.get("engine", next(iter(BACKENDS[engine].models), "")) if job.kind == "video" else "",
+                       workflow_sha256=sha256_json(backend(engine, self.out / "clips").workflow(job)))
+
+        for v in self.variants:
+            parents = list(dict.fromkeys(clip(t.id) for t in self.timing[v].shots))
+            parents.append(add(self.b.audio_id, self.b.audio.path, "audio", "provided") if self.b.audio else
+                           add(f"score-{v}", self.out / f"score_{v}.wav", "audio", "synthesized", rights={"commercial_use": "allowed"}, provider="framecraft"))
+            film = self.out / f"film_{v}.mp4"
+            use = combined(Provenance(assets=tuple(assets.values())).closure(parents))
+            add(f"film-{v}", film, "film", "assembled", rights={"commercial_use": use}, provider="framecraft", parents=tuple(parents))
+        return Provenance(brief_id=self.b.id, intended_use=self.b.intended_use, assets=tuple(assets.values()))
+
     def publish(self) -> dict:
-        rows = publish_all(self.out / f"film_{self.variant}.mp4", self.b.meta, self.out / "publish", list(self.b.platforms), approve_publish=self.approve)
+        record = self.provenance()
+        atomic_write_json(self.out / "provenance.json", record.model_dump(mode="json"))
+        film = self.out / f"film_{self.variant}.mp4"
+        rows = publish_all(film, self.b.meta, self.out / "publish", list(self.b.platforms), approve_publish=self.approve, provenance=record, variant=self.variant,
+                           force_republish=self.force)
         states = {r.status for r in rows}
-        status = "FAIL" if states & {"blocked", "failed", "unknown"} else "HOLD" if states <= {"dry_run", "package_only"} else "PASS"
+        rights = record.problems(sha256_file(film))
+        code = (ErrorCode.RIGHTS_BLOCKED if rights else ErrorCode.PUBLISH_BLOCKED) if "blocked" in states else ErrorCode.PUBLISH_FAILED if "failed" in states else \
+            ErrorCode.PUBLISH_UNKNOWN if "unknown" in states else ErrorCode.PUBLISH_PROCESSING if "processing" in states else ErrorCode.NONE
+        status = Status.WAITING if code == ErrorCode.PUBLISH_PROCESSING else Status.FAIL if code else Status.HOLD if states <= {"dry_run", "package_only"} else Status.PASS
+        why = "; ".join(rights) + '. Declare what you know in "assets" of the brief' if code == ErrorCode.RIGHTS_BLOCKED else \
+            "; ".join(f"{r.platform}: {'; '.join(r.errors) or r.detail}" for r in rows if r.status in ("blocked", "failed", "unknown", "processing"))
         after = "See the reason of each platform in report.json." if self.approve else "Watch the film, then run again with --approve-publish."
-        return {"status": status, "variant": self.variant, "platforms": [r.model_dump() for r in rows], "note": f"Nothing was sent. {after}" if status == "HOLD" else ""}
+        return {"status": status, "error_code": code, "detail": why, "variant": self.variant, "platforms": [r.model_dump() for r in rows],
+                "note": f"Nothing was sent. {after}" if status == Status.HOLD else ""}
 
     def run(self) -> dict:
-        """Stops at the first stage that does not pass, so a film that failed a gate is never packaged or sent."""
+        """Stops at the first stage that does not pass, so a film that failed a gate is never packaged or sent. An error inside a stage
+        ends up in report.json too, with the code of that stage."""
         self.out.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.out / "brief.json", self.b.model_dump(mode="json"))
         begin = time.monotonic()
-        self.route()
-        status = "PASS"
-        for n, (name, fn) in enumerate((("storyboard", self.storyboard), ("schedule", self.plan), ("shots", self.render), ("look", self.look), ("sound", self.sound),
-                                        ("quality gates", self.gates), ("rules", self.rules), ("publish", self.publish)), 1):
+        E = ErrorCode
+        for n, name, fn, code in ((0, "timing", self.resolve, E.TIMING_INVALID), (0, "routing", self.route, E.ENGINE_UNAVAILABLE),
+                                  (1, "storyboard", self.storyboard, E.STORYBOARD_INVALID), (2, "schedule", self.plan, E.SCHEDULE_INVALID),
+                                  (3, "shots", self.render, E.CLIP_INVALID), (4, "look", self.look, E.LOOK_INVALID), (5, "sound", self.sound, E.AUDIO_INVALID),
+                                  (6, "quality gates", self.gates, E.QUALITY_GATE), (7, "rules", self.rules, E.RULES), (8, "publish", self.publish, E.PUBLISH_FAILED)):
             at = time.monotonic()
-            r = fn()
-            self.stages.append({"stage": n, "name": name, **r, "took_s": round(time.monotonic() - at, 2)})
-            status = r["status"]
-            if status != "PASS":
+            try:
+                r = fn()
+            except AudioDurationMismatchError as e:
+                r = {"status": Status.FAIL, "error_code": E.AUDIO_LENGTH, "detail": str(e)}
+            except (BackendError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as e:
+                r = {"status": Status.FAIL, "error_code": code, "detail": str(e)}
+            self.stages.append(Stage(**{"stage": n, "name": name, **r, "took_s": round(time.monotonic() - at, 2)}))
+            if self.stages[-1].status != Status.PASS:
                 break
-        report = {"brief": self.b.id, "status": status, "took_s": round(time.monotonic() - begin, 2), "stages": self.stages, "forecast": viral_retention_gate.FORECAST}
+        last = self.stages[-1]
+        report = Report(brief=self.b.id, status=last.status, error_code=last.error_code, variants=self.variants, took_s=round(time.monotonic() - begin, 2),
+                        stages=tuple(self.stages), forecast=structure_gate.FORECAST).model_dump(mode="json")
         atomic_write_json(self.out / "report.json", report)
         return report
 
@@ -337,26 +497,32 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="framecraft autopilot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("brief", nargs="?", type=Path)
     ap.add_argument("--demo", action="store_true", help="offline sample, no key, no GPU, no model")
-    ap.add_argument("--topic", help="start from a few words instead of a brief")
-    ap.add_argument("--llm", action="store_true", help="with --topic: a local model writes the shots")
+    ap.add_argument("--template", metavar="TITLE", help="the sample storyboard with your title, as a start for your own brief.json")
+    ap.add_argument("--llm", action="store_true", help="with --template: a local model drafts the picture and cause texts in brief.json")
     ap.add_argument("--out", type=Path, default=Path("out/autopilot"))
+    ap.add_argument("--ab", action="store_true", help="make both films, one per hook")
     ap.add_argument("--submit", action="store_true", help="allow engines that use a cloud account, credits or a GPU")
-    ap.add_argument("--variant", choices=("A", "B"), default="A", help="the film that goes into the package")
+    ap.add_argument("--variant", choices=("A", "B"), default="A", help="the film to make, or with --ab the one that goes into the package")
     ap.add_argument("--approve-publish", action="store_true", help="send the film to every platform whose token is set")
+    ap.add_argument("--force-republish", action="store_true", help="send again although a receipt says this film was sent")
     a = ap.parse_args(argv)
-    if sum(map(bool, (a.brief, a.demo, a.topic))) != 1:
-        ap.error("give a brief, --demo or --topic")
-    if a.demo and a.approve_publish:
-        ap.error("the demo film is a sample and is never published")
+    if sum(map(bool, (a.brief, a.demo, a.template))) != 1:
+        ap.error("give a brief, --demo or --template")
+    if a.approve_publish and (a.demo or a.template):
+        ap.error("sample material is never published; edit brief.json and run it as your own brief")
+    if a.llm and not a.template:
+        ap.error("--llm needs --template")
     try:
-        brief = from_llm(a.topic) if a.topic and a.llm else from_topic(a.topic) if a.topic else Brief.model_validate_json((DEMO if a.demo else a.brief).read_bytes())
-        r = Autopilot(brief, a.out, submit=a.submit, approve_publish=a.approve_publish, variant=a.variant).run()
+        brief = (from_llm if a.llm else from_template)(a.template) if a.template else Brief.model_validate_json((DEMO if a.demo else a.brief).read_bytes())
+        r = Autopilot(brief, a.out, ab=a.ab, submit=a.submit, approve_publish=a.approve_publish, variant=a.variant, force_republish=a.force_republish).run()
     except (BackendError, ValueError, OSError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     for s in r["stages"]:
         text = s.get("detail") or "; ".join(f"{k}: {v}" for k, v in s.get("waiting", {}).items()) or s.get("note", "")
-        print(f"{s['stage']} {s['name']:<14}{s['status']:<8}{s['took_s']:>6.2f} s  {text}".rstrip())
+        print(f"{s['stage']} {s['name']:<14}{s['status']:<8}{s['took_s']:>6.2f} s  {' '.join(x for x in (s['error_code'], text) if x)}".rstrip())
+    if a.template:
+        print(f"This is sample material with your title. Write your own shots in {a.out / 'brief.json'}, then run that file.")
     print(f"{r['status']} in {r['took_s']} s, see {a.out / 'report.json'}")
     return 0 if r["status"] in ("PASS", "HOLD") else 2 if r["status"] == "WAITING" else 1
 

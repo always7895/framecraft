@@ -3,9 +3,9 @@ import pytest
 from conftest import moving, needs_ffmpeg
 from pydantic import ValidationError
 
-from framecraft.media import contrast, decode, luminance, probe, sha256_file
+from framecraft.media import AudioDurationMismatchError, contrast, decode, luminance, probe, sha256_file
 from framecraft.post.master_assembler import TARGET_CONTRAST, Card, CardLayer, Cut, Timeline, assemble, find_font, wrap
-from framecraft.qa.viral_retention_gate import text_contrast
+from framecraft.qa.structure_gate import text_contrast
 
 W, H = 360, 640
 try:
@@ -50,7 +50,11 @@ def test_assembly_order_length_and_audio(make_video, tmp_path):
     a, b = make_video(moving(12, W, H)), make_video([np.full((H, W, 3), 128, np.uint8)] * 8)
     short_audio = make_video(moving(3, W, H), audio="sine=frequency=300")
     out = tmp_path / "母帶.mp4"
-    r = assemble(tl([cut("a", 0, 9, a, trim=2), cut("b", 10, 14, b)], 15, audio=short_audio), out)
+    t = tl([cut("a", 0, 9, a, trim=2), cut("b", 10, 14, b)], 15, audio=short_audio)
+    with pytest.raises(AudioDurationMismatchError, match="lasts 0.1. s, the picture 0.62 s"):
+        assemble(t, out)
+    assert not out.exists()
+    r = assemble(t.model_copy(update={"audio_loop": True}), out)
     info = probe(out)
     assert r["frames"] == info["frames"] == 15 and info["channels"] and r["sha256"] == sha256_file(out)
     got, src = list(decode(out, W, H)), list(decode(a, W, H))

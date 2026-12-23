@@ -17,14 +17,16 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field, model_validator
 
-from framecraft.backends.base import SHA256, Strict
+from framecraft.backends.base import SHA256, Strict, Versioned
 from framecraft.backends.threejs_fx import HEX, SafeArea, rgb
 from framecraft.media import Encoder, contrast, decode, luminance, probe, sha256_file
 
 MIN_CONTRAST = 4.5  # on the finished film
 TARGET_CONTRAST = 5.2  # before encoding: yuv420p H.264 costs small text about 0.2 to 0.5, thin strokes up to 0.7
 FONTS = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-         "C:/Windows/Fonts/msjhbd.ttc", "/System/Library/Fonts/PingFang.ttc")
+         "C:/Windows/Fonts/msjhbd.ttc", "C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/msyh.ttc", "/System/Library/Fonts/PingFang.ttc",
+         "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/STHeiti Medium.ttc")
+CJK = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff]")
 
 
 class Cut(Strict):
@@ -35,6 +37,8 @@ class Cut(Strict):
     trim: int = Field(default=0, ge=0)  # first source frame used
     sha256: str | None = Field(default=None, pattern=SHA256)
     enter: Literal["cut", "punch", "dip"] = "cut"  # punch: settles from a 10% push-in. dip: rises from 45% exposure. Both use own frames only
+
+    camera: Literal["locked", "moving"] = "moving"  # locked: a tripod or slide shot, where a still background is intended
 
     @property
     def frames(self) -> int:
@@ -58,7 +62,7 @@ class Card(Strict):
         return self.first + (self.motion_frames if self.motion == "rise" else 0)
 
 
-class Timeline(Strict):
+class Timeline(Versioned):
     width: int = Field(default=1080, ge=16, multiple_of=2)
     height: int = Field(default=1920, ge=16, multiple_of=2)
     fps: int = Field(default=24, ge=1, le=60)
@@ -66,7 +70,9 @@ class Timeline(Strict):
     cuts: tuple[Cut, ...] = Field(min_length=1)
     cards: tuple[Card, ...] = ()
     safe_area: SafeArea = SafeArea()
-    audio: Path | None = None
+    audio: Path | None = None      # as long as the film, within 0.1 s
+    audio_loop: bool = False       # background music only: repeat it and cut it at the end of the film
+    sync_evidence: Literal["measured", "by_construction"] = "measured"  # by_construction: the sound was synthesized from these cuts
 
     @model_validator(mode="after")
     def _conserve(self):
@@ -111,10 +117,21 @@ class Timeline(Strict):
 
 
 def find_font() -> str:
+    """A font that covers Chinese, Japanese and Korean."""
     for f in (os.environ.get("FRAMECRAFT_FONT"), *FONTS):
         if f and Path(f).is_file():
             return f
     raise FileNotFoundError("no CJK font found; set FRAMECRAFT_FONT")
+
+
+def load_font(text: str, size: int, path: str | None = None) -> ImageFont.FreeTypeFont:
+    """The CJK font, or the one built into Pillow when there is none and the text does not need it."""
+    try:
+        return ImageFont.truetype(path or find_font(), size)
+    except FileNotFoundError:
+        if CJK.search(text):
+            raise
+        return ImageFont.load_default(size)
 
 
 def wrap(text: str, font: ImageFont.FreeTypeFont, width: float) -> list[str]:
@@ -135,12 +152,12 @@ def wrap(text: str, font: ImageFont.FreeTypeFont, width: float) -> list[str]:
 class CardLayer:
     """One card, rasterised once. text and backing are 0..1 coverage maps inside the crop box."""
 
-    def __init__(self, card: Card, tl: Timeline, font_path: str):
+    def __init__(self, card: Card, tl: Timeline, font_path: str | None = None):
         w, h, sa = tl.width, tl.height, tl.safe_area
         x0, x1 = round(sa.left * w), round((1 - sa.right) * w)
         y0, y1 = round(sa.top * h), round((1 - sa.bottom) * h)
         size = round(card.size * min(w, h))
-        font = ImageFont.truetype(font_path, size)
+        font = load_font(card.text, size, font_path)
         missing = bytes(font.getmask("\U0010fffe"))
         if bad := [c for c in card.text if not c.isspace() and bytes(font.getmask(c)) == missing]:
             raise ValueError(f"font has no glyph for {bad}")
@@ -275,12 +292,12 @@ def assemble(tl: Timeline, out, font: str | None = None) -> dict:
         raise ValueError("; ".join(errors))
     layers, report = [], []
     for card in tl.cards:
-        layer = CardLayer(card, tl, font or find_font())
+        layer = CardLayer(card, tl, font)
         # shortcut: holds the card's frames in memory (about 6 MB each at 1080x1920); stream them if cards ever run for minutes
         low = layer.solve(f for _, f in _frames(tl, card.first, card.last))
         layers.append(layer)
         report.append({"text": card.text, "contrast": round(low, 2), "backing": round(layer.alpha, 2), "style": card.backing})
-    with Encoder(out, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames) as enc:
+    with Encoder(out, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames, loop_audio=tl.audio_loop) as enc:
         for i, f in _frames(tl):
             active = [x for x in layers if x.card.first <= i <= x.card.last]
             if active:

@@ -46,6 +46,9 @@ class BlenderLocalBackend(RenderBackend):
         return [self.blender or "blender", "-b", "--factory-startup", "--python-exit-code", "1", "-P", str(d / "scene.py"), "--",
                 str(d / "job.json"), str(d / "frames"), str(d), self.device]
 
+    def workflow(self, job: JobSpec) -> str:
+        return scene_script()
+
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)
         return RenderResult(job_id=job.id, backend=self.name, status="planned", metadata={"job": job_document(job), "command": self.command(job)})

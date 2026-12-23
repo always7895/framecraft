@@ -6,16 +6,25 @@
 
 新增
 
-- `framecraft autopilot`：從企劃到發布包的八階段管線，含兩組開場鉤子、排程與預算、引擎路由、視覺、聲音母帶、品質硬閘、規則與發布。`--demo` 離線、純 CPU，產出兩支可播放的 9:16 影片、視覺報告與發布包。
-- `framecraft publish`：六個平台的規格檢查與發布包。YouTube Shorts、TikTok、Instagram Reels、X 可經官方 API 送出；Bilibili 與小紅書／抖音只產出手動上傳包。預設只檢查，不送出。
-- 凍結背景偵測 `detect_frozen_background`：主體在動、背景卻是靜止圖時判定失敗，並容許 4 幀以內的編碼脈衝。
+- `framecraft autopilot`：從企劃到發布包的八階段管線，含排程與預算、引擎路由、視覺、聲音母帶、品質硬閘、規則與發布。`--demo` 離線、純 CPU，產出一支可播放的 9:16 影片；`--ab` 產出兩支換鉤子的變體，各有自己的母帶音軌。`--template` 只把標題套進示範分鏡，不會冒充該主題的成片，也不能送出。
+- `framecraft publish`：六個平台的規格檢查與發布包。YouTube Shorts、TikTok、Instagram Reels、X 可經官方 API 送出；Bilibili 與小紅書／抖音只產出手動上傳包。預設只檢查，不送出。TikTok 要等平台回報完成才算 `published`，逾時回報 `processing`。YouTube 可用 refresh token 換發。
+- 收據存在使用者層級並加鎖：換資料夾、重新編碼、同時執行都不會重複發布；當機後可續查。`--force-republish` 才能刻意重發。
+- `provenance.json` 與商用權利閘門：商用企劃有任何素材權利為 `forbidden` 或 `unknown` 就不發布。
+- `framecraft doctor`：找出混裝的同名套件與多個 OpenCV，檢查 FFmpeg、字型、選用套件、Chromium、ComfyUI 與權杖是否設定（不顯示內容）。
+- 凍結背景偵測 `detect_frozen_background`：主體在動、背景卻是靜止圖時判定失敗，並容許 4 幀以內的編碼脈衝。cut 標為 `"camera": "locked"` 時只警告。
 - 字卡襯底 `edge_band`（電影漸層）與 `clean_shadow`（貼字光暈）、`rise` 動態、`punch` 與 `dip` 轉場。
 - `procedural` 後端：用 NumPy 繪製星雲、水光、光帶、點網絡，不需瀏覽器。
-- 聲音母帶（AAC 編碼後量測）、視覺報告 PNG、`docs/demos/` 示範圖與產生腳本、第六組 Skill。
+- 聲音母帶（AAC 編碼後量測）、視覺報告 PNG、`docs/demos/` 示範圖與產生腳本。
+- `ffmpeg` 選用套件；沒有 `ffprobe` 也能運作。沒有中文字型時，拉丁文字改用 Pillow 內建字型。
+- 企劃、timeline、報告、權利紀錄與收據都有 `schema_version`，較新的版本會明確拒讀。後端名稱、幀數與幀率規則集中在單一 registry，外來片段統一轉檔。
+- CI 在 Ubuntu、Windows、macOS 建置 wheel，於乾淨環境安裝後實跑 `doctor` 與示範片。
 
 變更
 
-- 凍結背景檢查預設開啟，上限 1 秒。真的固定機位鏡頭請用 `framecraft vqa --max-frozen-bg 0`，v1.0.x 能過的影片可能因此失敗。
+- 發行套件改名為 `framecraft-studio`，因為 PyPI 上的 `framecraft` 是別人的套件。匯入名稱與 `framecraft` 指令不變，另有同義指令 `framecraft-studio`。從舊名稱升級請先執行 `pip uninstall framecraft`。
+- `framecraft retention` 改名為 `framecraft structure`，模組 `viral_retention_gate` 改名為 `structure_gate`。舊名稱保留一版並顯示警告。
+- 音訊與影片長度差超過 0.1 秒會報錯 `AudioDurationMismatchError`，不再默默補靜音或截斷。純背景音樂請設 `audio_loop`。v1.0.x 能組裝的 timeline 可能因此失敗。
+- 凍結背景檢查預設開啟，上限 1 秒。真的固定機位鏡頭請標 `"camera": "locked"`，v1.0.x 能過的影片可能因此失敗。
 - README 拆成英文與繁體中文兩份。
 
 修正
@@ -47,16 +56,25 @@
 
 Added
 
-- `framecraft autopilot`: eight stages from brief to upload package, with two opening hooks, schedule and budget, engine routing, look, sound master, quality gates, rules and publishing. `--demo` runs offline on the CPU and makes two playable 9:16 films, visual reports and a package.
-- `framecraft publish`: checks and packages for six platforms. YouTube Shorts, TikTok, Instagram Reels and X can be sent through their official APIs; Bilibili and Xiaohongshu / Douyin get a package for upload by hand. The default is a check that sends nothing.
-- Frozen background detection, `detect_frozen_background`: fails a film whose subject moves in front of a still picture, and tolerates encoder pulses of up to 4 frames.
+- `framecraft autopilot`: eight stages from brief to upload package, with schedule and budget, engine routing, look, sound master, quality gates, rules and publishing. `--demo` runs offline on the CPU and makes one playable 9:16 film. `--ab` makes two variants with different hooks, each with its own sound master. `--template` only puts a title on the sample storyboard; it does not pass as a film about that subject and cannot be sent.
+- `framecraft publish`: checks and packages for six platforms. YouTube Shorts, TikTok, Instagram Reels and X can be sent through their official APIs; Bilibili and Xiaohongshu / Douyin get a package for upload by hand. The default is a check that sends nothing. TikTok counts as `published` only when the platform says so; after a timeout the status is `processing`. YouTube can renew its token from a refresh token.
+- Receipts per user, with locks: no second post from another folder, after a new encode or from two runs at once, and an interrupted upload can be followed up. Only `--force-republish` goes past them.
+- `provenance.json` and a rights gate: a commercial film is not published while the rights of any asset are `forbidden` or `unknown`.
+- `framecraft doctor`: finds the unrelated package of the same name and several OpenCV packages side by side, and checks FFmpeg, fonts, extras, Chromium, ComfyUI and whether tokens are set, without showing them.
+- Frozen background detection, `detect_frozen_background`: fails a film whose subject moves in front of a still picture, and tolerates encoder pulses of up to 4 frames. In a cut marked `"camera": "locked"` it only warns.
 - Text backings `edge_band` (film gradient) and `clean_shadow` (glow along the letters), `rise` motion, `punch` and `dip` transitions.
 - `procedural` backend: nebula, caustics, ribbons and point networks in NumPy, without a browser.
-- Sound master measured after AAC encoding, visual report PNG, pictures in `docs/demos/` with the script that makes them, and a sixth skill.
+- Sound master measured after AAC encoding, visual report PNG, and pictures in `docs/demos/` with the script that makes them.
+- An `ffmpeg` extra; `ffprobe` is no longer required. Without a CJK font, Latin text uses the font built into Pillow.
+- `schema_version` in briefs, timelines, reports, provenance and receipts; a newer version is refused by name. Backend names, frame rules and frame rates live in one registry, and clips from outside are converted to the film.
+- CI builds the wheel on Ubuntu, Windows and macOS, installs it in a clean environment and runs `doctor` and the demo.
 
 Changed
 
-- The frozen background check is on by default with a limit of 1 second. For a real locked-off shot use `framecraft vqa --max-frozen-bg 0`; a film that passed v1.0.x can fail here.
+- The distribution is now called `framecraft-studio`, because `framecraft` on PyPI belongs to somebody else. The import name and the `framecraft` command stay; `framecraft-studio` is a second name of the command. Coming from the old name, run `pip uninstall framecraft` first.
+- `framecraft retention` is now `framecraft structure`, and the module `viral_retention_gate` is `structure_gate`. The old names work for one more version and print a warning.
+- Sound that differs from the picture by more than 0.1 s raises `AudioDurationMismatchError` instead of being padded or cut in silence. Set `audio_loop` for plain background music. A timeline that v1.0.x assembled can fail here.
+- The frozen background check is on by default with a limit of 1 second. Mark a real locked-off shot with `"camera": "locked"`; a film that passed v1.0.x can fail here.
 - The README is now two files, English and Traditional Chinese.
 
 Fixed

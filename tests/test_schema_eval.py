@@ -43,6 +43,7 @@ def test_valid_series_and_prompt():
     (lambda e, d: e["shots"][1].update(characters=[]), "on-screen speakers"),
     (lambda e, d: d["episodes"].append(e), "duplicate episode"),
     (lambda e, d: e.update(mood="x"), "Extra inputs"),
+    (lambda e, d: e["shots"][0].update(backend="magic"), "unknown engine magic"),
 ])
 def test_structure_errors(fn, msg):
     with pytest.raises(ValidationError, match=msg):

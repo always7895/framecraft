@@ -15,35 +15,41 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from framecraft.media import Encoder, probe
 
 from .base import BackendError, JobSpec, RenderBackend, RenderResult, Strict
+from .registry import known_model, model
 
-# engine: size multiple, k in "k * n + 1 frames", default steps, default guidance, and per mode (pipeline class, repo, revision)
+# engine: default steps, default guidance, and per mode (pipeline class, repo, revision). Size and frame rules are in registry.py
 ENGINES = {
-    "wan": (16, 4, 50, 5.0, {
+    "wan": (50, 5.0, {
         "text": ("WanPipeline", "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "0fad780a534b6463e45facd96134c9f345acfa5b"),
         "start": ("WanImageToVideoPipeline", "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers", "b184e23a8a16b20f108f727c902e769e873ffc73"),
         "start_end": ("WanImageToVideoPipeline", "Wan-AI/Wan2.1-FLF2V-14B-720P-diffusers", "17c30769b1e0b5dcaa1799b117bf20a9c31f59d7")}),
-    "ltx": (32, 8, 40, 3.0, dict.fromkeys(("text", "start", "start_end"),
+    "ltx": (40, 3.0, dict.fromkeys(("text", "start", "start_end"),
         ("LTXConditionPipeline", "Lightricks/LTX-Video-0.9.5", "e58e28c39631af4d1468ee57a853764e11c1d37e"))),
-    "hunyuan": (16, 4, 50, 6.0, {
+    "hunyuan": (50, 6.0, {
         "text": ("HunyuanVideoPipeline", "hunyuanvideo-community/HunyuanVideo", "e8c2aaa66fe3742a32c11a6766aecbf07c56e773"),
         "start": ("HunyuanVideoImageToVideoPipeline", "hunyuanvideo-community/HunyuanVideo-I2V", "fb9d287ef02fe6d39f2e23df6dcec1294e6c28d2")}),
-    "cogvideox": (16, 4, 50, 6.0, {
+    "cogvideox": (50, 6.0, {
         "text": ("CogVideoXPipeline", "zai-org/CogVideoX-5b", "8fc5b281006c82b82d34fd2543d2f0ebb4e7e321"),
         "start": ("CogVideoXImageToVideoPipeline", "zai-org/CogVideoX-5b-I2V", "a6f0f4858a8395e7429d82493864ce92bf73af11")}),
 }
 
 
 class DiffusersParams(Strict):
-    engine: Literal["wan", "ltx", "hunyuan", "cogvideox"] = "wan"
+    engine: str = "wan"
     steps: int | None = Field(default=None, ge=1, le=200)
     guidance: float | None = Field(default=None, ge=0, le=30)
     offload: Literal["model", "sequential", "none", "cpu"] = "model"  # sequential: least VRAM, slowest. cpu: no GPU at all, very slow
     model: str = ""  # another repo id or a local folder with the same pipeline class
+
+    @field_validator("engine")
+    @classmethod
+    def _engine(cls, v):
+        return known_model("diffusers_local", v)
 
 
 def mode(job: JobSpec) -> str:
@@ -53,7 +59,7 @@ def mode(job: JobSpec) -> str:
 def recipe(job: JobSpec) -> dict:
     """Everything the render needs, as plain JSON. Pure function of the job."""
     p = DiffusersParams(**job.params)
-    _, _, steps, guidance, modes = ENGINES[p.engine]
+    steps, guidance, modes = ENGINES[p.engine]
     cls, repo, revision = modes[mode(job)]
     call = {"prompt": job.prompt, "negative_prompt": job.negative_prompt or None, "width": job.width, "height": job.height, "num_frames": job.num_frames,
             "num_inference_steps": p.steps or steps, "guidance_scale": guidance if p.guidance is None else p.guidance}
@@ -78,7 +84,8 @@ class DiffusersLocalBackend(RenderBackend):
             p = DiffusersParams(**job.params)
         except (ValueError, TypeError) as e:
             return [*out, str(e)]
-        grid, step, _, _, modes = ENGINES[p.engine]
+        family, modes = model("diffusers_local", {"engine": p.engine}), ENGINES[p.engine][-1]
+        grid, step = family.grid, family.step
         if not job.prompt.strip():
             out.append("prompt is empty")
         if job.width % grid or job.height % grid:
@@ -91,6 +98,9 @@ class DiffusersLocalBackend(RenderBackend):
 
     def command(self, job: JobSpec) -> list[str]:
         return [self.python, "-m", "framecraft.backends.diffusers_local", str(self.out_dir / f"{job.id}.job.json"), "--out", str(self.out_dir / f"{job.id}.mp4"), "--run"]
+
+    def workflow(self, job: JobSpec) -> dict:
+        return recipe(job)
 
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)

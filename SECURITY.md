@@ -14,7 +14,8 @@
 - 伺服器回傳的檔名不會當成路徑；工作 id 限制為安全字元。
 - Three.js 算圖時封鎖網路。
 - 發佈預設只做檢查與打包。要同時有 `--approve-publish`、環境變數中的權杖、全部檢查通過，才會連網。
-- 發佈時權杖與影片只送往程式內列出的官方網域；錯誤訊息會遮蔽權杖；`receipt.json` 防止重複發布。
+- 發佈時權杖與影片只送往程式內列出的官方網域；錯誤訊息會遮蔽權杖；使用者層級的 `receipts.json` 防止重複發布，內容只有平台、帳號代號、影片雜湊與貼文編號，沒有權杖。
+- `framecraft doctor` 只說權杖有沒有設定，從不顯示內容。YouTube refresh token 只送往 `oauth2.googleapis.com`。
 - 沒有任何瀏覽器自動化或繞過登入的發佈方式。
 - 模型回答視為不可信資料，必須通過格式檢查，且不能推翻規則。
 
@@ -36,7 +37,8 @@
 - File names from a server are never used as paths, and job ids are limited to safe characters.
 - The network is blocked while Three.js renders.
 - Publishing checks and packages by default. It contacts a platform only with `--approve-publish`, a token in the environment and all checks passed.
-- When publishing, the token and the film go only to official hosts listed in the code, error messages mask the token, and `receipt.json` stops a second post.
+- When publishing, the token and the film go only to official hosts listed in the code, error messages mask the token, and `receipts.json` in the user's state folder stops a second post. It holds platform, account name, film hash and post id, never a token.
+- `framecraft doctor` says whether a token is set and never shows it. The YouTube refresh token goes to `oauth2.googleapis.com` only.
 - Nothing publishes through browser automation or around a login.
 - Model answers are untrusted data. They must pass a format check and cannot overrule a rule.
 

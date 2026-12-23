@@ -1,13 +1,37 @@
 ---
 name: cloud-video-production
-description: Plan and render AI video shots with framecraft on Flow, Colab, remote or local ComfyUI, Diffusers or Blender, then schedule and assemble them. Use for start/end-frame video jobs, switching between cloud and local rendering, credit limits, or building a master from clips.
+description: Take a video from a brief to a checked upload package with framecraft, or plan and render single shots on Flow, Colab, ComfyUI, Diffusers or Blender. Use for a complete short video, an A/B pair of openings, start/end-frame jobs, credit limits, building a master from clips, or publishing to YouTube Shorts, TikTok, Instagram Reels, X, Bilibili, Xiaohongshu or Douyin.
 ---
 
 # Video production
 
 Plan first. `plan` is offline, free and lists every problem at once. `submit` spends time or credits: get approval for the job list before it.
 
-## Pick a backend
+## A whole film
+
+```bash
+framecraft doctor
+framecraft autopilot --demo --out out/demo
+framecraft autopilot examples/brief.json --ab --out out/orbit
+framecraft publish --video out/orbit/film_A.mp4 --platforms all --meta examples/publish_meta.json --out out/orbit/publish
+```
+
+1. Copy `examples/brief.json`. Write picture and cause for each shot. With two hooks change one thing between them. `--template` only puts a title on sample material; it is not a film about that subject.
+2. Run without `--submit` first. It plans, checks the budget and renders CPU shots only.
+3. WAITING names the missing clip. Run again with `--submit`, or put the clip there, then repeat the command. Go on from `brief.json` in the output folder: it holds the shot ids.
+4. FAIL has an `error_code` and a reason. Fix the brief or the shot, not the threshold.
+5. RIGHTS_BLOCKED: ask the person about the licence of each named asset and enter it in `assets`. Never write `allowed` on a guess.
+6. Watch the film at full size with sound.
+
+## Publishing
+
+- Never add `--approve-publish`, `--confirm-rights` or `--force-republish` on your own. A person who watched the film has to ask for it.
+- Never ask for a token in chat and never write one to a file. The person sets the environment variable.
+- `processing`: repeat the command later, it only asks. `unknown` or `already_sent`: look at the account first.
+- Bilibili, Xiaohongshu and Douyin: hand over the package. Do not automate a login page.
+- Set `made_with_ai`, `paid_partnership` and `own_brand` to what is true. Do not promise views.
+
+## Pick a backend for one shot
 
 | Need | Backend |
 |---|---|
@@ -17,7 +41,7 @@ Plan first. `plan` is offline, free and lists every problem at once. `submit` sp
 | GPU in this machine | comfy_local or diffusers_local |
 | Exact 3D product or object | colab or blender_local, same job file |
 
-## Steps
+## Single shots
 
 ```bash
 framecraft backends
@@ -31,7 +55,7 @@ framecraft assemble timeline.json --out master.mp4
 
 1. Lock frames by hash; paste the output into `frames` of the job.
 2. Prompt = subject, one motion, its physical cause, camera, light. One motion per shot.
-3. Engine in `params.engine`: wan (4n+1 frames, size multiple of 16), ltx (8n+1, multiple of 32), cogvideox (4n+1, start frame only in Diffusers).
+3. Engine in `params.engine`: wan (4n+1 frames, size multiple of 16), ltx (8n+1, multiple of 32), cogvideox (4n+1, start frame only in Diffusers). Autopilot applies these rules itself.
 4. Several jobs: build `Task` objects, then `schedule()` and `verify_schedule()` from `framecraft/orchestration/cpm_dag.py`.
 5. View every frame of a take at full size before choosing the trim. Good motion often sits outside the planned range.
 6. Assemble. Cuts must cover the film without gaps, and no source frame is used twice.

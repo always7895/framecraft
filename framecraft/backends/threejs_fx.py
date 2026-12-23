@@ -166,7 +166,7 @@ def renderer(spec: SceneSpec):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as e:
-        raise BackendError('install the renderer: pip install "framecraft[render]" && playwright install chromium') from e
+        raise BackendError('install the renderer: pip install "framecraft-studio[render]" && playwright install chromium') from e
     if errors := spec.subject.errors():
         raise BackendError("; ".join(errors))
     origin, p = "http://engine.invalid/", spec.resolve()
@@ -229,6 +229,9 @@ class ThreeJsBackend(RenderBackend):
         except (ValueError, TypeError) as e:
             out.append(str(e))
         return out
+
+    def workflow(self, job: JobSpec) -> list[str]:
+        return [sha256_file(WEB / f) for f in ("scene_engine.html", "shaders.js")]
 
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)

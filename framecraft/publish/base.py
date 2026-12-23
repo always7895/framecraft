@@ -6,6 +6,7 @@ a platform without a usable public API gets a hand-upload package instead.
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
@@ -24,6 +25,9 @@ from pydantic import Field, model_validator
 from framecraft.backends.base import Strict
 from framecraft.backends.comfy_remote import _NoRedirect
 from framecraft.media import atomic_write_json, probe, sha256_file
+from framecraft.schema.provenance import Provenance
+
+from .receipts import Receipt, Receipts
 
 
 class PublishError(RuntimeError):
@@ -95,9 +99,10 @@ class Row(Strict):
 
 class PublishResult(Strict):
     platform: str
-    status: Literal["dry_run", "package_only", "blocked", "drafted", "published", "failed", "unknown", "already_sent"]
+    status: Literal["dry_run", "package_only", "blocked", "processing", "drafted", "published", "failed", "unknown", "already_sent"]
     detail: str = ""
     post_id: str = ""
+    remote_id: str = ""  # the platform's id of the upload; the same command asks about it again
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
@@ -137,11 +142,15 @@ class SocialPublisher(ABC):
     fps: tuple[float, float] = (23, 60)
     public_only = False             # the API has no private or draft option
     hosts: tuple[str, ...] = ()     # the token and the film go to these hosts only
+    account_env = ""                # variable that names the account in receipts
+    refresh = "not supported: replace the token by hand when it expires"
     note = ""
 
     def __init__(self, http: Callable = https, sleep: Callable[[float], None] = time.sleep):
         self._http, self._sleep = http, sleep
         self._final = False         # the request that makes the post exist has been sent
+        self._note: Callable[..., None] = lambda **changes: None  # writes to the receipt while a film is being sent
+        self._secrets: list[str] = []  # values that came from a platform and must not be shown
 
     # ---------- offline ----------
     @property
@@ -150,6 +159,14 @@ class SocialPublisher(ABC):
 
     def missing_env(self) -> list[str]:
         return [e for e in self.env if not os.environ.get(e)]
+
+    @property
+    def account_id(self) -> str:
+        """Without the variable every film counts as sent to the same account, which can only stop a post, never repeat one."""
+        return os.environ.get(self.account_env) or "default"
+
+    def token(self) -> str:
+        return os.environ[self.env[0]]
 
     def precheck(self, f: dict, meta: Meta) -> list[Row]:
         """Film and text against this platform. f comes from facts()."""
@@ -181,35 +198,49 @@ class SocialPublisher(ABC):
         host = urllib.parse.urlsplit(url).hostname or ""
         if not any(host == h or h.startswith(".") and host.endswith(h) for h in self.hosts):
             raise PublishError(f"refused to contact {host or 'an empty address'}")
-        headers = {"Authorization": f"{auth} {os.environ[self.env[0]]}", **(headers or {})} if auth else dict(headers or {})
+        headers = {"Authorization": f"{auth} {self.token()}", **(headers or {})} if auth else dict(headers or {})
         if isinstance(body, dict):
             body, headers["Content-Type"] = json.dumps(body, ensure_ascii=False).encode(), "application/json; charset=UTF-8"
-        self._final = self._final or final
+        if final and not self._final:
+            self._final = True
+            self._note(final_sent=True)
         status, got, raw = self._http(method, url, headers, body)
         try:
             return status, got, json.loads(raw) if raw else {}
         except ValueError:
             return status, got, {}
 
-    def send(self, video: Path, meta: Meta, f: dict) -> tuple[str, str]:
-        """Upload and post. Returns (status, post id)."""
+    def send(self, video: Path, meta: Meta, f: dict) -> tuple[str, str, str]:
+        """Upload and post. Returns (status, post id, detail). Calls self._note(remote_id=...) as soon as the platform names the upload."""
         raise PublishError(f"{self.title} has no direct upload here")
 
+    def check(self, remote_id: str) -> tuple[str, str, str]:
+        """Ask what became of an upload: (status, post id, detail). "unknown" when the platform does not tell."""
+        return "unknown", "", "this platform does not report on an upload"
+
     def _clean(self, text: str) -> str:
-        for e in self.env:
-            if v := os.environ.get(e):
+        for v in (*self._secrets, *(os.environ.get(e) for e in self.env)):
+            if v:
                 text = text.replace(v, "***")
         return text
 
-    def publish(self, video, meta: Meta, folder, *, f: dict | None = None, dry_run: bool | None = None, approve_publish: bool = False) -> PublishResult:
+    def publish(self, video, meta: Meta, folder, *, f: dict | None = None, dry_run: bool | None = None, approve_publish: bool = False,
+                provenance: Provenance | None = None, rights_confirmed: bool = False, brief_id: str = "", variant: str = "",
+                force_republish: bool = False, receipts: Receipts | None = None) -> PublishResult:
         """Write the package for this platform into `folder` and, only when approved, send it.
 
-        dry_run defaults to True unless approve_publish is given; an explicit dry_run=True always wins. receipt.json records what was
-        sent, so running the same command twice does not post twice."""
+        dry_run defaults to True unless approve_publish is given; an explicit dry_run=True always wins.
+
+        Rights: with a provenance record, a commercial film is blocked while any asset is forbidden or unknown. Without one, sending needs
+        rights_confirmed, the word of a person. Receipts are kept per user, so the same film, or another encode of the same brief and
+        variant, is not posted twice; force_republish goes past them. A second call also asks the platform about an unfinished upload."""
         video, folder, meta = Path(video), Path(folder), meta.on(self.name)
         f = f or facts(video)
         folder.mkdir(parents=True, exist_ok=True)
-        rows = self.precheck(f, meta)
+        rows, sending = self.precheck(f, meta), approve_publish and not dry_run
+        problems = provenance.problems(f["sha256"]) if provenance else [] if rights_confirmed else ["no provenance.json"]
+        rows.append(Row(check="rights", value="; ".join(problems) or "declared" if provenance else problems[0] if problems else "confirmed by you",
+                        limit="every asset cleared for the intended use", ok=not problems, level="error" if provenance or sending and self.direct else "warning"))
         errors = tuple(f"{r.check}: {r.value}, limit {r.limit}" for r in rows if not r.ok and r.level == "error")
         warnings = tuple(f"{r.check}: {r.value}, limit {r.limit}" for r in rows if not r.ok and r.level == "warning")
         atomic_write_json(folder / "precheck.json", {"platform": self.name, "verdict": "FAIL" if errors else "PASS", "note": self.note, "film": f,
@@ -219,12 +250,12 @@ class SocialPublisher(ABC):
                                                  "localizations": {k: v.model_dump(exclude_none=True) for k, v in meta.localizations.items()}})
         (folder / "post.md").write_text(self.sheet(meta, rows), encoding="utf-8", newline="\n")
 
-        def result(status, detail="", post_id=""):
-            return PublishResult(platform=self.name, status=status, detail=detail, post_id=post_id, errors=errors, warnings=warnings)
+        def result(status, detail="", post_id="", remote_id=""):
+            return PublishResult(platform=self.name, status=status, detail=detail, post_id=post_id, remote_id=remote_id, errors=errors, warnings=warnings)
 
         if errors:
             return result("blocked", "fix the errors first")
-        if dry_run or not approve_publish:
+        if not sending:
             return result("dry_run", "nothing was sent")
         if not self.direct:
             return result("package_only", self.note)
@@ -232,28 +263,54 @@ class SocialPublisher(ABC):
             return result("package_only", f"not sent: set {', '.join(missing)}")
         if self.public_only and meta.privacy != "public":
             return result("blocked", f'{self.title} can only post publicly; set "privacy": "public" to confirm that')
-        receipt = folder / "receipt.json"
-        old = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
-        if old.get("sha256") == f["sha256"] and old.get("status") in ("drafted", "published", "sending", "unknown"):
-            return result("already_sent", f"receipt.json says {old['status']}; check the account, then delete the receipt to send again", old.get("post_id", ""))
+        return self._send_once(video, meta, f, result, receipts or Receipts(), force_republish,
+                               Receipt(platform=self.name, account_id=self.account_id, sha256=f["sha256"], brief_id=brief_id, variant=variant))
 
-        def note(status, post_id="", detail=""):
-            atomic_write_json(receipt, {"platform": self.name, "sha256": f["sha256"], "status": status, "post_id": post_id, "detail": detail, "time": int(time.time())})
+    def _send_once(self, video: Path, meta: Meta, f: dict, result: Callable, book: Receipts, force: bool, new: Receipt) -> PublishResult:
+        busy = "another process is sending this film right now"
+        with book.sending(new.key) as mine:
+            if not mine:
+                return result("already_sent", busy)
+            while old := book.claim(new, force=force):
+                with book.sending(old.key) if old.key != new.key else contextlib.nullcontext(True) as idle:
+                    if not idle:
+                        return result("already_sent", busy)
+                    if old.status != "sending" or old.final_sent:
+                        return self._follow_up(old, book, result)
+                    # an earlier run died before the request that creates the post
+                    book.update(old.key, status="failed", detail="interrupted before anything was posted")
+            self._final, self._note = False, lambda **changes: book.update(new.key, **changes)
 
-        def record(status, post_id="", detail=""):
-            note(status, post_id, detail)
-            return result(status, detail, post_id)
+            def record(status, post_id="", detail=""):
+                self._note(status=status, post_id=post_id, detail=detail)
+                return result(status, detail, post_id, book.read()[new.key].remote_id)
 
-        note("sending")
-        self._final = False
-        try:
-            return record(*self.send(video, meta, f))
-        except OutcomeUnknown as e:
-            return record("unknown" if self._final else "failed", detail=self._clean(str(e)))
-        except (PublishError, KeyError, TypeError, OSError) as e:
-            # an unusable answer after the last request does not prove that nothing was posted
-            refused = isinstance(e, PublishError)
-            return record("failed" if refused or not self._final else "unknown", detail=self._clean(f"{type(e).__name__}: {e}"))
+            try:
+                return record(*self.send(video, meta, f))
+            except OutcomeUnknown as e:
+                return record("unknown" if self._final else "failed", detail=self._clean(str(e)))
+            except (PublishError, KeyError, TypeError, OSError) as e:
+                # an unusable answer after the last request does not prove that nothing was posted
+                refused = isinstance(e, PublishError)
+                return record("failed" if refused or not self._final else "unknown", detail=self._clean(f"{type(e).__name__}: {e}"))
+            finally:
+                self._note = lambda **changes: None
+
+    def _follow_up(self, old: Receipt, book: Receipts, result: Callable) -> PublishResult:
+        """This film has a receipt. Nothing is sent; an open one is brought up to date first."""
+        again = "use --force-republish to post it again on purpose"
+        if old.status in ("drafted", "published"):
+            return result("already_sent", f"the receipt says {old.status}; {again}", old.post_id, old.remote_id)
+        status, post_id, detail = "unknown", old.post_id, ""
+        if old.remote_id:
+            try:
+                status, post_id, detail = self.check(old.remote_id)
+            except (PublishError, KeyError, TypeError, OSError) as e:
+                detail = self._clean(f"{type(e).__name__}: {e}")
+        if status == "unknown":
+            return result("unknown", f"not sent again: the receipt says {old.status}; look at the account, then {again}. {detail}".strip(), post_id, old.remote_id)
+        book.update(old.key, status=status, post_id=post_id, detail=detail)
+        return result(status, detail or f"the earlier upload is now {status}", post_id, old.remote_id)
 
     def sheet(self, meta: Meta, rows: Sequence[Row]) -> str:
         """post.md: text to paste by hand, in every language, plus the checks."""

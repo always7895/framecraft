@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import urllib.parse
 
 from .base import Meta, PublishError, Row, SocialPublisher
 
@@ -20,11 +21,35 @@ def _length(check: str, text: str, limit: int, level="error", *, empty_ok: bool 
 class YouTubeShorts(SocialPublisher):
     """YouTube Data API v3, videos.insert with a resumable session. There is no Shorts flag: YouTube decides from shape and length."""
     name, title = "youtube_shorts", "YouTube Shorts"
-    env = ("FRAMECRAFT_YOUTUBE_TOKEN",)  # scope youtube.upload
+    env = ("FRAMECRAFT_YOUTUBE_TOKEN",)  # scope youtube.upload; valid for about an hour
+    refresh_env = ("YOUTUBE_REFRESH_TOKEN", "YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET")  # used instead when all three are set
+    account_env = "FRAMECRAFT_YOUTUBE_ACCOUNT"
+    refresh = "supported with YOUTUBE_REFRESH_TOKEN, YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET"
     max_s, fps = 60, (23, 60)
-    hosts = ("www.googleapis.com",)
+    hosts = ("www.googleapis.com", "oauth2.googleapis.com")
     note = "YouTube accepts Shorts up to 180 s; this profile stays at 60 s. Google may lock uploads from unverified API projects to private."
     URL = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status"
+    TOKEN_URL = "https://oauth2.googleapis.com/token"
+
+    def _refreshable(self) -> bool:
+        return all(os.environ.get(e) for e in self.refresh_env)
+
+    def missing_env(self):
+        return [] if self._refreshable() else super().missing_env()
+
+    def token(self):
+        if not self._refreshable():
+            return super().token()
+        if not self._secrets:
+            token, client, secret = (os.environ[e] for e in self.refresh_env)
+            self._secrets = [token, secret]
+            form = urllib.parse.urlencode({"grant_type": "refresh_token", "refresh_token": token, "client_id": client, "client_secret": secret}).encode()
+            got = self._call("POST", self.TOKEN_URL, {"Content-Type": "application/x-www-form-urlencoded"}, form, auth="")[2]
+            if not got.get("access_token"):
+                self._secrets = []
+                raise PublishError("Google returned no access token")
+            self._secrets.append(got["access_token"])
+        return self._secrets[-1]
 
     def text_rows(self, meta):
         tags = sum(len(t) + 2 * (" " in t) for t in meta.tags) + max(0, len(meta.tags) - 1)
@@ -46,13 +71,16 @@ class YouTubeShorts(SocialPublisher):
         _, head, _ = self._call("POST", url, {"X-Upload-Content-Type": "video/mp4", "X-Upload-Content-Length": str(f["bytes"])}, self.request(meta, f))
         # shortcut: one PUT without resume, fine for a 60 s film; send chunks if longer films are ever allowed
         _, _, got = self._call("PUT", head.get("location", ""), {"Content-Type": "video/mp4"}, video.read_bytes(), final=True)
-        return "published", got["id"]
+        self._note(remote_id=got["id"])
+        return "published", got["id"], ""
 
 
 class TikTok(SocialPublisher):
     """Content Posting API v2. mode=draft goes to the creator's inbox (scope video.upload), mode=direct posts (scope video.publish)."""
     name, title = "tiktok", "TikTok"
     env = ("FRAMECRAFT_TIKTOK_TOKEN",)
+    account_env = "FRAMECRAFT_TIKTOK_ACCOUNT"
+    polls, poll_s = 60, 5  # five minutes; TikTok allows 30 status requests per minute
     max_s = 600
     max_bytes = 4096 * MB
     hosts = ("open.tiktokapis.com", ".tiktokapis.com")
@@ -88,6 +116,7 @@ class TikTok(SocialPublisher):
             if f["duration_s"] > creator["max_video_post_duration_sec"]:
                 raise PublishError(f"this account allows {creator['max_video_post_duration_sec']} s")
         start = self._data(self._call("POST", self.API + ("video/init/" if meta.mode == "direct" else "inbox/video/init/"), body=body)[2])
+        self._note(remote_id=start["publish_id"])
         info, size = body["source_info"], f["bytes"]
         with open(video, "rb") as fh:
             for i in range(info["total_chunk_count"]):
@@ -95,13 +124,35 @@ class TikTok(SocialPublisher):
                 data = fh.read() if last else fh.read(info["chunk_size"])
                 at = i * info["chunk_size"]
                 self._call("PUT", start["upload_url"], {"Content-Type": "video/mp4", "Content-Range": f"bytes {at}-{at + len(data) - 1}/{size}"}, data, final=last, auth="")
-        return ("published" if meta.mode == "direct" else "drafted"), start["publish_id"]
+        # an upload is not a post yet: TikTok still processes the film and may refuse it
+        for _ in range(self.polls):
+            self._sleep(self.poll_s)
+            try:
+                status, post_id, detail = self.check(start["publish_id"])
+            except (PublishError, KeyError, TypeError):
+                continue  # a question that failed says nothing about the post
+            if status != "processing":
+                return status, post_id, detail
+        return "processing", "", "TikTok is still processing the film; run the same command again to ask, it will not be sent twice"
+
+    def check(self, remote_id):
+        got = self._data(self._call("POST", self.API + "status/fetch/", body={"publish_id": remote_id})[2])
+        state = got["status"]
+        if state == "PUBLISH_COMPLETE":
+            ids = got.get("publicaly_available_post_id") or []  # spelled like this in the API; empty for posts that are not public
+            return "published", str(ids[0]) if ids else "", ""
+        if state == "SEND_TO_USER_INBOX":
+            return "drafted", "", "open the TikTok app to finish the draft"
+        if state == "FAILED":
+            return "failed", "", f"TikTok refused the film: {got.get('fail_reason', 'no reason given')}"
+        return "processing", "", f"TikTok says {state}"
 
 
 class InstagramReels(SocialPublisher):
     """Instagram Graph API: REELS container, resumable upload, wait, media_publish. Needs a professional account."""
     name, title = "instagram_reels", "Instagram Reels"
     env = ("FRAMECRAFT_INSTAGRAM_TOKEN", "FRAMECRAFT_INSTAGRAM_USER_ID")
+    account_env = "FRAMECRAFT_INSTAGRAM_USER_ID"
     max_s, min_s, max_bytes = 90, 3, 300 * MB
     hosts = ("graph.facebook.com", "rupload.facebook.com")
     public_only = True
@@ -121,21 +172,30 @@ class InstagramReels(SocialPublisher):
         if not re.fullmatch(r"\d+", user):
             raise PublishError(f"{self.env[1]} must be a number")
         box = self._call("POST", f"{self.API}{user}/media", body=self.request(meta, f))[2]
+        self._note(remote_id=box["id"])
         self._call("POST", box["uri"], {"offset": "0", "file_size": str(f["bytes"])}, video.read_bytes(), auth="OAuth")
         for _ in range(30):
             state = self._call("GET", f"{self.API}{box['id']}?fields=status_code")[2].get("status_code")
             if state == "FINISHED":
-                return "published", self._call("POST", f"{self.API}{user}/media_publish", body={"creation_id": box["id"]}, final=True)[2]["id"]
+                return "published", self._call("POST", f"{self.API}{user}/media_publish", body={"creation_id": box["id"]}, final=True)[2]["id"], ""
             if state in ("ERROR", "EXPIRED"):
                 raise PublishError(f"container {state}")
             self._sleep(10)
         raise PublishError("Instagram is still processing the upload; nothing was posted")
+
+    def check(self, remote_id):
+        """Only asked after media_publish was sent. A container that is merely FINISHED may still be on its way."""
+        state = self._call("GET", f"{self.API}{remote_id}?fields=status_code")[2].get("status_code")
+        if state in ("ERROR", "EXPIRED"):
+            return "failed", "", f"container {state}"
+        return ("published", "", "") if state == "PUBLISHED" else ("unknown", "", f"Instagram says {state}")
 
 
 class XVideo(SocialPublisher):
     """X API v2: chunked media upload, then a post. OAuth 2.0 user token with tweet.write, users.read and media.write."""
     name, title = "x_video", "X"
     env = ("FRAMECRAFT_X_TOKEN",)
+    account_env = "FRAMECRAFT_X_ACCOUNT"
     max_s, fps = 140, (1, 60)
     hosts = ("api.x.com",)
     public_only = True
@@ -165,6 +225,7 @@ class XVideo(SocialPublisher):
         media = self._call("POST", f"{up}/initialize", body={"media_type": "video/mp4", "media_category": "tweet_video", "total_bytes": f["bytes"]})[2]["data"]["id"]
         if not re.fullmatch(r"\w+", media):
             raise PublishError("X returned an unusable media id")
+        self._note(remote_id=media)
         edge = "framecraft-" + f["sha256"][:32]
         with open(video, "rb") as fh:
             i = 0
@@ -178,7 +239,8 @@ class XVideo(SocialPublisher):
         for _ in range(120):
             if not info or info["state"] == "succeeded":
                 got = self._call("POST", self.API + "tweets", body={**self.request(meta, f), "media": {"media_ids": [media]}}, final=True)[2]
-                return "published", got["data"]["id"]
+                self._note(remote_id=got["data"]["id"])
+                return "published", got["data"]["id"], ""
             if info["state"] == "failed":
                 raise PublishError(f"X could not process the film: {info.get('error')}")
             self._sleep(min(30, info.get("check_after_secs", 5)))

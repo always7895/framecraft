@@ -9,14 +9,15 @@ from conftest import ROOT
 import framecraft
 from framecraft import cli
 from framecraft.backends import JobSpec
+from framecraft.backends.registry import BACKENDS, backend
 from framecraft.media import write_image
 
 
 def test_backends_lists_every_backend(capsys):
     assert cli.main(["backends"]) == 0
-    assert set(json.loads(capsys.readouterr().out)) == set(cli.BACKENDS)
-    for name in cli.BACKENDS:
-        assert cli.backend(name, ROOT / "out").name == name
+    assert set(json.loads(capsys.readouterr().out)) == set(BACKENDS)
+    for name in BACKENDS:
+        assert backend(name, ROOT / "out").name == name
 
 
 def test_lock_then_plan(tmp_path, capsys):
@@ -48,7 +49,8 @@ def test_tools_are_reachable(capsys):
 def test_version_is_the_same_everywhere():
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     release = json.loads((ROOT / "GITHUB_METADATA_BILINGUAL.json").read_text(encoding="utf-8"))["release"]
-    assert meta["name"] == "framecraft" and meta["version"] == framecraft.__version__ == release["tag"].removeprefix("v")
+    assert meta["name"] == "framecraft-studio" and set(meta["scripts"]) == {"framecraft", "framecraft-studio"} and len(set(meta["scripts"].values())) == 1
+    assert "publish" not in meta["optional-dependencies"] and meta["version"] == framecraft.__version__ == release["tag"].removeprefix("v")
     assert f"v{meta['version']}" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
 
@@ -68,13 +70,13 @@ def test_skill_is_short_and_every_command_exists(path):
     used = re.findall(r"^framecraft (\S+)", text, re.M)
     assert used and set(used) <= known
     for flag_line in re.findall(r"^framecraft (?:plan|submit) (\S+)", text, re.M):
-        assert flag_line in cli.BACKENDS
+        assert flag_line in BACKENDS
     for rel in re.findall(r"`((?:framecraft|examples|tools)/[\w./]+)`", text):
         assert (ROOT / rel).exists(), rel
 
 
 def test_docs_are_bilingual_and_links_resolve():
-    assert len(list((ROOT / "skills").glob("*/SKILL.md"))) == 6
+    assert len(list((ROOT / "skills").glob("*/SKILL.md"))) == 5
     for name in ("README.md", "README.zh-TW.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "docs/SKILLS_SHOWCASE.md", "docs/COMPARISON.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
         if not name.startswith("README"):
@@ -90,7 +92,11 @@ def test_job_examples_validate():
 
 def test_readme_languages_match():
     en, zh = ((ROOT / n).read_text(encoding="utf-8") for n in ("README.md", "README.zh-TW.md"))
-    assert "README.zh-TW.md" in en and "README.md" in zh
+    assert "README.zh-TW.md" in en.splitlines()[0] and "README.md" in zh.splitlines()[0]
+    assert not re.search("[\u3000-\u9fff]", en), "README.md is English only"
+    for text in (en, zh):
+        assert "pip install framecraft-studio" in text and "uvx framecraft-studio" in text and "[mcp]" not in text
+        assert text.index("pip install framecraft`") < text.index("## ")  # the warning about the other package comes first
     assert re.findall(r"^#+ ", en, re.M) == re.findall(r"^#+ ", zh, re.M) and re.findall(r"^framecraft .*?(?=  |$)", en, re.M) == re.findall(r"^framecraft .*?(?=  |$)", zh, re.M)
     assert re.findall(r"!\[.*?\]\((.*?)\)", en) == re.findall(r"!\[.*?\]\((.*?)\)", zh)
 

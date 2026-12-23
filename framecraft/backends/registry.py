@@ -1,0 +1,110 @@
+"""The one list of backends: where they run, what they need and what they can deliver. Names in briefs, storyboards and jobs are checked here.
+
+Importing this module loads no backend. To add your own, put a Backend into BACKENDS before you load a brief.
+"""
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import os
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from framecraft.media import find_tool
+
+Use = Literal["allowed", "forbidden", "unknown"]
+
+
+@dataclass(frozen=True)
+class Model:
+    """A video model family. grid: width and height are multiples of it. step: it renders step * n + 1 frames."""
+    grid: int
+    step: int
+    license_id: str = ""
+    license_url: str = ""
+    commercial_use: Use = "unknown"  # of the default weights. unknown: read the model card and declare it in the brief
+
+
+_WAN = Model(16, 4, "Apache-2.0", "https://huggingface.co/Wan-AI", "allowed")
+_COMFY = {"wan": _WAN, "ltx": Model(32, 8), "cogvideox": Model(16, 4)}
+
+
+@dataclass(frozen=True)
+class Backend:
+    module: str
+    cls: str
+    runs: str
+    needs: str
+    lane: str = ""          # jobs in the same lane wait for each other; empty: its own lane
+    estimate_s: int = 60    # planning value for one shot, not a measurement
+    free: bool = False      # runs on this CPU without asking
+    fps: tuple[int, ...] = ()  # frame rates it can deliver; empty: any, because we encode its frames ourselves
+    models: dict[str, Model] = field(default_factory=dict)  # for kind video; the first one is the default of params.engine
+    commercial_use: Use = "unknown"  # of its output when no model is involved
+
+
+BACKENDS: dict[str, Backend] = {
+    "flow": Backend("flow", "FlowBackend", "cloud", "your own FlowTransport, from Python", estimate_s=180, fps=(24,)),
+    "colab": Backend("colab", "ColabBackend", "cloud", "a Google account", estimate_s=1200, models={"wan": _WAN}, commercial_use="allowed"),
+    "comfy_remote": Backend("comfy_remote", "ComfyRemoteBackend", "cloud", "FRAMECRAFT_COMFY_URL", estimate_s=420, models=_COMFY),
+    "comfy_local": Backend("comfy_local", "ComfyLocalBackend", "local", "a running ComfyUI", "local_gpu", 600, models=_COMFY),
+    "diffusers_local": Backend("diffusers_local", "DiffusersLocalBackend", "local", "torch and diffusers", "local_gpu", 900,
+                               models={**_COMFY, "hunyuan": Model(16, 4)}),
+    "blender_local": Backend("blender_local", "BlenderLocalBackend", "local", "Blender", "local", 1800, commercial_use="allowed"),
+    "threejs": Backend("threejs_fx", "ThreeJsBackend", "local CPU", "playwright and ffmpeg", free=True, commercial_use="allowed"),
+    "manim": Backend("manim_fx", "ManimBackend", "local CPU", "manim", "local", 45, free=True, commercial_use="allowed"),
+    "procedural": Backend("procedural", "ProceduralBackend", "local CPU", "nothing beyond ffmpeg", "local", 5, free=True, commercial_use="allowed"),
+}
+SOURCE = "source"  # not a backend: the shot is a finished clip that somebody provided
+
+
+def known(name: str, *extra: str) -> str:
+    """Return the name, or raise ValueError with the choices."""
+    if name not in BACKENDS and name not in extra:
+        raise ValueError(f"unknown engine {name}; choose {', '.join([*extra, *BACKENDS])}")
+    return name
+
+
+def known_model(backend: str, name: str) -> str:
+    if name not in BACKENDS[backend].models:
+        raise ValueError(f"unknown engine {name} for {backend}; choose {', '.join(BACKENDS[backend].models)}")
+    return name
+
+
+def model(backend: str, params: dict) -> Model | None:
+    """The model family a video job uses, or None when the backend has none or the name is unknown."""
+    models = BACKENDS[backend].models
+    return models.get(params.get("engine", next(iter(models), "")))
+
+
+def native(backend: str, kind: str, params: dict, frames: int, fps: int) -> tuple[int, int]:
+    """(num_frames, fps) to ask for so that at least `frames` frames at `fps` can be cut from the result."""
+    rates = BACKENDS[backend].fps
+    rate = fps if not rates or fps in rates else min(rates, key=lambda r: abs(r - fps))
+    need = -(-frames * rate // fps)
+    family = model(backend, params) if kind == "video" else None
+    step = family.step if family else 1
+    return (need + step - 2) // step * step + 1 if step > 1 else need, rate
+
+
+def ready(name: str) -> bool | None:
+    """True or False when it can be checked without the network, else None."""
+    module = {"threejs": "playwright", "manim": "manim", "diffusers_local": "diffusers"}.get(name)
+    if module:
+        return importlib.util.find_spec(module) is not None
+    if name == "procedural":
+        return find_tool("ffmpeg") is not None
+    if name == "blender_local":
+        return bool(os.environ.get("FRAMECRAFT_BLENDER") or shutil.which("blender"))
+    return bool(os.environ.get("FRAMECRAFT_COMFY_URL")) if name == "comfy_remote" else None
+
+
+def backend(name: str, out: Path):
+    known(name)
+    cls = getattr(importlib.import_module(f"framecraft.backends.{BACKENDS[name].module}"), BACKENDS[name].cls)
+    if name == "flow":
+        from framecraft.backends.flow import FlowGate
+        return cls(FlowGate(out / "flow_state.json"))
+    return cls(out)

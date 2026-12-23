@@ -71,6 +71,10 @@ class ColabBackend(RenderBackend):
             out.append("the Colab notebook runs the default Wan or FLUX models only")
         return out
 
+    def workflow(self, job: JobSpec) -> dict:
+        nb = json.loads((BLENDER if job.kind == "scene3d" else COMFY).read_text(encoding="utf-8"))
+        return {"cells": [c["source"] for c in nb["cells"]], "job": job_document(job)}
+
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)
         return RenderResult(job_id=job.id, backend=self.name, status="planned", metadata={"job": job_document(job)})

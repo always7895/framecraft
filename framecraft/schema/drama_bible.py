@@ -8,9 +8,10 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from framecraft.backends.base import SAFE_ID, Strict
+from framecraft.backends.registry import SOURCE, known
 from framecraft.qa.declarative_eval import Suite
 
 
@@ -37,7 +38,7 @@ class ShotSpec(Strict):
     id: str = Field(pattern=SAFE_ID)
     first: int = Field(ge=0)
     last: int = Field(ge=0)  # inclusive
-    backend: Literal["flow", "colab", "comfy_remote", "threejs", "comfy_local", "diffusers_local", "blender_local", "manim", "procedural"]
+    backend: str  # a name from framecraft.backends.registry, or "source" for a finished clip
     scene: str = Field(min_length=1)
     picture: str = Field(min_length=1)
     cause: str = Field(min_length=1)  # what physically drives the motion
@@ -45,6 +46,11 @@ class ShotSpec(Strict):
     product: str | None = None
     dialogue: tuple[DialogueLine, ...] = ()
     card: str = ""
+
+    @field_validator("backend")
+    @classmethod
+    def _backend(cls, v):
+        return known(v, SOURCE)
 
     @property
     def frames(self) -> int:

@@ -7,12 +7,12 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
 from framecraft.media import decode, write_image
-from framecraft.post.master_assembler import MIN_CONTRAST, find_font
+from framecraft.post.master_assembler import MIN_CONTRAST, load_font
 
-from .viral_retention_gate import motion
+from .structure_gate import motion
 from .vqa_gate import SMALL, Thresholds
 
 BG, PANEL, INK, DIM, LINE = "#0C1117", "#151C25", "#F1F5F9", "#9AA8B8", "#2A3644"
@@ -24,12 +24,12 @@ def _panel(d: ImageDraw.ImageDraw, box, title: str, font) -> None:
     d.text((box[0] + 24, box[1] + 18), title, font=font(24), fill=INK)
 
 
-def draw(video, vqa: dict, retention: dict | None, out, *, title: str = "", limits: Thresholds | None = None) -> Path:
-    """vqa: vqa_gate.run_gate(). retention: viral_retention_gate.run_gate() or None."""
-    limits, path = limits or Thresholds(), find_font()
+def draw(video, vqa: dict, structure: dict | None, out, *, title: str = "", limits: Thresholds | None = None) -> Path:
+    """vqa: vqa_gate.run_gate(). structure: structure_gate.run_gate() or None."""
+    limits = limits or Thresholds()
 
     def font(size):
-        return ImageFont.truetype(path, size)
+        return load_font(title, size)
 
     n, fps, tall = vqa["frames"], int(vqa["fps"].split("/")[0]) / int(vqa["fps"].split("/")[1]), vqa["width"] <= vqa["height"]
     small = SMALL if tall else SMALL[::-1]
@@ -37,7 +37,8 @@ def draw(video, vqa: dict, retention: dict | None, out, *, title: str = "", limi
     change = motion(np.stack([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]))
     im = Image.new("RGB", (1600, 1120), BG)
     d = ImageDraw.Draw(im)
-    fails = [*vqa["fails"], *(retention["fails"] if retention else [])]
+    notes = [*vqa.get("warnings", []), *(structure.get("warnings", []) if structure else [])]
+    fails = [*vqa["fails"], *(structure["fails"] if structure else [])]
     d.text((40, 30), title or vqa["video"], font=font(38), fill=INK)
     d.text((40, 84), f"{vqa['width']}x{vqa['height']}   {fps:g} fps   {n} frames   {n / fps:.2f} s", font=font(22), fill=DIM)
     verdict, tone = ("FAIL", BAD) if fails else ("PASS", GOOD)
@@ -65,7 +66,7 @@ def draw(video, vqa: dict, retention: dict | None, out, *, title: str = "", limi
 
     for a, b in [*vqa["frozen_background"], *vqa["static"]]:
         d.rectangle((at(a), y0, at(b), y1), fill="#3A2028")
-    for c in np.cumsum(np.array(retention["rhythm"]["lengths_s"]) * fps)[:-1] if retention else []:
+    for c in np.cumsum(np.array(structure["rhythm"]["lengths_s"]) * fps)[:-1] if structure else []:
         d.line((at(c), y0, at(c), y1), fill=LINE, width=2)
     d.line([(at(i), y1 - (y1 - y0) * min(1, v / top)) for i, v in enumerate(change)][1:], fill=BLUE, width=3)
     d.text((x1, y0 - 30), f"mean gray change, top {top:.1f}", font=font(17), fill=DIM, anchor="ra")
@@ -77,7 +78,7 @@ def draw(video, vqa: dict, retention: dict | None, out, *, title: str = "", limi
 
     # contrast
     _panel(d, (40, 760, 540, 1080), "Text contrast on the encoded film", font)
-    layers = (retention or {}).get("contrast") or {}
+    layers = (structure or {}).get("contrast") or {}
     for i, name in enumerate(("top", "center", "bottom")):
         y, v = 826 + i * 74, layers.get(name)
         d.text((64, y), name, font=font(20), fill=DIM)
@@ -117,16 +118,16 @@ def draw(video, vqa: dict, retention: dict | None, out, *, title: str = "", limi
     # findings
     _panel(d, (1080, 760, 1560, 1080), "Findings", font)
     y = 814
-    for text in fails or ["No measured defect."]:
+    for text, color in [(x, BAD) for x in fails] or [("No measured defect.", GOOD), *((x, WARN) for x in notes)]:
         words, line = text.split(" "), ""
         for w in [*words, None]:
             if w is None or font(18).getlength(f"{line} {w}") > 420:
                 if y < 1010:
-                    d.text((1104, y), line, font=font(18), fill=BAD if fails else GOOD)
+                    d.text((1104, y), line, font=font(18), fill=color)
                 y, line = y + 26, w or ""
             else:
                 line = f"{line} {w}".strip()
         y += 8
-    d.text((1104, 1036), "Views and retention: UNVERIFIED", font=font(17), fill=WARN)
+    d.text((1104, 1036), "Views and watch time: UNVERIFIED", font=font(17), fill=WARN)
     write_image(out, np.asarray(im)[..., ::-1])
     return Path(out)

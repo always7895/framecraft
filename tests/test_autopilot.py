@@ -7,11 +7,15 @@ from conftest import moving, needs_ffmpeg
 from pydantic import ValidationError
 from test_assembler import needs_font
 
-from framecraft import cli
+from framecraft import cli, media
 from framecraft.backends import JobSpec
 from framecraft.backends.procedural import ProceduralBackend, ProceduralSpec, painter
-from framecraft.media import probe, read_image
-from framecraft.pipeline.autopilot import DEMO, Autopilot, Brief, from_topic
+from framecraft.backends.registry import BACKENDS, native
+from framecraft.media import find_tool, probe, read_image, sha256_file
+from framecraft.pipeline import autopilot
+from framecraft.pipeline.autopilot import DEMO, Autopilot, Brief, cache_key, from_template
+from framecraft.pipeline.timing import resolve_timing
+from framecraft.post import master_assembler
 from framecraft.post.audio_master import master, score
 
 
@@ -22,7 +26,7 @@ def brief(**kw):
 @pytest.fixture(scope="module")
 def demo(tmp_path_factory):
     out = tmp_path_factory.mktemp("示範") / "demo"
-    code = cli.main(["autopilot", "--demo", "--out", str(out)])
+    code = cli.main(["autopilot", "--demo", "--ab", "--out", str(out)])
     return code, out, json.loads((out / "report.json").read_text(encoding="utf-8"))
 
 
@@ -31,14 +35,17 @@ def demo(tmp_path_factory):
 def test_demo_runs_all_eight_stages_and_holds(demo):
     code, out, r = demo
     assert code == 0 and r["status"] == "HOLD", r["stages"][-1]
-    assert [s["name"] for s in r["stages"]] == ["storyboard", "schedule", "shots", "look", "sound", "quality gates", "rules", "publish"]
-    assert [s["status"] for s in r["stages"]] == ["PASS"] * 7 + ["HOLD"]
+    assert [s["name"] for s in r["stages"]] == ["timing", "routing", "storyboard", "schedule", "shots", "look", "sound", "quality gates", "rules", "publish"]
+    assert [s["status"] for s in r["stages"]] == ["PASS"] * 9 + ["HOLD"]
+    assert [s["stage"] for s in r["stages"]] == [0, 0, 1, 2, 3, 4, 5, 6, 7, 8] and r["schema_version"] == 1 and r["error_code"] == ""
     for v in "AB":
         info = probe(out / f"film_{v}.mp4")
         assert (info["width"], info["height"], info["frames"], info["codec"], info["pix_fmt"], info["audio_codec"]) == (540, 960, 144, "h264", "yuv420p", "aac")
-        film = r["stages"][5]["films"][v]
-        assert film["retention"]["verdict"] == film["technical"]["verdict"] == "PASS" and film["technical"]["frozen_background"] == []
-        assert min(film["retention"]["contrast"].values()) >= 4.5  # top, center and bottom are all used
+        film = r["stages"][7]["films"][v]
+        assert film["structure"]["verdict"] == film["technical"]["verdict"] == "PASS" and film["technical"]["frozen_background"] == []
+        assert min(film["structure"]["contrast"].values()) >= 4.5  # top, center and bottom are all used
+        assert film["structure"]["sync"]["sync_evidence"] == "by_construction"  # the score was built from the cuts
+        assert json.loads((out / f"film_{v}.timeline.json").read_text(encoding="utf-8"))["audio"].endswith(f"master_{v}.wav") and (out / f"master_{v}.wav").is_file()
         assert read_image(out / f"report_{v}.png").shape == (1120, 1600, 3)
     assert r["forecast"]["status"] == "UNVERIFIED"
 
@@ -47,8 +54,8 @@ def test_demo_runs_all_eight_stages_and_holds(demo):
 @needs_font
 def test_demo_package_covers_six_platforms_and_sends_nothing(demo):
     _, out, r = demo
-    rows = r["stages"][7]["platforms"]
-    assert len(rows) == 6 and {x["status"] for x in rows} == {"dry_run"} and not list(out.rglob("receipt.json"))
+    rows = r["stages"][-1]["platforms"]
+    assert len(rows) == 6 and {x["status"] for x in rows} == {"dry_run"} and not list(out.rglob("receipt*.json"))
     assert (out / "publish/video.mp4").read_bytes() == (out / "film_A.mp4").read_bytes()
 
 
@@ -57,7 +64,8 @@ def test_demo_package_covers_six_platforms_and_sends_nothing(demo):
 def test_second_run_reuses_shots_and_a_tampered_clip_is_rendered_again(demo, tmp_path):
     _, first, _ = demo
     shutil.copytree(first, tmp_path / "again")
-    pilot = Autopilot(brief(), tmp_path / "again")
+    pilot = Autopilot(brief(), tmp_path / "again", ab=True)
+    pilot.resolve()
     pilot.route()
     pilot.storyboard()
     pilot.plan()
@@ -77,18 +85,28 @@ def test_cloud_shot_waits_then_continues_with_the_delivered_clip(tmp_path, capsy
     assert cli.main(["autopilot", str(path), "--out", str(tmp_path / "o")]) == 2
     assert "clips/shot-02.mp4" in capsys.readouterr().out
     r = json.loads((tmp_path / "o/report.json").read_text(encoding="utf-8"))
-    assert r["status"] == "WAITING" and len(r["stages"]) == 3  # no film and no package from an unfinished set
-    shutil.copyfile(make_video(moving(30, 540, 960)), tmp_path / "o/clips/shot-02.mp4")
-    assert cli.main(["autopilot", str(path), "--out", str(tmp_path / "o")]) == 0
+    assert r["status"] == "WAITING" and r["error_code"] == "CLIP_MISSING" and len(r["stages"]) == 5  # no film and no package from an unfinished set
+    shutil.copyfile(make_video(moving(40, 720, 1280), fps=30), tmp_path / "o/clips/shot-02.mp4")
+    assert cli.main(["autopilot", str(path), "--out", str(tmp_path / "o")]) == 1
     r = json.loads((tmp_path / "o/report.json").read_text(encoding="utf-8"))
-    assert r["status"] == "HOLD" and r["stages"][2]["rendered"] == []
+    last = r["stages"][-1]
+    assert last["name"] == "publish" and r["error_code"] == "RIGHTS_BLOCKED" and r["stages"][4]["rendered"] == [] and r["stages"][4]["converted"] == ["shot-02"]
+    assert "shot-02: commercial use unknown" in last["detail"] and "shot-02-start: commercial use unknown" in last["detail"]
+    assert (tmp_path / "o/film_A.mp4").is_file() and not (tmp_path / "o/film_B.mp4").exists()  # one film unless --ab
+    b["assets"] = [{"asset_id": "shot-02", "commercial_use": "allowed", "license_id": "own work"}, {"asset_id": "shot-02-start", "commercial_use": "allowed"}]
+    path.write_text(json.dumps(b), encoding="utf-8")
+    assert cli.main(["autopilot", str(path), "--out", str(tmp_path / "o")]) == 0
+    record = {a["asset_id"]: a for a in json.loads((tmp_path / "o/provenance.json").read_text(encoding="utf-8"))["assets"]}
+    assert record["shot-02"]["origin"] == "provided" and record["shot-02"]["provider"] == "" and record["shot-02"]["parents"] == ["shot-02-start"]
+    assert record["hook-a"]["origin"] == "generated" and record["hook-a"]["provider"] == "procedural" and len(record["hook-a"]["workflow_sha256"]) == 64
+    assert record["film-A"]["sha256"] == sha256_file(tmp_path / "o/film_A.mp4") and record["score-A"]["origin"] == "synthesized"
 
 
 def test_budget_stops_paid_shots(tmp_path, frame_files):
     b = json.loads(DEMO.read_text(encoding="utf-8"))
     b["shots"][0] = {"picture": "a", "cause": "b", "seconds": 4, "kind": "video", "engine": "flow", "start": str(frame_files[0]), "end": str(frame_files[1])}
     r = Autopilot(Brief.model_validate(b), tmp_path / "o").run()
-    assert r["status"] == "FAIL" and "budget is 0" in r["stages"][-1]["detail"] and len(r["stages"]) == 2
+    assert r["status"] == "FAIL" and "budget is 0" in r["stages"][-1]["detail"] and r["error_code"] == "BUDGET_EXCEEDED" and len(r["stages"]) == 4
 
 
 @needs_ffmpeg
@@ -103,7 +121,8 @@ def test_a_failed_gate_stops_before_the_package(change, stage, word, tmp_path, m
     monkeypatch.setattr(pilot, "publish", lambda: pytest.fail("publish was reached"))
     r = pilot.run()
     last = r["stages"][-1]
-    assert r["status"] == "FAIL" and last["name"] == stage and word in last["detail"]
+    assert r["status"] == "FAIL" and last["name"] == stage and word in last["detail"] and r["error_code"] == ("RULES" if stage == "rules" else "QUALITY_GATE")
+    assert pilot.engine["shot-02"] == ("procedural" if stage == "rules" else "source")
 
 
 def still_background(n, w, h):
@@ -126,14 +145,119 @@ def test_brief_rules():
         brief(shots=[{"picture": "a", "cause": "b", "seconds": 2, "engine": "magic"}])
     with pytest.raises(ValidationError, match="unknown platforms"):
         brief(platforms=["myspace"])
-    b = from_topic("How rivers bend")
+    with pytest.raises(ValidationError, match="needs a source file"):
+        brief(shots=[{"picture": "a", "cause": "b", "seconds": 2, "engine": "source"}])
+    with pytest.raises(ValidationError, match="nothing in the brief"):
+        brief(assets=[{"asset_id": "typo"}])
+    with pytest.raises(ValueError, match="two hooks"):
+        Autopilot(brief(hooks=[{"picture": "a", "cause": "b", "seconds": 2}]), "x", ab=True)
+    b = from_template("How rivers bend")
     assert b.meta.title == "How rivers bend" and b.hooks[0].card != b.hooks[1].card and (b.width, b.height) == (1080, 1920)
 
 
 def test_cli_wants_one_source_and_never_publishes_the_demo():
-    for args in ([], ["--demo", "--topic", "x"], ["--demo", "--approve-publish"]):
+    for args in ([], ["--demo", "--template", "x"], ["--demo", "--approve-publish"], ["--template", "x", "--approve-publish"], ["--topic", "x"], ["--demo", "--llm"]):
         with pytest.raises(SystemExit):
             cli.main(["autopilot", *args])
+
+
+# ---------- ids, timing, cache ----------
+def test_shots_get_stable_ids_that_are_written_back():
+    one = {"picture": "a", "cause": "b", "seconds": 1, "params": {"effect": "ribbons"}}
+    b = brief(shots=[one, {**one, "id": "finale"}, one])
+    assert [s.id for s in (*b.hooks, *b.shots)] == ["hook-a", "hook-b", "shot-02", "finale", "shot-04"]
+    again = json.loads(b.model_dump_json())
+    again["shots"] = [again["shots"][2], one, *again["shots"][:2]]  # reordered, with a new shot in between
+    assert [s.id for s in Brief.model_validate(again).shots] == ["shot-04", "shot-03", "shot-02", "finale"]
+    with pytest.raises(ValidationError, match="duplicate shot id"):
+        brief(shots=[{**one, "id": "x"}, {**one, "id": "x"}])
+
+
+def test_timing_is_settled_before_any_engine_is_chosen(tmp_path, monkeypatch):
+    t = resolve_timing(brief(), "AB")
+    assert [s.id for s in t["B"].shots] == ["hook-b", "shot-02", "shot-03", "shot-04"] and t["A"].starts == t["B"].starts == [0, 48, 72, 114] and t["A"].total_frames == 144
+    monkeypatch.setitem(autopilot.ENGINES, "fx", ())
+    r = Autopilot(brief(), tmp_path / "o").run()
+    assert [s["name"] for s in r["stages"]] == ["timing", "routing"] and r["stages"][0]["frames"] == 144 and r["error_code"] == "ENGINE_UNAVAILABLE"
+    written = json.loads((tmp_path / "o/report.json").read_text(encoding="utf-8"))  # an error is in the report too
+    assert written["status"] == "FAIL" and [s["id"] for s in json.loads((tmp_path / "o/brief.json").read_text(encoding="utf-8"))["shots"]] == ["shot-02", "shot-03", "shot-04"]
+
+
+def test_a_new_optional_job_field_keeps_every_cache_key():
+    class NextJobSpec(JobSpec):
+        lora: str | None = None
+        quality: int = 5
+
+    data = {"id": "shot-02", "project": "p", "kind": "fx", "width": 540, "height": 960, "num_frames": 24, "seed": 21, "params": {"effect": "caustics"}}
+    key = cache_key("procedural", JobSpec(**data), "workflow")
+    assert key == "06b9449640e91a6088c661abc109ab36dd3604331a1cdf48243039e01705333a"  # raise CACHE_VERSION when this has to change
+    assert cache_key("procedural", NextJobSpec(**data), "workflow") == key
+    assert cache_key("procedural", JobSpec(**data, fps=24, prompt=""), "workflow") == key  # a default that is written out is still the default
+    for other in (cache_key("procedural", NextJobSpec(**data, quality=6), "workflow"), cache_key("procedural", JobSpec(**data), "new workflow"),
+                  cache_key("threejs", JobSpec(**data), "workflow")):
+        assert other != key
+
+
+def test_frame_rules_come_from_the_registry():
+    assert native("colab", "video", {}, 48, 24) == (49, 24) and native("comfy_local", "video", {"engine": "ltx"}, 48, 24) == (49, 24)
+    assert native("comfy_local", "video", {"engine": "ltx"}, 50, 24) == (57, 24) and native("comfy_local", "video", {}, 50, 24) == (53, 24)
+    assert native("flow", "video", {}, 60, 30) == (48, 24) and native("procedural", "fx", {}, 60, 30) == (60, 30)
+
+
+def test_a_backend_that_is_added_to_the_registry_is_accepted_everywhere(monkeypatch):
+    from framecraft.orchestration.cpm_dag import Task
+    monkeypatch.setitem(BACKENDS, "my_renderer", BACKENDS["procedural"].__class__("procedural", "ProceduralBackend", "local CPU", "nothing"))
+    assert brief(shots=[{"picture": "a", "cause": "b", "seconds": 2, "engine": "my_renderer"}]).shots[0].engine == "my_renderer"
+    assert Task(id="a", lane="my_renderer", duration_s=1).lane == "my_renderer"
+
+
+# ---------- own clips and own sound ----------
+@needs_ffmpeg
+@needs_font
+def test_own_clip_with_trim_locked_camera_and_own_mix(tmp_path, make_video):
+    clip = make_video(still_background(60, 540, 960), fps=30)
+    shot = {"picture": "p", "cause": "c", "seconds": 1.5, "camera": "locked", "source": {"path": str(clip), "in_s": 0.4, "sha256": sha256_file(clip), "asset_id": "stock-7"}}
+    rest = {"picture": "p", "cause": "c", "seconds": 1, "params": {"effect": "ribbons"}}
+    mix = score([0, 48, 84], 108, 24, tmp_path / "mix.wav")
+    own = [{"asset_id": x, "commercial_use": "allowed"} for x in ("stock-7", "audio")]
+    b = brief(shots=[shot, rest], audio=str(mix), assets=own)
+    r = Autopilot(b, tmp_path / "o").run()
+    assert r["status"] == "HOLD", r["stages"][-1]["detail"]
+    film = r["stages"][7]["films"]["A"]
+    assert "locked shot" in " ".join(film["warnings"]) and film["structure"]["sync"]["sync_evidence"] == "measured" and r["stages"][6]["sync_evidence"] == "measured"
+    record = {a["asset_id"]: a for a in json.loads((tmp_path / "o/provenance.json").read_text(encoding="utf-8"))["assets"]}
+    assert record["stock-7"]["sha256"] == sha256_file(clip) and record["stock-7"]["origin"] == "provided"
+    assert set(record["film-A"]["parents"]) == {"hook-a", "stock-7", "shot-03", "audio"}
+
+    long = score([0], 200, 24, tmp_path / "long.wav")
+    r = Autopilot(b.model_copy(update={"audio": b.audio.model_copy(update={"path": long})}), tmp_path / "o").run()
+    assert (r["status"], r["error_code"], r["stages"][-1]["name"]) == ("FAIL", "AUDIO_LENGTH", "sound")
+    clip.write_bytes(b"other")
+    r = Autopilot(b, tmp_path / "o").run()
+    assert r["error_code"] == "ENGINE_UNAVAILABLE" and "hash mismatch" in r["stages"][-1]["detail"]
+
+
+@needs_ffmpeg
+def test_demo_runs_without_ffprobe_and_without_a_cjk_font(tmp_path, monkeypatch):
+    monkeypatch.setattr(media, "find_tool", lambda name, real=find_tool: None if name == "ffprobe" else real(name))
+    monkeypatch.setattr(master_assembler, "FONTS", ())
+    monkeypatch.delenv("FRAMECRAFT_FONT", raising=False)
+    assert cli.main(["autopilot", "--demo", "--out", str(tmp_path / "d")]) == 0
+    assert (tmp_path / "d/film_A.mp4").is_file() and not (tmp_path / "d/film_B.mp4").exists()
+
+
+@pytest.mark.parametrize("states, status, code", [
+    (["published", "package_only"], "PASS", ""), (["processing", "published"], "WAITING", "PUBLISH_PROCESSING"), (["unknown"], "FAIL", "PUBLISH_UNKNOWN"),
+    (["failed", "processing"], "FAIL", "PUBLISH_FAILED"), (["blocked"], "FAIL", "PUBLISH_BLOCKED"), (["dry_run"], "HOLD", "")])
+def test_publish_results_have_stable_codes(states, status, code, tmp_path, monkeypatch):
+    from framecraft.publish import PublishResult
+    pilot, film = Autopilot(brief(), tmp_path), tmp_path / "film_A.mp4"
+    film.write_bytes(b"x")
+    asset = {"asset_id": "film-A", "sha256": sha256_file(film), "role": "film", "origin": "assembled", "commercial_use": "allowed"}
+    monkeypatch.setattr(pilot, "provenance", lambda: autopilot.Provenance(assets=[asset]))
+    monkeypatch.setattr(autopilot, "publish_all", lambda *a, **k: [PublishResult(platform=f"p{i}", status=s) for i, s in enumerate(states)])
+    r = pilot.publish()
+    assert (r["status"], r["error_code"]) == (status, code)
 
 
 @pytest.mark.parametrize("effect", ["nebula", "caustics", "ribbons", "network"])

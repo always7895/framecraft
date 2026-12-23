@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Iterator
+from fractions import Fraction
 from pathlib import Path
 
 import cv2
@@ -15,12 +17,27 @@ import numpy as np
 EXACT = "accurate_rnd+full_chroma_int"  # swscale's fast path darkens every generation by about 2/255
 
 
-def tool(name: str) -> str:
-    """Locate ffmpeg/ffprobe: FRAMECRAFT_FFMPEG / FRAMECRAFT_FFPROBE first, then PATH."""
+class AudioDurationMismatchError(ValueError):
+    """The sound is longer or shorter than the picture. Cutting it silently would drop narration."""
+
+
+def find_tool(name: str) -> str | None:
+    """Locate ffmpeg/ffprobe: FRAMECRAFT_FFMPEG / FRAMECRAFT_FFPROBE first, then PATH, then the ffmpeg of the "ffmpeg" extra."""
     path = os.environ.get(f"FRAMECRAFT_{name.upper()}") or shutil.which(name)
-    if not path:
-        raise FileNotFoundError(f"{name} not found; install it or set FRAMECRAFT_{name.upper()}")
+    if not path and name == "ffmpeg":
+        try:
+            import imageio_ffmpeg
+            path = imageio_ffmpeg.get_ffmpeg_exe()
+        except (ImportError, RuntimeError):
+            return None
     return path
+
+
+def tool(name: str) -> str:
+    if path := find_tool(name):
+        return path
+    hint = ', or pip install "framecraft-studio[ffmpeg]"' if name == "ffmpeg" else ""
+    raise FileNotFoundError(f"{name} not found; install it or set FRAMECRAFT_{name.upper()}{hint}")
 
 
 def run(cmd: list[str], timeout: float = 900) -> subprocess.CompletedProcess:
@@ -63,8 +80,10 @@ def write_image(path, bgr: np.ndarray) -> None:
 
 
 def probe(video) -> dict:
-    """Stream facts. Frame count comes from decoding, never from container metadata."""
-    out = run([tool("ffprobe"), "-v", "error", "-count_frames", "-show_entries",
+    """Stream facts. Frame count comes from decoding, never from container metadata. Works with ffmpeg alone when there is no ffprobe."""
+    if not (ffprobe := find_tool("ffprobe")):
+        return _probe_with_ffmpeg(video)
+    out = run([ffprobe, "-v", "error", "-count_frames", "-show_entries",
                "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,nb_read_frames,channels,sample_rate", "-of", "json", str(video)]).stdout
     streams = json.loads(out)["streams"]
     v = next((s for s in streams if s["codec_type"] == "video"), None)
@@ -74,6 +93,55 @@ def probe(video) -> dict:
     return {"width": v["width"], "height": v["height"], "fps": v["avg_frame_rate"], "cfr": v["avg_frame_rate"] == v["r_frame_rate"],
             "frames": int(v["nb_read_frames"]), "channels": a["channels"] if a else 0,
             "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt", ""), "audio_codec": a["codec_name"] if a else "", "sample_rate": int(a["sample_rate"]) if a else 0}
+
+
+def _probe_with_ffmpeg(video) -> dict:
+    """probe() from the log of a full decode. The log rounds frame rates to two decimals, so the NTSC rates are restored by name."""
+    log = run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video), "-map", "0:v:0?", "-map", "0:a:0?", "-fps_mode:v", "passthrough",
+               "-f", "null", "-"]).stderr.decode("utf-8", "replace")
+    head = log.split("Output #0")[0]
+
+    def stream(kind: str) -> list[str]:
+        m = re.search(rf"^\s*Stream #\d+:\d+.*?: {kind}: (.+)$", head, re.M)
+        return [x.strip() for x in re.sub(r"\([^()]*\)|\[[^\[\]]*\]", "", m[1]).split(",")] if m else []
+
+    def rate(unit: str) -> str:
+        value = next((x.split()[0] for x in v if re.fullmatch(rf"[\d.]+k? {unit}", x)), "0")
+        f = {"23.98": Fraction(24000, 1001), "29.97": Fraction(30000, 1001), "59.94": Fraction(60000, 1001)}.get(value) or \
+            Fraction(value.removesuffix("k")) * (1000 if value.endswith("k") else 1)
+        return f"{f.numerator}/{f.denominator}"
+
+    v, a = stream("Video"), stream("Audio")
+    size = next((m for x in v if (m := re.match(r"(\d+)x(\d+)\b", x))), None)
+    count = re.findall(r"frame=\s*(\d+)", log)
+    if not v or not size or not count:
+        raise ValueError(f"no video stream in {video}")
+    layout = a[2] if len(a) > 2 else ""
+    channels = {"mono": 1, "stereo": 2, "quad": 4}.get(layout) or (int(m[1]) if (m := re.match(r"(\d+) channels", layout)) else sum(map(int, re.findall(r"\d+", layout))))
+    return {"width": int(size[1]), "height": int(size[2]), "fps": rate("fps"), "cfr": rate("fps") == rate("tbr"), "frames": int(count[-1]), "channels": channels,
+            "codec": v[0].split()[0], "pix_fmt": v[1], "audio_codec": a[0].split()[0] if a else "", "sample_rate": int(a[1].split()[0]) if a else 0}
+
+
+def audio_seconds(path) -> float:
+    """Length of the first audio stream, measured by decoding it."""
+    raw = run([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"]).stdout
+    return len(raw) / 2 / 8000
+
+
+def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0) -> None:
+    """Make a clip from elsewhere fit the film: constant frame rate, size, H.264 yuv420p, exactly `frames` frames from in_s on, no sound.
+
+    Going up in frame rate blends neighbours, because repeated frames would be a defect of their own."""
+    num, den = map(int, probe(source)["fps"].split("/"))
+    change = f"framerate=fps={fps}" if den and num / den < fps else f"fps={fps}"
+    # the last picture is held for one frame at most, the rounding of the rate change
+    look = (f"trim=start={in_s:.6f},setpts=PTS-STARTPTS,{change},tpad=stop=1:stop_mode=clone,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+{EXACT},"
+            f"crop={width}:{height},setsar=1,format=yuv420p")
+    run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", str(source), "-map", "0:v:0", "-vf", look, "-frames:v", str(frames), "-an", "-map_metadata", "-1",
+         "-c:v", "libx264", "-crf", "12", "-preset", "fast", "-r", str(fps), str(out)])
+    if (got := probe(out)["frames"]) != frames:
+        Path(out).unlink()
+        raise ValueError(f"{Path(source).name} gives {got} frames at {fps} fps from {in_s:g} s on, the shot needs {frames}")
 
 
 def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0, count: int | None = None,
@@ -104,15 +172,24 @@ def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0
 
 
 class Encoder:
-    """Pipe frames into an H.264 MP4. Use as a context manager; write() takes raw or image bytes."""
+    """Pipe frames into an H.264 MP4. Use as a context manager; write() takes raw or image bytes.
 
-    def __init__(self, out, width: int, height: int, fps: int, *, images: bool = False, audio=None, frames: int | None = None):
+    audio must be as long as `frames`, within 0.1 s. loop_audio=True is for plain background music: it repeats and is cut at the end."""
+    AUDIO_TOLERANCE_S = 0.1
+
+    def __init__(self, out, width: int, height: int, fps: int, *, images: bool = False, audio=None, frames: int | None = None, loop_audio: bool = False):
         self.out = Path(out)
+        if audio:
+            if frames is None:
+                raise ValueError("audio needs the number of frames")
+            if not loop_audio and abs((sound := audio_seconds(audio)) - frames / fps) > self.AUDIO_TOLERANCE_S:
+                raise AudioDurationMismatchError(f"the sound lasts {sound:.2f} s, the picture {frames / fps:.2f} s; fix the length, or set audio_loop for background music")
         src = ["-f", "image2pipe", "-framerate", str(fps)] if images else \
             ["-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-framerate", str(fps)]
         cmd = [tool("ffmpeg"), "-v", "error", "-y", *src, "-i", "-"]
-        if audio:  # pad or cut the audio, never the picture
-            cmd += ["-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-af", "apad", "-c:a", "aac", "-b:a", "192k", "-t", f"{frames / fps:.6f}"]
+        if audio:  # what is left inside the tolerance is padded or cut, never the picture
+            cmd += [*(["-stream_loop", "-1"] if loop_audio else []), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-af", "apad",
+                    "-c:a", "aac", "-b:a", "192k", "-t", f"{frames / fps:.6f}"]
         cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "medium", "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{EXACT},format=yuv420p",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", str(out)]
         self._log = open(self.out.with_name(self.out.name + ".log"), "w+b")
