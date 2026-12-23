@@ -1,0 +1,21 @@
+:root { color-scheme: light dark; --line: #8886; --soft: #8882; --bad: #b3261e; --good: #1b6e3c; }
+@media (prefers-color-scheme: dark) { :root { --bad: #ff8a80; --good: #7bd69a; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 0 24px; align-items: baseline; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; } h2 { font-size: 17px; } h3 { font-size: 15px; margin: 24px 0 8px; }
+main { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; padding: 0 16px 48px; }
+nav ul { list-style: none; margin: 0; padding: 0; }
+nav button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+nav button[aria-current] { font-weight: 700; }
+button { font: inherit; padding: 6px 12px; margin: 2px 0; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); color: inherit; cursor: pointer; }
+button:focus-visible, textarea:focus-visible { outline: 3px solid Highlight; }
+#films, #covers { display: flex; flex-wrap: wrap; gap: 16px; }
+figure { margin: 0; flex: 0 1 270px; } figure img, figure video { width: 100%; display: block; background: #000; }
+#gates img { max-width: 100%; }
+.scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); padding: 8px; margin: 8px 0; max-height: 320px; overflow-y: auto; user-select: text; }
+textarea { width: 100%; font: 13px/1.5 ui-monospace, monospace; }
+.FAIL, .failed, .error { color: var(--bad); font-weight: 700; } .PASS, .done { color: var(--good); font-weight: 700; }
+@media (max-width: 700px) { main { grid-template-columns: minmax(0, 1fr); } }

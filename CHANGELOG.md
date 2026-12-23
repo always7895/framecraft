@@ -2,6 +2,24 @@
 
 ## 繁體中文
 
+### v1.5.0
+
+- `framecraft studio --root DIR`：本機網頁檢視台，只用標準函式庫，不必建置。可播放成片、A/B 並排、看閘門報告與封面候選、編輯 `brief.json`，並逐一排隊重跑或取消。它是檢視器，沒有時間軸編輯。HOLD 時只顯示要在終端機執行的指令：頁面沒有發布路由，重跑也不帶 `--submit`。企劃在成片後改過就不顯示指令。重跑仍會執行你設定的語音指令與來源插件，可能用到付費服務。
+- Studio 只綁 `127.0.0.1`，檢查 `Host`、`Origin` 與每次啟動更換的權杖，CSP 為 `default-src 'self'`，影片支援 HTTP 206。
+- `framecraft autopilot --draft`：從原尺寸的已完成鏡頭縮成短邊 540 的 `draft_*.mp4`。不過閘門、不進 `provenance.json`、不能發布，檔案內也有標記，改名無效。
+- `--encoder auto`（`autopilot` 與 `assemble`）：最後組裝可用硬體編碼，先以成片尺寸實編 12 幀彩條，檢查幀數、`yuv420p`、BT.709 與顏色。母帶預設仍是 `libx264`，引擎產出的鏡頭一律不用硬編。測試不過或超過 20 秒、編碼器報錯、產出無法讀取，或任一閘門不過，會改以 `libx264` 製作；報告固定寫出 `encoder_used` 與 `fallback_reason`。
+- 新引擎 `fal_video`：fal.ai 文生影片。送出前先寫入 `fal_ledger.json`，結果不明就停止，不重送；同一狀態資料夾內，已付費的片段下次執行會接著取回，再送一次需 `--force-resend`。`--max-usd` 是同一份企劃跨次累計的送件前預算閘，只有官方估價為 `complete` 且 `exact` 才自動放行，其餘要用 `--accept-usd` 明示大於 0 的金額。
+- 修正：較新的 FFmpeg 會忽略輸出選項中的原色與轉移曲線，成片只標到矩陣。現在三項都標為 BT.709。
+- `assemble` 先寫暫存檔再換名，中途停止不會毀掉上一支成片。
+- `framecraft doctor` 新增硬體編碼實測與 `FAL_KEY` 檢查。既有片段的快取鍵不變。
+
+誠實限制
+
+- `fal_video` 沒有用真實帳號跑過，只以公開 API 格式的假伺服器測試。預算閘加總的是估價，不保證帳單金額。
+- 硬體編碼只在 `docs/TESTED.md` 列出的硬體實測過，其餘以假 FFmpeg 測試。編碼器在成片途中卡住時不會自動退回。
+- 硬編檔案通常比 `libx264` 大或畫質略低，所以不是預設。
+- Studio 沒有帳號系統，網址含權杖，請勿轉貼；不要用反向代理對外開放。
+
 ### v1.4.1
 
 - `framecraft trim-silence`：以能量法（NumPy 與 FFmpeg，無語音模型）剪掉停頓，門檻、最短停頓與保留邊界可調。影片、音軌、`words.json` 與 `timeline.json` 共用同一份幀級保留清單。字絕不切掉，文字與長度不變，只移動時間。變動幀率或旋轉的手機影片會先整理成 `steady.mp4`。
@@ -155,6 +173,24 @@
 
 ## English
 
+### v1.5.0
+
+- `framecraft studio --root DIR`: a local web page, standard library only, nothing to build. Play films, compare A and B, read the gate report and the cover suggestions, edit `brief.json`, and run it again in a queue of one, with a cancel button. It is a viewer without a timeline editor. A film on HOLD only shows the command for your terminal: the page has no route that publishes, and its runs leave out `--submit`. The command is not shown once the brief has changed after the film. Runs still use your voice command and source plugins, which may be paid services.
+- Studio serves `127.0.0.1` only, checks `Host`, `Origin` and a token that changes with every start, has the policy `default-src 'self'` and answers video requests with HTTP 206.
+- `framecraft autopilot --draft`: `draft_*.mp4` with a short side of 540, from the finished full-size shots. No gates, no entry in `provenance.json`, and no way to publish: the file is marked inside, so a new name does not help.
+- `--encoder auto` for `autopilot` and `assemble`: a hardware encoder for the last step, once 12 frames of colour bars at the size of the film came back with the right count, `yuv420p`, BT.709 and colours. The default stays `libx264`, and shots of the engines never use hardware. When the test fails or takes longer than 20 s, the encoder ends with an error or leaves a file that cannot be read, or any gate fails, `libx264` makes the film; the report always has `encoder_used` and `fallback_reason`.
+- New engine `fal_video`: text to video at fal.ai. Every request is written to `fal_ledger.json` before it is sent. Without a clear answer the run stops and does not send again; within one state folder, a clip that is paid for is picked up by the next run, and only `--force-resend` sends again. `--max-usd` is a gate before sending that adds up over all runs of a brief. Only an official estimate that is `complete` and `exact` passes by itself; anything else needs `--accept-usd` with more than 0.
+- Fixed: newer FFmpeg ignores the output options for primaries and transfer, so films named only their matrix. All three are BT.709 again.
+- `assemble` writes to a temporary name first, so a run that is stopped leaves the last film alone.
+- `framecraft doctor` tests hardware encoders and looks for `FAL_KEY`. The cache keys of finished clips stay the same.
+
+Known limits
+
+- `fal_video` was never used with a real account, only with stand-ins for the published API. The budget adds up estimates and is no promise about the invoice.
+- Hardware encoding ran on the hardware listed in `docs/TESTED.md` only. The rest is tested with a stand-in for FFmpeg. An encoder that hangs in the middle of a film is not replaced by itself.
+- Films from hardware encoders are often larger or slightly worse than those of `libx264`, which is why they are not the default.
+- Studio has no user accounts. Its address holds the token, so do not pass it on, and do not put it behind a public proxy.
+
 ### v1.4.1
 
 - `framecraft trim-silence`: cuts pauses by loudness (NumPy and FFmpeg, no speech model), with an adjustable threshold, shortest pause and padding. Film, sound, `words.json` and `timeline.json` come from one list of kept frames. A word is never cut: text and length stay, only its time moves. Films from phones with a changing frame rate or a rotation flag are straightened into `steady.mp4` first.
@@ -281,7 +317,7 @@ Changed
 - `framecraft retention` is now `framecraft structure`, and the module `viral_retention_gate` is `structure_gate`. The old names work for one more version and print a warning.
 - Sound that differs from the picture by more than 0.1 s raises `AudioDurationMismatchError` instead of being padded or cut in silence. Set `audio_loop` for plain background music. A timeline that v1.0.x assembled can fail here.
 - The frozen background check is on by default with a limit of 1 second. Mark a real locked-off shot with `"camera": "locked"`; a film that passed v1.0.x can fail here.
-- The README is now two files, English and Traditional Chinese.
+- The README is now two files, English and 繁體中文.
 
 Fixed
 

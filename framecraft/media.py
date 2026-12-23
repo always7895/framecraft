@@ -7,21 +7,41 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import uuid
 from collections.abc import Iterator
+from contextlib import suppress
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2
 import numpy as np
 
 from framecraft import memory, requirement
 
+BT709 = "setparams=color_primaries=bt709:color_trc=bt709"  # newer FFmpeg takes these two from the frames and ignores the output options
 EXACT = "accurate_rnd+full_chroma_int"  # swscale's fast path darkens every generation by about 2/255
 
 
 class AudioDurationMismatchError(ValueError):
     """The sound is longer or shorter than the picture. Cutting it silently would drop narration."""
+
+
+class EncodeError(RuntimeError):
+    """FFmpeg could not write the film. Another encoder may still be able to."""
+
+
+DRAFT = "framecraft draft, not for publishing"  # written into the file, so that a new name does not make a film of it
+
+
+class Codec(NamedTuple):
+    """How FFmpeg encodes H.264. device: options before the inputs. upload: what the filter chain ends with."""
+    name: str
+    options: tuple[str, ...]
+    device: tuple[str, ...] = ()
+    upload: str = "format=yuv420p"
 
 
 def find_tool(name: str) -> str | None:
@@ -51,6 +71,24 @@ def run(cmd: list[str], timeout: float = 900) -> subprocess.CompletedProcess:
     return p
 
 
+def kill_tree(p: subprocess.Popen) -> None:
+    """On Windows ffmpeg may be a small starter of a package manager, and killing that one alone leaves the real ffmpeg running."""
+    if os.name == "nt" and p.poll() is None:
+        with suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+    with suppress(OSError):
+        p.kill()
+
+
+def _limit(p: subprocess.Popen, seconds: float | None) -> threading.Timer:
+    """Ends the process after that time unless cancelled, which also frees a read or write that waits for it. None: no limit."""
+    t = threading.Timer(max(0, seconds or 0), kill_tree, (p,))
+    t.daemon = True
+    if seconds is not None:
+        t.start()
+    return t
+
+
 def sha256_file(path) -> str:
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
@@ -61,9 +99,24 @@ def sha256_json(obj) -> str:
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    """On the disk when it returns, so a ledger or receipt written before a request also survives a power cut."""
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if os.name != "nt":  # the new name is an entry of the folder, which has a cache of its own
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass  # some network drives cannot do this
+        finally:
+            os.close(fd)
 
 
 def atomic_write_json(path: Path, obj) -> None:
@@ -86,12 +139,20 @@ def write_image(path, bgr: np.ndarray) -> None:
     buf.tofile(str(path))
 
 
-def probe(video) -> dict:
+def is_media(path) -> bool:
+    """A real video or sound file, by its first bytes. Playlists and scripts, which FFmpeg also opens, can name files anywhere on the disk."""
+    with open(path, "rb") as f:
+        b = f.read(12)
+    return (b[4:8] in (b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide") or b[:4] in (b"\x1aE\xdf\xa3", b"RIFF", b"RF64", b"fLaC", b"OggS") or b[:3] == b"ID3"
+            or b[:1] == b"\xff" and b[1:2] >= b"\xe0")
+
+
+def probe(video, timeout: float = 900) -> dict:
     """Stream facts. Frame count comes from decoding, never from container metadata. Works with ffmpeg alone when there is no ffprobe."""
     if not (ffprobe := find_tool("ffprobe")):
-        return _probe_with_ffmpeg(video)
+        return _probe_with_ffmpeg(video, timeout)
     out = run([ffprobe, "-v", "error", "-count_frames", "-show_entries",
-               "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,nb_read_frames,channels,sample_rate", "-of", "json", str(video)]).stdout
+               "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,nb_read_frames,channels,sample_rate", "-of", "json", str(video)], timeout).stdout
     streams = json.loads(out)["streams"]
     v = next((s for s in streams if s["codec_type"] == "video"), None)
     if not v:
@@ -102,10 +163,10 @@ def probe(video) -> dict:
             "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt", ""), "audio_codec": a["codec_name"] if a else "", "sample_rate": int(a["sample_rate"]) if a else 0}
 
 
-def _probe_with_ffmpeg(video) -> dict:
+def _probe_with_ffmpeg(video, timeout: float) -> dict:
     """probe() from the log of a full decode. The log rounds frame rates to two decimals, so the NTSC rates are restored by name."""
     log = run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video), "-map", "0:v:0?", "-map", "0:a:0?", "-fps_mode:v", "passthrough",
-               "-f", "null", "-"]).stderr.decode("utf-8", "replace")
+               "-f", "null", "-"], timeout).stderr.decode("utf-8", "replace")
     head = log.split("Output #0")[0]
 
     def stream(kind: str) -> list[str]:
@@ -152,6 +213,15 @@ def missing_colors(video) -> dict[str, str]:
 def lean() -> list[str]:
     """libx264 keeps dozens of frames per thread and for its lookahead. In the low memory profile it gets few of both; size and quality stay."""
     return ["-threads", "2", "-rc-lookahead", "10"] if memory.low() else []
+
+
+def software() -> Codec:
+    return Codec("libx264", ("-crf", "16", "-preset", "medium", *lean()))
+
+
+def is_draft(video) -> bool:
+    p = subprocess.run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video)], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    return DRAFT.encode() in p.stderr
 
 
 def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0, hold: bool = True) -> dict[str, str]:
@@ -206,7 +276,7 @@ def _seek(video, start: int) -> list[str]:
 
 
 def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0, count: int | None = None,
-           fit: str = "stretch") -> Iterator[np.ndarray]:
+           fit: str = "stretch", timeout: float | None = None) -> Iterator[np.ndarray]:
     """Yield decoded frames as uint8 arrays (BGR or gray). fit="cover" center-crops instead of distorting."""
     if seek := _seek(video, start):
         start = 0
@@ -219,7 +289,7 @@ def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     shape = (height, width) if gray else (height, width, 3)
     size = int(np.prod(shape))
-    done = False
+    done, limit = False, _limit(p, timeout)
     try:
         while buf := p.stdout.read(size):
             if len(buf) != size:
@@ -231,6 +301,7 @@ def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0
         if not done:
             p.kill()
         code = p.wait()
+        limit.cancel()
     if code:
         raise RuntimeError(f"ffmpeg could not decode {video} (exit {code})")
 
@@ -238,10 +309,13 @@ def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0
 class Encoder:
     """Pipe frames into an H.264 MP4. Use as a context manager; write() takes raw or image bytes.
 
-    audio must be as long as `frames`, within 0.1 s. loop_audio=True is for plain background music: it repeats and is cut at the end."""
+    audio must be as long as `frames`, within 0.1 s. loop_audio=True is for plain background music: it repeats and is cut at the end.
+    codec: only assemble() may give one, see framecraft/hardware.py. Engines leave it out, so a kept shot always has the quality of libx264.
+    timeout: seconds until ffmpeg is ended, for the test of an encoder; a film has none."""
     AUDIO_TOLERANCE_S = 0.1
 
-    def __init__(self, out, width: int, height: int, fps: int | Fraction, *, images: bool = False, audio=None, frames: int | None = None, loop_audio: bool = False):
+    def __init__(self, out, width: int, height: int, fps: int | Fraction, *, images: bool = False, audio=None, frames: int | None = None, loop_audio: bool = False,
+                 codec: Codec | None = None, timeout: float | None = None):
         self.out = Path(out)
         if audio:
             if frames is None:
@@ -250,14 +324,16 @@ class Encoder:
                 raise AudioDurationMismatchError(f"the sound lasts {sound:.2f} s, the picture {float(frames / fps):.2f} s; fix the length, or set audio_loop for background music")
         src = ["-f", "image2pipe", "-framerate", str(fps)] if images else \
             ["-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-framerate", str(fps)]
-        cmd = [tool("ffmpeg"), "-v", "error", "-y", *src, "-i", "-"]
+        codec = codec or software()
+        cmd = [tool("ffmpeg"), "-v", "error", "-y", *codec.device, *src, "-i", "-"]
         if audio:  # what is left inside the tolerance is padded or cut, never the picture
             cmd += [*(["-stream_loop", "-1"] if loop_audio else []), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-af", "apad",
                     "-c:a", "aac", "-b:a", "192k", "-t", f"{float(frames / fps):.6f}"]
-        cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "medium", *lean(), "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{EXACT},format=yuv420p",
+        cmd += ["-c:v", codec.name, *codec.options, "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{EXACT},{BT709},{codec.upload}",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", str(out)]
         self._log = open(self.out.with_name(self.out.name + ".log"), "w+b")
         self._p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._log)
+        self._limit = _limit(self._p, timeout)
 
     def write(self, data) -> None:
         """Raises as soon as ffmpeg has ended, so nobody computes frames for a film that cannot be finished."""
@@ -268,7 +344,7 @@ class Encoder:
         except OSError:
             pass
         code = self._p.wait()
-        raise RuntimeError(f"ffmpeg encode failed: {self._error() or f'it ended early with code {code}'}")
+        raise EncodeError(f"ffmpeg encode failed: {self._error() or f'it ended early with code {code}'}")
 
     def _error(self) -> str:
         self._log.seek(0)
@@ -283,13 +359,14 @@ class Encoder:
         except OSError:
             pass
         code = self._p.wait()
+        self._limit.cancel()
         err = self._error()
         self._log.close()
         Path(self._log.name).unlink()
         if exc or code:
             self.out.unlink(missing_ok=True)  # never leave a half-written video that looks finished
         if code and not exc:
-            raise RuntimeError(f"ffmpeg encode failed: {err}")
+            raise EncodeError(f"ffmpeg encode failed: {err}")
 
 
 def _linear(c) -> np.ndarray:

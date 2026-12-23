@@ -12,9 +12,14 @@ The order is fixed: decode, transition, look (colour table, then grain), cards, 
 """
 from __future__ import annotations
 
+import glob
 import math
 import os
 import re
+import subprocess
+import time
+import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import ClassVar, Literal, NamedTuple
 
@@ -23,10 +28,11 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field, model_validator
 
+from framecraft import hardware
 from framecraft.audio.words import Word, Words, glue, join
 from framecraft.backends.base import SHA256, Quiet, Versioned
 from framecraft.backends.threejs_fx import HEX, SafeArea, rgb
-from framecraft.media import Encoder, contrast, decode, luminance, probe, sha256_file
+from framecraft.media import DRAFT, EncodeError, Encoder, contrast, decode, luminance, probe, sha256_file, software
 
 from .grade import Look, graded
 from .transitions import Transition, cross, own
@@ -625,8 +631,11 @@ def narrated(tl: Timeline, out, voice: Path | None = None, words: Path | None = 
     return Timeline.model_validate(change), report
 
 
-def assemble(tl: Timeline, out, font: str | None = None) -> dict:
-    """Render the master and return a report. Raises instead of writing a film that breaks a rule."""
+def assemble(tl: Timeline, out, font: str | None = None, *, encoder: str = hardware.SOFTWARE, draft: bool = False) -> dict:
+    """Render the master and return a report. Raises instead of writing a film that breaks a rule.
+
+    encoder: "libx264", or "auto" for a hardware encoder that passes its test at this size. When that one fails, the film is encoded again with libx264
+    and the report says so. Every other error is raised as it is. draft: mark the file, so that it cannot be published."""
     if errors := tl.source_errors():
         raise ValueError("; ".join(errors))
     todo, report = [], []  # todo: (card, words, alpha), one per caption
@@ -640,22 +649,49 @@ def assemble(tl: Timeline, out, font: str | None = None) -> dict:
         todo += [(part, words, alpha) for part, words in parts]
         report.append({"text": " / ".join(texts), "contrast": round(low, 2), "backing": round(alpha, 2), "style": card.backing}
                       | ({"mode": "karaoke", "captions": len(parts)} if card.mode == "karaoke" else {}))
+    codec, why = hardware.choose(encoder, tl.width, tl.height)
+    mark = ("-metadata", f"comment={DRAFT}") if draft else ()
+    try:
+        _write(tl, out, font, todo, codec._replace(options=(*codec.options, *mark)))
+    except EncodeError as e:
+        if codec.name == hardware.SOFTWARE:
+            raise
+        hardware.forget(codec.name)
+        why, codec = f"{codec.name}: {e}", software()
+        _write(tl, out, font, todo, codec._replace(options=(*codec.options, *mark)))
+    return {"frames": tl.total_frames, "cards": report, "sha256": sha256_file(out), "encoder_used": codec.name, "fallback_reason": why}
+
+
+def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
     layers: dict[int, CardLayer] = {}  # only those on screen: every layer holds maps of the whole picture
-    with Encoder(out, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames, loop_audio=tl.audio_loop) as enc:
-        for i, f in _frames(tl):
-            active = [k for k, (part, _, _) in enumerate(todo) if part.first <= i <= part.last]
-            for k in [k for k in layers if k not in active]:
-                del layers[k]
-            if active:
-                f = f.copy()
-                for k in active:
-                    if k not in layers:
-                        part, words, alpha = todo[k]
-                        layers[k] = CardLayer(part, tl, font, words)
-                        layers[k].alpha = alpha
-                    layers[k].draw(f, i)
-            enc.write(f.tobytes())
-    if (got := probe(out)["frames"]) != tl.total_frames:
-        Path(out).unlink()
-        raise RuntimeError(f"master has {got} frames, expected {tl.total_frames}")
-    return {"frames": tl.total_frames, "cards": report, "sha256": sha256_file(out)}
+    out = Path(out)
+    for old in out.parent.glob(f"{glob.escape(out.stem)}.*.part{out.suffix}*"):  # of runs that were ended by force; a day old, so nobody writes to it any more
+        with suppress(OSError):
+            if time.time() - old.stat().st_mtime > 86400:
+                old.unlink()
+    # a run that is stopped leaves the finished film of the last one alone, and two runs into one folder do not share the unfinished one
+    part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix}")
+    try:
+        with Encoder(part, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames, loop_audio=tl.audio_loop, codec=codec) as enc:
+            for i, f in _frames(tl):
+                active = [k for k, (card, _, _) in enumerate(todo) if card.first <= i <= card.last]
+                for k in [k for k in layers if k not in active]:
+                    del layers[k]
+                if active:
+                    f = f.copy()
+                    for k in active:
+                        if k not in layers:
+                            card, words, alpha = todo[k]
+                            layers[k] = CardLayer(card, tl, font, words)
+                            layers[k].alpha = alpha
+                        layers[k].draw(f, i)
+                enc.write(f.tobytes())
+        try:
+            got = probe(part)["frames"]
+        except (RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as e:  # ffmpeg ended without an error and left something that is no film
+            raise EncodeError(f"the encoded film cannot be read: {e}") from e
+        if got != tl.total_frames:
+            raise EncodeError(f"master has {got} frames, expected {tl.total_frames}")
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)

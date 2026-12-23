@@ -50,6 +50,8 @@ class Backend:
 BACKENDS: dict[str, Backend] = {
     "flow": Backend("flow", "FlowBackend", "cloud", "your own FlowTransport, from Python", estimate_s=180, fps=(24,)),
     "colab": Backend("colab", "ColabBackend", "cloud", "a Google account", estimate_s=1200, models={"wan": _WAN}, commercial_use="allowed"),
+    # not in the list for engine "auto": it costs dollars, so a brief has to name it
+    "fal_video": Backend("fal_video", "FalVideoBackend", "cloud", "FAL_KEY, and --max-usd", estimate_s=240),
     "comfy_remote": Backend("comfy_remote", "ComfyRemoteBackend", "cloud", "FRAMECRAFT_COMFY_URL", estimate_s=420, models=_COMFY),
     "comfy_local": Backend("comfy_local", "ComfyLocalBackend", "local", "a running ComfyUI", "local_gpu", 600, models=_COMFY),
     # Your own workflow says what it renders, so there is no model family here. It may run on this machine, so it shares the lane of the local GPU.
@@ -104,10 +106,12 @@ def ready(name: str) -> bool | None:
         return find_tool("ffmpeg") is not None
     if name == "blender_local":
         return bool(os.environ.get("FRAMECRAFT_BLENDER") or shutil.which("blender"))
-    return bool(os.environ.get("FRAMECRAFT_COMFY_URL")) if name == "comfy_remote" else None
+    env = {"comfy_remote": "FRAMECRAFT_COMFY_URL", "fal_video": "FAL_KEY"}.get(name)
+    return bool(os.environ.get(env)) if env else None
 
 
-def backend(name: str, out: Path):
+def backend(name: str, out: Path, paid: dict | None = None):
+    """paid: limits for engines that cost dollars, such as max_usd; see fal_video.py."""
     known(name)
     cls = BACKENDS[name].cls
     if isinstance(cls, str):
@@ -115,4 +119,6 @@ def backend(name: str, out: Path):
     if name == "flow":
         from framecraft.backends.flow import FlowGate
         return cls(FlowGate(out / "flow_state.json"))
+    if name == "fal_video":
+        return cls(out, **(paid or {}))
     return cls(out)

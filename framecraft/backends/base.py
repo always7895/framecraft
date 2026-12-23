@@ -7,9 +7,10 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
-from framecraft.media import sha256_file
+from framecraft.media import sha256_file, sha256_json
 
 SHA256 = r"^[0-9a-f]{64}$"
+CACHE_VERSION = 1  # raise it when a default of JobSpec changes its meaning, or when finished shots must be rendered again
 SAFE_ID = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"  # ids become file names
 
 
@@ -122,6 +123,13 @@ class JobSpec(Quiet):
         return out
 
 
+def cache_key(engine: str, job: JobSpec, workflow: Any) -> str:
+    """Defaults are left out, so a new optional field in JobSpec does not throw away finished shots."""
+    # params.rights only says what is known about a licence; learning more about it must not cost a second rendering
+    data = job.model_dump(mode="json", exclude_defaults=True, exclude={"params": {"rights"}})
+    return sha256_json({"cache_version": CACHE_VERSION, "engine": engine, "job": data, "workflow": sha256_json(workflow)})
+
+
 class RenderResult(Strict):
     job_id: str
     backend: str
@@ -149,6 +157,10 @@ class RenderBackend(ABC):
 
     def rights(self, job: JobSpec) -> dict[str, str] | None:
         """License fields and model of the result for provenance.json. None: the engine list decides."""
+        return None
+
+    def resume(self, job: JobSpec) -> RenderResult | None:
+        """The result of an earlier submit() that is already paid for. None: there is none, call submit()."""
         return None
 
     @abstractmethod

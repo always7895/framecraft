@@ -22,7 +22,7 @@ framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcas
 **請從 tag 安裝 `framecraft-studio`，不要從 PyPI 裝 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.4.1"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.5.0"
 ```
 
 `framecraft-studio` 還沒有上架 PyPI，專案名稱待開通。在那之前，本文所有指令都從 GitHub 安裝已標記版本的原始碼，需要 `git`。匯入名稱與指令是 `framecraft`。`framecraft doctor` 會找出混裝並列出修復指令。
@@ -38,7 +38,7 @@ FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.4.1"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.5.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -270,6 +270,35 @@ framecraft export out/film/film_A.timeline.json --out for-editor
 - **路徑** 一律相對：片段複製進資料夾，整包可以搬走，任何檔案都不含你電腦的路徑。`--absolute-paths` 不複製，改寫完整路徑。
 - **不是無損副本。** 字卡、字幕樣式、轉場、調色、顆粒與混音都帶不過去，`export_report.json` 的 `lost` 逐項列出。三套軟體都還沒有實機匯入的紀錄，見 [docs/TESTED.md](docs/TESTED.md)。
 
+## Studio：在瀏覽器看成片
+
+v1.5.0 新增。只在本機的網頁，用標準函式庫寫成，不必建置。
+
+```bash
+framecraft studio --root out
+```
+
+開啟終端機顯示的網址即可。`--root` 裡每個含 `brief.json` 的資料夾就是一個專案，例如 `autopilot` 的 `--out` 資料夾。
+
+- **看。** 播放成片、A 與 B 並排、草稿、各階段報告，以及五張封面候選。
+- **改。** 編輯 `brief.json`，檢查通過才存檔。可重跑成片、草稿或封面；一次只跑一個，其餘排隊，都能取消。沒有時間軸編輯器。
+- **不能發布。** HOLD 的影片只顯示指令，由你在終端機輸入。`brief.json` 在成片之後改過，就不再顯示指令，直到你重跑成片。
+- **不會送出雲端或 GPU 鏡頭，但重跑不一定免費。** 重跑不帶 `--submit`，所以這些引擎的鏡頭會停在等待。不需要 `--submit` 的部分會照常執行，包括你在 `FRAMECRAFT_TTS_COMMAND` 設定的語音指令與素材來源插件；若它們是付費服務，重跑就可能產生費用。
+- **誰連得到。** 只綁 `127.0.0.1`，沒有可更改的選項，並檢查 `Host`、`Origin` 與權杖。權杖每次啟動都不同，而且就在網址裡，請勿轉貼。重新整理頁面後，請再開一次該網址。在容器內執行時連不到。
+
+## 草稿與硬體編碼
+
+v1.5.0 新增。
+
+```bash
+framecraft autopilot brief.json --draft --out out/film
+framecraft autopilot brief.json --encoder auto --out out/film
+```
+
+- **`--draft`** 從原尺寸的已完成鏡頭做出短邊 540 的 `draft_A.mp4`，不會重算或重付任何鏡頭。閘門不檢查它；它有自己的 `draft_report.json`，不進 `provenance.json`，改成任何檔名 `framecraft publish` 都會拒絕。
+- **`--encoder auto`** 只在最後一步使用硬體編碼。草稿預設就會用；成片除非你要求，一律 `libx264`。編碼器要先以成片尺寸交回 12 幀彩條：幀數、`yuv420p`、BT.709 與顏色都對才算通過，結果保留七天。會依序嘗試 `h264_nvenc`、`h264_qsv`、`h264_amf`、`h264_videotoolbox`、`h264_vaapi`（`FRAMECRAFT_VAAPI_DEVICE`）。
+- **測試不過或超過 20 秒、編碼器報錯、產出的檔案無法讀取，或任一閘門不過**，就改由 `libx264` 製作，並在報告的 `encoder_used` 與 `fallback_reason` 寫明。來源片段無法解碼時，用哪種編碼器都會報錯。未涵蓋：編碼器通過測試後，在成片途中卡住；請取消該次執行並改用 `--encoder libx264`。已測硬體清單：[docs/TESTED.md](docs/TESTED.md#已測硬體清單)。
+
 ## 一鍵發佈多平台
 
 ```bash
@@ -377,6 +406,7 @@ docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(
 |---|---|---|---|---|
 | `flow` | 雲端 | 不需要 | 檢查間隔、互斥、首尾幀雜湊與點數後，經你的 `FlowTransport` 送出一次 | `FlowTransport` 實作；Flow 沒有公開 API |
 | `colab` | 雲端 | 不需要 | 寫出填好參數的 `.ipynb`，放上 Drive 後 Run all | Google 帳號 |
+| `fal_video` | 雲端 | 不需要 | 先問價、寫入帳本、送出一次、取回片段 | `FAL_KEY` 與預算 `--max-usd` |
 | `comfy_remote` | 雲端或自有主機 | 不需要 | 上傳首尾幀、送工作流、取回 PNG、編碼 | https 端點 |
 | `comfy_local` | 本機 | 需要 | 同上；佇列有別人的工作時拒絕插隊 | 執行中的 ComfyUI 與模型 |
 | `custom` | 雲端或本機 | 視情況 | 先查伺服器缺哪些節點，再執行你從 ComfyUI 匯出的任何工作流 | ComfyUI 與 API 匯出檔 |
@@ -399,10 +429,30 @@ framecraft structure --matrix examples/hook_axes.json
 - 3D 工作可在 `colab` 與 `blender_local` 之間切換，Wan 或 FLUX 工作可在 `colab`、`comfy_remote`、`comfy_local` 之間切換，同一份 job JSON 不必改。
 - `params.engine` 選 ComfyUI 影片引擎：`wan`（預設）、`ltx`、`cogvideox`（需另裝 `ComfyUI-CogVideoXWrapper`）。模型檔名不同時用 `params.files`。
 - `custom` 可執行任何 ComfyUI 工作流。`params.workflow` 是「Export (API)」匯出的檔案，`params.bind` 以 `"<節點編號>.inputs.<欄位>"` 指定 `prompt`、`seed`、`width`、`height`、`frames`、`image` 等值要填到哪裡。節點、欄位與型別錯誤在 `plan` 就會列出；缺少的節點類型在送出任何東西之前以 `/object_info` 查出。改了工作流或綁定會重新算圖。`params.rights` 設 `"nc_restricted": true` 會擋下商用影片。欄位說明與兩份範本：[examples/comfy_workflows](examples/comfy_workflows/README.md)。
+- `fal_video` 的說明見[下方](#falai-文生影片)。
 - 規則包：`general_creative`、`commercial_brand`、`short_drama`、`documentary`、`tech_explainer`，在 `framecraft/qa/rules/presets/`。複製一份就能改成自己的。
 - Flow 預設值（`FlowPolicy`，可調）來自單一帳號的觀察，不是官方承諾。
 - autopilot 依 `framecraft/backends/registry.py` 向各引擎要求它交得出來的長度與幀率，再把結果轉檔。
 - 選用套件：`ffmpeg`、`render`、`manim`、`diffusers`，安裝時把上方指令的名稱寫成 `framecraft-studio[render,manim]` 即可；要改 FrameCraft 本身，請 clone 後執行 `pip install -e ".[dev,render,ffmpeg]"`。
+
+### fal.ai 文生影片
+
+v1.5.0 新增，只做文生影片。**它會花美元，而且還沒有用真實帳號跑過**，見 [docs/TESTED.md](docs/TESTED.md)。
+
+```json
+{"picture": "Waves break on rocks", "cause": "Wind drives the swell", "seconds": 4, "kind": "video", "engine": "fal_video",
+ "params": {"model": "fal-ai/wan-25-preview/text-to-video", "input": {"duration": "5", "aspect_ratio": "9:16", "resolution": "720p"}}}
+```
+
+```bash
+framecraft autopilot brief.json --out out/film --submit --max-usd 3
+```
+
+`model` 是 fal.ai 的 text-to-video 端點，`input` 是該模型頁面列出的提示詞以外欄位。模型沒有 `duration` 時，要用 `"seconds"` 寫明片段長度。`engine: "auto"` 永遠不會選它。片段的授權依模型而定，請在 `assets` 申報。
+
+- **除非你要求，同一鏡頭不會再送第二次。** 每次送件前都先寫入狀態資料夾的 `fal_ledger.json`。執行中斷後，下次會取回帳本上那次送件的片段。無法確認是否送達時一律停止；請先看 fal.ai 後台，確定要重送（可能再付一次）再用 `--force-resend SHOT`。這只在同一個狀態資料夾內成立：換機器、刪除帳本，或改了提示詞、模型、輸入，都算新的送件。
+- **送件前預算閘，不是帳單上限。** `--max-usd` 以企劃的 `id` 計算，跨次、跨資料夾累計，結果不明的送件也算已花。價格取自 fal.ai 以你帳號價格計算的估價，只有 `complete` 且 `exact` 才自動放行；其餘要用 `--accept-usd` 寫明每段可接受的金額（須大於 0），並以該金額計入。
+- **資料去向。** 金鑰只送往 `queue.fal.run` 與 `api.fal.ai`，提示詞也會一併送出。片段只從 `fal.media` 下載，不帶金鑰、不跟隨轉址。
 
 ## 插件
 
@@ -438,11 +488,11 @@ my-format = "my_package:MyFormat"    # Exporter 類別，供 framecraft export -
 | Manim | 數學動畫 | 把 Manim 場景當成長片中的鏡頭 |
 | Three.js | 瀏覽器即時 3D | 要確定性逐幀輸出、聲音與打包 |
 
-FrameCraft 沒有圖形編輯介面、沒有內建語音引擎，社群也小得多。
+FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、沒有內建語音引擎，社群也小得多。
 
 ## 環境變數
 
-全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FRAMECRAFT_STATE_DIR`（收據與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
+全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FAL_KEY`、`FRAMECRAFT_VAAPI_DEVICE`、`FRAMECRAFT_STATE_DIR`（收據、fal.ai 帳本、編碼器測試結果與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
 
 ## 測試與安全
 

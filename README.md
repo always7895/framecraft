@@ -1,4 +1,4 @@
-**English** | [Traditional Chinese](README.zh-TW.md)
+**English** | [繁體中文](README.zh-TW.md)
 
 # FrameCraft
 
@@ -22,7 +22,7 @@ The same clips and words, edited twice. On the left nobody checks, and three def
 **Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.4.1"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.5.0"
 ```
 
 `framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
@@ -38,7 +38,7 @@ FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, so
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.4.1"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.5.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -270,6 +270,35 @@ framecraft export out/film/film_A.timeline.json --out for-editor
 - **Paths** are relative: clips are copied into the folder, which can then move, and no path of your computer is in any file. `--absolute-paths` copies nothing and writes full paths.
 - **Not a lossless copy.** Text cards, caption styles, transitions, colour table, grain and the sound mix do not come along. `export_report.json` lists each of them under `lost`. No import into any of the three programs is on record yet, see [docs/TESTED.md](docs/TESTED.md).
 
+## Studio: look at films in the browser
+
+New in v1.5.0. A page on this machine, from the standard library, with nothing to build.
+
+```bash
+framecraft studio --root out
+```
+
+Open the address that the terminal shows. A project is a folder with a `brief.json` inside `--root`, such as the `--out` folder of `autopilot`.
+
+- **See.** Play the film, A next to B, drafts, the report of every stage, and five cover suggestions.
+- **Change.** Edit `brief.json`; it is checked before it is saved. Run the film, a draft or the covers again. One run at a time, the others wait, and each can be cancelled. There is no timeline editor.
+- **It cannot publish.** For a film on HOLD it shows the command, and you type it in a terminal. When `brief.json` has changed since that film was made, the command is gone until you run the film again.
+- **It sends no cloud or GPU shots, but a run is not always free.** Runs leave out `--submit`, so shots of those engines wait. What works without `--submit` does run: your voice command in `FRAMECRAFT_TTS_COMMAND` or a source plugin. If that is a paid service, running again can cost money.
+- **Who can reach it.** Only `127.0.0.1` is served, and there is no option to change that. `Host`, `Origin` and a token are checked. The token is new with every start and is part of the address: do not pass it on. After a reload of the page, open the address again. From a container it cannot be reached.
+
+## Drafts and hardware encoders
+
+New in v1.5.0.
+
+```bash
+framecraft autopilot brief.json --draft --out out/film
+framecraft autopilot brief.json --encoder auto --out out/film
+```
+
+- **`--draft`** makes `draft_A.mp4` with a short side of 540 from the finished shots at full size, so no shot is rendered or paid for twice. No gate looks at it. It has its own `draft_report.json`, is not in `provenance.json`, and `framecraft publish` refuses it under any name.
+- **`--encoder auto`** uses a hardware encoder for the last step. A draft does so by itself; the film stays with `libx264` unless you ask. The encoder first has to bring back 12 frames of colour bars at the size of the film: right count, `yuv420p`, BT.709, right colours. A pass is kept for seven days. `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_videotoolbox` and `h264_vaapi` (`FRAMECRAFT_VAAPI_DEVICE`) are tried.
+- **When the test fails or takes longer than 20 s**, when the encoder ends with an error or leaves a file that cannot be read, or when a gate fails the film, `libx264` makes it. `encoder_used` and `fallback_reason` in the report say so. A source clip that cannot be decoded is an error with any encoder. Not covered: an encoder that passes the test and then hangs in the middle of a film; cancel that run and use `--encoder libx264`. Which hardware this ran on: [docs/TESTED.md](docs/TESTED.md#tested-hardware).
+
 ## Publishing
 
 ```bash
@@ -377,6 +406,7 @@ docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(
 |---|---|---|---|---|
 | `flow` | cloud | no | Checks spacing, mutex, frame hashes and credits, then sends once through your `FlowTransport` | A `FlowTransport`; Flow has no public API |
 | `colab` | cloud | no | Writes a filled-in `.ipynb`; upload to Drive, Run all | A Google account |
+| `fal_video` | cloud | no | Asks for the price, writes the request to a ledger, sends it once, fetches the clip | `FAL_KEY` and a budget, `--max-usd` |
 | `comfy_remote` | cloud or own server | no | Uploads frames, runs the workflow, downloads PNG frames, encodes | An https endpoint |
 | `comfy_local` | this machine | yes | Same, and refuses to queue behind other people's jobs | A running ComfyUI with models |
 | `custom` | cloud or this machine | depends | Asks the server for missing nodes, then runs any workflow you exported from ComfyUI | A ComfyUI and an API export |
@@ -399,10 +429,30 @@ framecraft structure --matrix examples/hook_axes.json
 - 3D jobs move between `colab` and `blender_local`, and Wan or FLUX jobs between `colab`, `comfy_remote` and `comfy_local`, with the same job JSON.
 - `params.engine` selects the ComfyUI video engine: `wan` (default), `ltx`, or `cogvideox` (needs `ComfyUI-CogVideoXWrapper`). `params.files` sets other model file names.
 - `custom` runs any ComfyUI workflow. `params.workflow` names the file from "Export (API)", `params.bind` says which inputs receive `prompt`, `seed`, `width`, `height`, `frames`, `image` and so on, as `"<node id>.inputs.<field>"`. Wrong nodes, fields and types are found by `plan`; missing node types are found with `/object_info` before anything is sent. A changed workflow or binding renders again. `params.rights` with `"nc_restricted": true` blocks a commercial film. Fields and two sample workflows: [examples/comfy_workflows](examples/comfy_workflows/README.md).
+- `fal_video` is described [below](#falai-text-to-video).
 - Rule presets: `general_creative`, `commercial_brand`, `short_drama`, `documentary`, `tech_explainer`, in `framecraft/qa/rules/presets/`. Copy one to start your own.
 - Flow defaults (`FlowPolicy`, adjustable) were observed on one account and are not a vendor promise.
 - Autopilot asks each engine for a length and frame rate it can deliver, from `framecraft/backends/registry.py`, and converts the result.
 - Extras: `ffmpeg`, `render`, `manim`, `diffusers`, for example `framecraft-studio[render,manim]` in the command above. To work on FrameCraft itself, clone it and run `pip install -e ".[dev,render,ffmpeg]"`.
+
+### fal.ai, text to video
+
+New in v1.5.0, text to video only. **It costs dollars, and it was never used with a real account yet**, see [docs/TESTED.md](docs/TESTED.md).
+
+```json
+{"picture": "Waves break on rocks", "cause": "Wind drives the swell", "seconds": 4, "kind": "video", "engine": "fal_video",
+ "params": {"model": "fal-ai/wan-25-preview/text-to-video", "input": {"duration": "5", "aspect_ratio": "9:16", "resolution": "720p"}}}
+```
+
+```bash
+framecraft autopilot brief.json --out out/film --submit --max-usd 3
+```
+
+`model` is a text-to-video endpoint of fal.ai, `input` what its page lists besides the prompt. A model without a `duration` needs `"seconds"`, the length of its clip. `engine: "auto"` never chooses it. The licence of the clip depends on the model: declare it in `assets`.
+
+- **No second request for the same shot unless you ask for it.** Every request is written to `fal_ledger.json` in the state folder before it is sent. When a run breaks off, the next one fetches the clip of the request on record. When nobody can tell whether a request arrived, the run stops; look at your fal.ai dashboard, then use `--force-resend SHOT` to send, and maybe pay, again. This holds for one state folder: another machine, a deleted ledger, or a changed prompt, model or input is a new request.
+- **A gate before sending, not a limit on your invoice.** `--max-usd` is for one brief `id` and adds up over all runs and folders, requests with an unknown end included. The price comes from the estimate of fal.ai at your account's prices. Only `complete` and `exact` passes by itself. For anything else you state what one clip may cost with `--accept-usd`, more than 0, and that amount is counted.
+- **Where data goes.** The key goes to `queue.fal.run` and `api.fal.ai` only, the prompt with it. Clips come from `fal.media`, without the key and without redirects.
 
 ## Plugins
 
@@ -438,11 +488,11 @@ These projects are strong at what they were built for, and FrameCraft runs sever
 | Manim | Mathematical animation | Manim scenes as shots of a larger film |
 | Three.js | Real-time 3D in the browser | Deterministic frames, sound and packaging |
 
-FrameCraft has no graphical editor, no built-in speech engine and a much smaller community.
+FrameCraft has no graphical editor (`framecraft studio` is a viewer), no built-in speech engine and a much smaller community.
 
 ## Environment variables
 
-All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FRAMECRAFT_STATE_DIR` (receipts and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `FRAMECRAFT_VAAPI_DEVICE`, `FRAMECRAFT_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
 
 ## Tests and safety
 

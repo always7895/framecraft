@@ -125,12 +125,10 @@ class Workspace:
         return p
 
     def media(self, name: str | Path) -> Path:
-        """A real video or sound file. Playlists and scripts, which FFmpeg also opens, can name files anywhere on the disk."""
+        """A real video or sound file, and no playlist or script."""
+        from framecraft.media import is_media
         p = self.file(str(name))
-        with p.open("rb") as f:
-            b = f.read(12)
-        if not (b[4:8] in (b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide") or b[:4] in (b"\x1aE\xdf\xa3", b"RIFF", b"RF64", b"fLaC", b"OggS") or b[:3] == b"ID3"
-                or b[:1] == b"\xff" and b[1:2] >= b"\xe0"):
+        if not is_media(p):
             raise ValueError(f"{p.name} is not a video or sound file (mp4, mov, mkv, webm, avi, wav, flac, ogg, mp3, aac)")
         return p
 

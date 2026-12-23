@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrameCraft Studio</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header><h1>FrameCraft Studio</h1><p id="status" role="status"></p></header>
+<main>
+<nav aria-label="Projects 專案"><h2>Projects 專案</h2><ul id="projects"></ul></nav>
+<div id="project" hidden>
+<h2 id="name"></h2>
+<section aria-labelledby="h-films">
+<h3 id="h-films">Films 成片</h3>
+<div id="films"></div>
+<p><button type="button" id="both" hidden>Play A and B together 同步播放</button></p>
+</section>
+<section id="hold" aria-labelledby="h-hold" hidden>
+<h3 id="h-hold">HOLD: publish from your terminal 由你在終端機發布</h3>
+<p>Nothing was sent, and this page cannot send. Watch the film at full size, then run the command yourself in this folder:<br>尚未送出，此頁也無法送出。請先以原尺寸看完成片，再於此資料夾自行執行：</p>
+<pre id="folder"></pre><pre id="commands"></pre>
+</section>
+<p id="stale" hidden>brief.json is not the one this film was made from. Run the film again and watch it; the command for publishing comes back then.<br>企劃已改，或報告沒有企劃紀錄。請先重跑並觀看成片，之後才會顯示發布指令。</p>
+<section aria-labelledby="h-run">
+<h3 id="h-run">Run again 重跑</h3>
+<p><button type="button" data-action="draft">Draft 草稿</button> <button type="button" data-action="film">Film with all gates 成片與閘門</button>
+<button type="button" data-action="covers" data-variant="A">Covers A 封面</button> <button type="button" data-action="covers" data-variant="B">Covers B 封面</button></p>
+<p>Shots of cloud or GPU engines are never sent from here; they need <code>--submit</code> in a terminal.<br>雲端與 GPU 鏡頭不會從這裡送出，需在終端機使用 <code>--submit</code>。</p>
+<p>A voice command or source plugin that you set up does run, and may use a paid service.<br>你設定的語音指令與素材來源插件會照常執行，可能用到付費服務。</p>
+<div id="jobs"></div>
+</section>
+<section aria-labelledby="h-gates"><h3 id="h-gates">Report 品質報告</h3><div class="scroll"><table><thead><tr><th>Stage 階段</th><th>Status 狀態</th><th>Detail 說明</th></tr></thead><tbody id="stages"></tbody></table></div><div id="gates"></div></section>
+<section aria-labelledby="h-covers"><h3 id="h-covers">Covers 封面候選</h3><div id="covers"></div></section>
+<section aria-labelledby="h-brief">
+<h3 id="h-brief"><label for="brief">brief.json</label></h3>
+<textarea id="brief" spellcheck="false" rows="24"></textarea>
+<p><button type="button" id="save">Save 儲存</button> <button type="button" id="reload">Reload 重新載入</button></p>
+</section>
+</div>
+</main>
+</body>
+</html>

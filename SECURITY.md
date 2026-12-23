@@ -22,6 +22,8 @@
 - `framecraft mcp` 沒有發布工具，也不接受 `approve_publish`；發布包一律 dry run。它只讀寫 `--root` 資料夾，不覆寫既有內容。
 - 來源插件不能替素材放行：自報的 `allowed` 記為 `unknown`，`forbidden` 永不解除。
 - `framecraft export` 預設不寫入本機路徑，名稱以 XML 與 URL 規則跳脫。
+- `framecraft studio` 只綁 `127.0.0.1`，檢查 `Host`（防 DNS rebinding）、`Origin` 與每次啟動更換的權杖；CSP 為 `default-src 'self'`，檔案內容一律以純文字顯示。端點只收專案名稱與列舉動作，沒有發布路由，重跑不帶 `--submit`。影片網址用另一個只能讀取的權杖。
+- `fal_video` 的金鑰只送往 `queue.fal.run` 與 `api.fal.ai`；片段只從 `fal.media` 下載，不帶金鑰。送件前先寫帳本，結果不明不重送。帳本沒有金鑰也沒有提示詞。
 - 模型回答視為不可信資料，必須通過格式檢查，且不能推翻規則。
 
 **你要負責的部分**：插件（entry points）與別人給的 ComfyUI 工作流會以你的權限執行，只用可信來源。ComfyUI 自訂節點、GLB、Blender 檔與模型權重可能含有惡意內容，只用可信來源。不要把 ComfyUI 或本機 LLM 伺服器直接暴露到公開網路。
@@ -50,6 +52,8 @@
 - `framecraft mcp` has no publishing tool and accepts no `approve_publish`; a package is always a dry run. It reads and writes the `--root` folder only and overwrites nothing.
 - A source plugin cannot clear a clip: its `allowed` is recorded as `unknown`, and `forbidden` is never lifted.
 - `framecraft export` writes no path of your computer unless you ask for it, and escapes names for XML and URLs.
+- `framecraft studio` serves `127.0.0.1` only and checks `Host` (against DNS rebinding), `Origin` and a token that changes with every start. Its policy is `default-src 'self'`, and what comes from files is shown as plain text. Its endpoints take the name of a project and an action from a list; there is no route that publishes, and runs leave out `--submit`. Addresses of videos carry another token that can only read.
+- The key of `fal_video` goes to `queue.fal.run` and `api.fal.ai` only; clips come from `fal.media`, without the key. The ledger is written before a request is sent, and a request with an unknown end is not repeated. The ledger holds neither key nor prompt.
 - Model answers are untrusted data. They must pass a format check and cannot overrule a rule.
 
 **Your part**: plugins (entry points) and ComfyUI workflows from others run with your rights, so use sources you trust. ComfyUI custom nodes, GLB files, Blender files and model weights can be malicious, so use sources you trust. Do not expose ComfyUI or a local LLM server to the public internet.
