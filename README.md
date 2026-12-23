@@ -46,6 +46,9 @@ The score of the demo is synthesized from its own cuts. Its sync result is there
 | `manim`, `blender_local`, `diffusers_local` | | not recorded | Stand-in programs |
 | `comfy_remote`, `comfy_local`, `custom`, `local_llm_router` | | not recorded | Fake servers |
 | `--topic`, Pexels, Pixabay | | not recorded | Fake servers; never used with a real key |
+| `framecraft mcp` | Ubuntu, Windows, macOS | Windows 11, as a process over stdio; not recorded inside a desktop client | |
+| `Dockerfile` | Ubuntu: build, `doctor`, demo | not recorded | |
+| `notebooks/framecraft_colab.ipynb` | | not recorded | Format and commands are checked, not executed in Colab |
 | `colab` | | not recorded | Notebook is written and checked, not executed |
 | `flow` | | not recorded | Fake transport; Flow has no public API |
 | `youtube_shorts`, `tiktok`, `instagram_reels`, `x_video` | | never used with a live account | 4 official APIs, mock tests pass |
@@ -55,7 +58,23 @@ The score of the demo is synthesized from its own cuts. Its sync result is there
 
 ## Skills and what they look like
 
-All pictures are made by `python tools/make_demos.py` with the code in this repository. More detail: [docs/SKILLS_SHOWCASE.md](docs/SKILLS_SHOWCASE.md).
+The other pictures are made by `python tools/make_demos.py` with the code in this repository. More detail: [docs/SKILLS_SHOWCASE.md](docs/SKILLS_SHOWCASE.md).
+
+### The real pipeline at work
+
+Every number is read from a gate in the same run: `python tools/render_showcase_gifs.py`.
+
+![A 3D shape turns under a light shaft; the card on it has a measured contrast above 4.5](docs/assets/demo_3d_card.gif)
+
+A real Three.js shot, assembled with an `edge_band` card. The contrast is the lowest of any frame of the encoded film.
+
+![Caption words light up one after the other in English and Chinese, with the measured contrast of both colours](docs/assets/demo_karaoke_wcag.gif)
+
+Karaoke captions drawn by `CardLayer`. The spoken word and the other words are measured separately; both have to reach WCAG 4.5.
+
+![Two films side by side: a moving ball on a still picture fails, the same ball on a live background passes](docs/assets/demo_qa_gates.gif)
+
+Same ball, same card. On the left the background is one still picture and the text has no backing: `detect_frozen_background()` and the contrast gate fail it, while a plain static check finds nothing.
 
 ### Shader and light effects
 
@@ -142,7 +161,7 @@ What you know about the rights of your files goes into the brief. The ids are th
 
 ## From a subject to a film
 
-New after v1.1.0. `--topic` needs an OpenAI-compatible server: OpenAI, OpenRouter, Ollama, LM Studio, llama.cpp or vLLM.
+New in v1.2.0. `--topic` needs an OpenAI-compatible server: OpenAI, OpenRouter, Ollama, LM Studio, llama.cpp or vLLM.
 
 | Variable | Meaning |
 |---|---|
@@ -167,7 +186,7 @@ Provider, page, creator, licence and a `caveat` go into `provenance.json`. Both 
 
 ## Narration and karaoke captions
 
-New after v1.1.0. Add `voiceover` to the brief; a brief without it gives the same film as before.
+New in v1.2.0. Add `voiceover` to the brief; a brief without it gives the same film as before.
 
 ```json
 "voiceover": {"segments": [
@@ -224,6 +243,50 @@ Fields of `meta.json`:
 - Platforms may limit new apps: TikTok allows only private posts before its audit, and Google may lock uploads of unverified projects to private.
 - Receipts in `~/.framecraft/receipts.json` stop a second post from any folder, also of a new encode of the same brief and variant, and when two runs start at once. `--force-republish` goes past them. Name your accounts in `FRAMECRAFT_YOUTUBE_ACCOUNT`, `FRAMECRAFT_TIKTOK_ACCOUNT` or `FRAMECRAFT_X_ACCOUNT` if you use more than one. Status `unknown` means the connection broke after the last request: check the account first.
 - **The four API flows are tested against fake servers built from the official documents. They have not been used with a live account yet.** Start with a private or draft post.
+
+## AI agents over MCP
+
+`framecraft mcp` lets Claude Desktop, Cursor, T3 Code and other MCP clients prepare and check a film. **There is no tool that publishes.** An agent stops at the finished package; a person watches the film and sends it from a terminal.
+
+```bash
+framecraft mcp --root /path/to/your/films
+```
+
+| Tool | What it does |
+|---|---|
+| `framecraft_doctor` | Checks the installation, FFmpeg and plugins |
+| `framecraft_plan_brief` | Checks a `brief.json`, or starts one with `template`. Renders nothing; the result is HOLD or FAIL |
+| `framecraft_assemble` | Joins the clips of a timeline, or makes the offline demo |
+| `framecraft_audit_qa` | Frozen background, contrast of three layers, length of sound and picture, structure |
+| `framecraft_export_subtitles` | `.srt` and `.ass` from a `words.json` |
+| `framecraft_prepare_publish_pack` | Upload package and rights audit, always a dry run |
+
+The client starts the server itself. Claude Desktop reads this from `claude_desktop_config.json`, Cursor from `.cursor/mcp.json`:
+
+```json
+{"mcpServers": {"framecraft": {"command": "framecraft", "args": ["mcp", "--root", "/path/to/your/films"]}}}
+```
+
+In T3 Code add an MCP server named `framecraft` with the command `framecraft` and the arguments `mcp`, `--root` and your folder. If the client does not find `framecraft`, give the full path of the program; from the container use `docker` with the arguments of the last example below.
+
+- **One folder.** Every path has to lie inside `--root`, also the paths inside a timeline or brief, after links are followed. Anything else gets error `-32010`, `PATH_OUTSIDE_ROOT`. Results go to a new or empty folder, so nothing is overwritten.
+- **Errors.** `-32700`, `-32600`, `-32601` and `-32602` as in JSON-RPC. A tool that could not do its work answers with `isError` and `TOOL_FAILED`.
+- **Limits.** Protocol revisions 2024-11-05 to 2025-11-25, which open with `initialize`. A client that speaks only the later revisions without a handshake cannot connect. Calls run one after the other, and a long film takes minutes. Rendering a brief stays in the terminal. The rule covers these tools only: an agent that may also run shell commands can reach the command line.
+
+## Docker and Colab
+
+[Open the notebook in Colab](https://colab.research.google.com/github/always7895/framecraft/blob/main/notebooks/framecraft_colab.ipynb): it installs FrameCraft from GitHub, runs `doctor` and the demo, and shows the film. No GPU, key or Drive.
+
+The image is CPU only and holds Python, FFmpeg and this package. No browser, so no `threejs`; no speech engine.
+
+```bash
+docker build -t framecraft .
+docker run --rm framecraft doctor
+docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft autopilot --demo --out out/demo
+docker run --rm -i -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft mcp --root /work
+```
+
+For Chinese, Japanese or Korean text put a font into the mounted folder and add `-e FRAMECRAFT_FONT=/work/your-font.ttc`.
 
 ## Backends
 

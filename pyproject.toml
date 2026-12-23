@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "framecraft-studio"
-version = "1.1.0"
+version = "1.2.0"
 description = "Video production engine for any genre: cloud, local and programmatic backends (Flow, Colab, ComfyUI, Diffusers, Blender, Three.js, Remotion, Manim), scheduling, QA gates, frame-exact assembly and approval-gated publishing"
 readme = "README.md"
 requires-python = ">=3.11"

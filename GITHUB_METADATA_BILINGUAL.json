@@ -25,20 +25,21 @@
       "agent-skills",
       "python",
       "youtube-shorts",
-      "social-media"
+      "social-media",
+      "mcp-server"
     ]
   },
   "release": {
-    "tag": "v1.1.0",
+    "tag": "v1.2.0",
     "target": "main",
-    "title": "FrameCraft v1.1.0",
+    "title": "FrameCraft v1.2.0",
     "draft": false,
     "prerelease": false,
     "assets": [
-      "dist/framecraft-v1.1.0.zip",
-      "dist/framecraft-v1.1.0.tar.gz",
+      "dist/framecraft-v1.2.0.zip",
+      "dist/framecraft-v1.2.0.tar.gz",
       "dist/SHA256SUMS.txt"
     ],
-    "notes": "## 繁體中文\n\nv1.1.0：從企劃到發布包，一個指令。\n\n套件名稱改為 `framecraft-studio`。`pip install framecraft` 會裝到無關的第三方套件。\n\n- `framecraft autopilot --demo`：離線、純 CPU，產出一支 9:16 影片、視覺報告與發布包；`--ab` 產出兩支變體\n- `framecraft publish`：六個平台的規格檢查與發布包。4 個官方 API 通過 mock 測試，另有 2 個創作者離線發布包。預設不送出，需 `--approve-publish`、環境變數權杖與已釐清的素材權利\n- 使用者層級收據防止重複發布；`provenance.json` 記錄素材來源與商用權利\n- `framecraft doctor`：檢查安裝衝突、工具與權杖是否設定\n- 凍結背景偵測，固定機位鏡頭可標為 `locked`\n- `edge_band` 與 `clean_shadow` 字卡襯底，成片實測對比 4.5 以上\n- `procedural` 後端：純 NumPy 動態圖形\n\n升級注意：從舊名稱升級請先 `pip uninstall framecraft`。音訊與影片長度差超過 0.1 秒會報錯。`framecraft retention` 改名為 `framecraft structure`。\n\n四個平台的 API 流程以假伺服器測試，尚未用真實帳號發布過。觀看數預估一律標註 `UNVERIFIED`。\n\n下載後可用 `SHA256SUMS.txt` 核對。\n\n## English\n\nv1.1.0: one command from a brief to an upload package.\n\nThe package is now called `framecraft-studio`. `pip install framecraft` gets you an unrelated third-party package.\n\n- `framecraft autopilot --demo`: offline, CPU only; one 9:16 film, a visual report and a package. `--ab` makes two variants\n- `framecraft publish`: checks and packages for six platforms. 4 official APIs pass mock tests, plus 2 offline packages for creators. Nothing is sent without `--approve-publish`, a token in the environment and cleared asset rights\n- Receipts per user stop a second post; `provenance.json` records where assets come from and their commercial rights\n- `framecraft doctor`: install conflicts, tools, and whether tokens are set\n- Frozen background detection; tripod shots can be marked `locked`\n- `edge_band` and `clean_shadow` text backings, contrast 4.5 or better on the finished film\n- `procedural` backend: motion graphics in plain NumPy\n\nWhen you upgrade: run `pip uninstall framecraft` first if you installed under the old name. Sound that differs from the picture by more than 0.1 s is an error. `framecraft retention` is now `framecraft structure`.\n\nThe four API flows are tested against fake servers and have not been used with a live account yet. View forecasts are always marked `UNVERIFIED`.\n\nVerify downloads with `SHA256SUMS.txt`.\n"
+    "notes": "## 繁體中文\n\nv1.2.0：旁白與逐詞字幕、從主題到企劃、給 AI 代理的安全 MCP。\n\n- 旁白：你的錄音、外部指令或 Kokoro；逐詞高亮字幕兩種字色編碼後都達 WCAG 4.5；人聲出現時自動壓低配樂；匯出 `.srt` 與 `.ass`\n- `--topic`：由你設定的語言模型寫企劃；`stock_query` 抓取 Pexels 與 Pixabay 素材並記錄權利\n- `custom` 引擎：執行任何從 ComfyUI 匯出的 API 工作流；插件可加入引擎、人聲與平台\n- `framecraft mcp`：六個工具，只能準備與稽核，沒有發片工具，路徑限制在一個資料夾\n- 純 CPU `Dockerfile` 與一鍵 Colab 筆記本\n\n誠實限制：語言模型、素材庫、ComfyUI 與四個平台的發布 API 只以假伺服器測試，尚未使用真實金鑰或帳號。Colab 筆記本尚未在 Colab 執行過。觀看數預估一律標註 `UNVERIFIED`。\n\n下載後可用 `SHA256SUMS.txt` 核對。\n\n## English\n\nv1.2.0: narration with karaoke captions, a brief from a subject, and safe MCP tools for AI agents.\n\n- Narration from your recording, your command or Kokoro; karaoke captions with both colours at WCAG 4.5 after encoding; music steps back under the voice; `.srt` and `.ass` export\n- `--topic`: the language model you set up writes the brief; `stock_query` finds Pexels and Pixabay footage and records its rights\n- Engine `custom` runs any API workflow exported from ComfyUI; plugins add engines, voices and platforms\n- `framecraft mcp`: six tools that prepare and check, none that publishes, limited to one folder\n- A CPU-only `Dockerfile` and a Colab notebook\n\nKnown limits: the language model, stock footage, ComfyUI and the four publishing APIs are tested with fake servers only, not with a real key or account yet. The Colab notebook has not been executed in Colab yet. View forecasts are always marked `UNVERIFIED`.\n\nVerify downloads with `SHA256SUMS.txt`.\n"
   }
 }
