@@ -236,6 +236,14 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if (a.video is None) == (a.matrix is None):
         ap.error("give a video or --matrix")
+    try:
+        return _report(a)
+    except (ValueError, OSError, RuntimeError, TypeError, AttributeError) as e:  # the last two: JSON of another shape
+        print(f"error: {' '.join(str(e).split())}", file=sys.stderr)
+        return 1
+
+
+def _report(a: argparse.Namespace) -> int:
     suite = load_suite(a.suite)
     if a.matrix:
         rows = hook_matrix(json.loads(a.matrix.read_text(encoding="utf-8")), suite, full=a.full)

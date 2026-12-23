@@ -110,7 +110,7 @@ def _steady(video: Path, info: dict, folder: Path) -> tuple[Path, dict]:
     fps = info["fps"] if info["cfr"] else min(60, max(1, round(num / den)))
     copy = folder / "steady.mp4"
     run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", str(video), "-map", "0:v:0", "-vf", f"fps={fps}:start_time=0", "-an", "-c:v", "libx264", "-crf", "10",
-         "-preset", "fast", "-pix_fmt", "yuv420p", str(copy)])
+         "-preset", "fast", "-pix_fmt", "yuv420p", str(copy)], out=copy)
     return copy, probe(copy)
 
 
@@ -145,7 +145,7 @@ def reframe(video, out, *, width: int = 1080, height: int = 1920, faces: Callabl
             # the sound of the original, untouched when MP4 can hold it as it is
             codec = ["-c:a", "copy"] if sound["audio_codec"] == "aac" else ["-c:a", "aac", "-b:a", "192k"]
             run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", str(silent), "-i", str(video), "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "copy", *codec,
-                 "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(out)])
+                 "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(out)], out=out)
             got = probe(out)
             if (got["width"], got["height"], got["frames"], bool(got["channels"])) != (width, height, info["frames"], bool(sound["channels"])):
                 raise RuntimeError(f"the result has {got['width']}x{got['height']}, {got['frames']} frames, {got['channels']} channels")

@@ -261,11 +261,15 @@ def main(argv=None) -> int:
     ap.add_argument("scene", type=Path)
     ap.add_argument("--out", type=Path)
     a = ap.parse_args(argv)
-    spec = SceneSpec.model_validate_json(a.scene.read_text(encoding="utf-8"))
-    if a.out:
-        render(spec, a.out)
-    else:
-        print(json.dumps(spec.resolve(), ensure_ascii=False, indent=1))
+    try:
+        spec = SceneSpec.model_validate_json(a.scene.read_text(encoding="utf-8"))
+        if a.out:
+            render(spec, a.out)
+        else:
+            print(json.dumps(spec.resolve(), ensure_ascii=False, indent=1))
+    except (ValueError, OSError, RuntimeError) as e:
+        print(f"error: {' '.join(str(e).split())}", file=sys.stderr)
+        return 1
     return 0
 
 
