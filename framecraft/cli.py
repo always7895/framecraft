@@ -10,6 +10,11 @@
   framecraft autopilot BRIEF.json --out DIR         brief to publishing package, all gates; --demo runs offline
   framecraft autopilot --topic "SUBJECT" --out DIR  the same from a subject, planned by the language model you set up
   framecraft publish --video FILM.mp4 --platforms A,B --meta META.json   checks and package; sends only with --approve-publish
+  framecraft clip FILM.mp4 --out DIR                the most promising parts of a long film, as files
+  framecraft reframe FILM.mp4 --out VERTICAL.mp4    wide to 9:16, following one face
+  framecraft beatsync MUSIC [--brief B --brief-out C]  find beats and move cuts onto them
+  framecraft covers FILM.mp4 --out DIR              five cover suggestions to choose from
+  framecraft analytics EXPORT.csv ... --out DIR     summary of platform exports, and A against B
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
   framecraft mcp --root DIR                         six tools for AI agents over MCP; they prepare and check, and cannot publish
   framecraft --version
@@ -28,7 +33,8 @@ from framecraft import __version__
 TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers": "backends.diffusers_local", "comfy-queue": "backends.comfy_local",
          "llm": "backends.local_llm_router", "copy": "qa.declarative_eval", "vqa": "qa.vqa_gate", "structure": "qa.structure_gate",
          "retention": "qa.viral_retention_gate", "doctor": "doctor", "publish": "publish.cli", "autopilot": "pipeline.autopilot",
-         "subtitles": "post.subtitles", "mcp": "mcp_server"}
+         "subtitles": "post.subtitles", "mcp": "mcp_server", "clip": "clip.clipper", "reframe": "clip.reframe",
+         "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest"}
 
 
 def main(argv=None) -> int:

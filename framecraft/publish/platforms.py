@@ -1,7 +1,7 @@
 """The six platforms. Limits were read from the official API documents in December 2026 unless a note says otherwise. Check them again
 before you rely on them: platforms change limits without notice.
 
-Direct API: youtube_shorts, tiktok, instagram_reels, x_video. Package only: bilibili, xiaohongshu_douyin.
+Direct API: youtube_shorts, tiktok, instagram_reels, x_video. Package only: bilibili, xiaohongshu_douyin. On request: postiz, a bridge in postiz.py.
 Other packages add platforms through the entry point group framecraft.publishers, see framecraft/plugins.py.
 """
 from __future__ import annotations
@@ -13,6 +13,7 @@ import urllib.parse
 from framecraft import plugins
 
 from .base import Meta, PublishError, Row, SocialPublisher
+from .postiz import Postiz
 
 MB = 1024**2
 
@@ -277,14 +278,14 @@ class XiaohongshuDouyin(PackageOnly):
             "no public posting API was found for Xiaohongshu. Upload by hand in each creator studio.")
 
 
-PLATFORMS: dict[str, type[SocialPublisher]] = {c.name: c for c in (YouTubeShorts, TikTok, InstagramReels, XVideo, Bilibili, XiaohongshuDouyin)}
+PLATFORMS: dict[str, type[SocialPublisher]] = {c.name: c for c in (YouTubeShorts, TikTok, InstagramReels, XVideo, Bilibili, XiaohongshuDouyin, Postiz)}
 
 
 def pick(names: str | list[str]) -> list[str]:
-    """Comma list or "all"."""
+    """Comma list or "all", which leaves out bridges such as postiz."""
     plugins.load()
     names = [x.strip() for x in names.split(",") if x.strip()] if isinstance(names, str) else list(names)
-    names = list(PLATFORMS) if names == ["all"] else list(dict.fromkeys(names))
+    names = [n for n, c in PLATFORMS.items() if c.in_all] if names == ["all"] else list(dict.fromkeys(names))
     if not names or (bad := set(names) - PLATFORMS.keys()):
         raise ValueError(f"unknown platforms {sorted(bad) if names else []}; choose from {', '.join(PLATFORMS)}")
     return names

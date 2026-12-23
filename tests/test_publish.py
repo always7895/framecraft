@@ -19,8 +19,10 @@ TOKEN = "t0ken-for-tests"
 FACTS = {"width": 1080, "height": 1920, "fps": 24.0, "cfr": True, "frames": 720, "duration_s": 30.0, "bytes": 25_000_123, "container": "mp4", "codec": "h264",
          "pix_fmt": "yuv420p", "audio_codec": "aac", "sample_rate": 48000, "channels": 2, "sha256": "a" * 64}
 META = Meta(title="How light moves", description="A short study.", tags=("light", "motion graphics"), language="en", cover_s=1.5, privacy="public", mode="direct",
-            localizations={"zh-Hant": {"title": "光怎麼移動"}}, chapters=({"at_s": 0, "text": "Start"}, {"at_s": 65, "text": "End"}))
+            localizations={"zh-Hant": {"title": "光怎麼移動"}}, chapters=({"at_s": 0, "text": "Start"}, {"at_s": 65, "text": "End"}),
+            postiz={"channels": [{"id": "ch-1", "type": "youtube"}]})
 DIRECT = [n for n, c in PLATFORMS.items() if c.env]
+POSTIZ_URL = "https://post.example.com/api/public/v1"
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +37,7 @@ def no_tokens_and_no_network(monkeypatch):
 def tokens(monkeypatch):
     for n in DIRECT:
         for e in PLATFORMS[n].env:
-            monkeypatch.setenv(e, "17841400000000000" if e.endswith("USER_ID") else TOKEN)
+            monkeypatch.setenv(e, "17841400000000000" if e.endswith("USER_ID") else POSTIZ_URL if e.endswith("URL") else TOKEN)
 
 
 class FakeWeb:
@@ -129,7 +131,7 @@ def test_meta_defaults_are_safe_and_typos_are_errors():
         with pytest.raises(ValidationError):
             Meta(**bad)
     assert Meta(title="x", overrides={"tiktok": {"title": "y"}}).on("tiktok").title == "y" and META.timestamps() == "00:00 Start\n01:05 End"
-    assert pick("all") == list(PLATFORMS) and pick("tiktok, tiktok") == ["tiktok"]
+    assert pick("all") == [n for n in PLATFORMS if n != "postiz"] and pick("tiktok, tiktok") == ["tiktok"]
     for bad in ("", "tiktok,myspace"):
         with pytest.raises(ValueError, match="choose from"):
             pick(bad)
