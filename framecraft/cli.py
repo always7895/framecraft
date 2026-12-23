@@ -15,6 +15,7 @@
   framecraft beatsync MUSIC [--brief B --brief-out C]  find beats and move cuts onto them
   framecraft covers FILM.mp4 --out DIR              five cover suggestions to choose from
   framecraft analytics EXPORT.csv ... --out DIR     summary of platform exports, and A against B
+  framecraft skills install --dest DIR              copy the manuals for AI agents to a folder; overwrites nothing
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
   framecraft mcp --root DIR                         six tools for AI agents over MCP; they prepare and check, and cannot publish
   framecraft --version
@@ -34,7 +35,7 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "llm": "backends.local_llm_router", "copy": "qa.declarative_eval", "vqa": "qa.vqa_gate", "structure": "qa.structure_gate",
          "retention": "qa.viral_retention_gate", "doctor": "doctor", "publish": "publish.cli", "autopilot": "pipeline.autopilot",
          "subtitles": "post.subtitles", "mcp": "mcp_server", "clip": "clip.clipper", "reframe": "clip.reframe",
-         "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest"}
+         "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest", "skills": "skills"}
 
 
 def main(argv=None) -> int:
@@ -48,7 +49,7 @@ def main(argv=None) -> int:
     if argv and argv[0] in TOOLS:
         return importlib.import_module(f"framecraft.{TOOLS[argv[0]]}").main(argv[1:])
     # imported here, so that "framecraft doctor" still runs when OpenCV or another dependency is broken
-    from framecraft import plugins
+    from framecraft import memory, plugins
     from framecraft.backends.base import BackendError, JobSpec, StartEndFrameSpec
     from framecraft.backends.registry import BACKENDS, backend, ready
     plugins.load()
@@ -68,6 +69,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--voice", type=Path, help="narration, at most as long as the film; the audio of the timeline becomes the music under it")
     p.add_argument("--words", type=Path, help="words.json: burn karaoke captions into the bottom of the picture")
+    memory.add_option(p)
     a = ap.parse_args(argv)
     try:
         if a.cmd == "backends":
@@ -76,6 +78,7 @@ def main(argv=None) -> int:
             r = StartEndFrameSpec.lock(a.start, a.end).model_dump(mode="json")
         elif a.cmd == "assemble":
             from framecraft.post.master_assembler import Timeline, assemble, narrated
+            memory.use(a.memory_profile)
             tl = Timeline.model_validate_json(a.timeline.read_bytes())
             tl, sound = narrated(tl, a.out, a.voice, a.words) if a.voice or a.words else (tl, {})
             r = assemble(tl, a.out) | sound

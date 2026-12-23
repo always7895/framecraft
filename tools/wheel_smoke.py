@@ -52,12 +52,15 @@ def smoke(work: Path) -> dict:
     run("framecraft", "mcp", "--help")
     doctor = json.loads(run("framecraft", "doctor", "--json"))
     run("framecraft-studio", "backends")
+    first, second = (json.loads(run("framecraft", "skills", "install", "--dest", "skills")) for _ in range(2))
+    if len(first["installed"]) != 5 or first["skipped"] or second != {"installed": [], "skipped": first["installed"]}:
+        raise RuntimeError(f"skills of the wheel: {first}, then {second}")
     run("framecraft", "autopilot", "--demo", "--out", "demo")
     report = json.loads((away / "demo/report.json").read_text(encoding="utf-8"))
     if report["status"] != "HOLD" or not (away / "demo/film_A.mp4").stat().st_size or (away / "demo/film_B.mp4").exists():
         raise RuntimeError(f"unexpected demo result: {report['status']}")
     return {"wheel": wheel.name, "version": run("framecraft", "--version").strip(), "doctor": {c["check"]: c["status"] for c in doctor["checks"]},
-            "demo": report["status"], "demo_s": report["took_s"]}
+            "demo": report["status"], "demo_s": report["took_s"], "skills": first["installed"]}
 
 
 def main(argv=None) -> int:

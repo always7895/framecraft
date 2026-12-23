@@ -9,10 +9,13 @@ import shutil
 import subprocess
 from collections.abc import Iterator
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+from framecraft import memory, requirement
 
 EXACT = "accurate_rnd+full_chroma_int"  # swscale's fast path darkens every generation by about 2/255
 
@@ -36,7 +39,7 @@ def find_tool(name: str) -> str | None:
 def tool(name: str) -> str:
     if path := find_tool(name):
         return path
-    hint = ', or pip install "framecraft-studio[ffmpeg]"' if name == "ffmpeg" else ""
+    hint = f", or pip install {requirement('ffmpeg')}" if name == "ffmpeg" else ""
     raise FileNotFoundError(f"{name} not found; install it or set FRAMECRAFT_{name.upper()}{hint}")
 
 
@@ -128,30 +131,86 @@ def audio_seconds(path) -> float:
     return len(raw) / 2 / 8000
 
 
-def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0) -> None:
+def missing_colors(video) -> dict[str, str]:
+    """BT.709 for the colour facts that an HD film in YUV leaves open; players assume the same. Empty when it names its matrix, is smaller or is RGB.
+    Without the label FFmpeg reads it as BT.601, which shifts greens and reds."""
+    p = subprocess.run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video)], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    log = p.stderr.decode("utf-8", "replace")  # the exit code is 1: there is no output file
+    m = re.search(r"^\s*Stream #\d+:\d+.*?: Video: .*?\b(?:yuv|nv|p0)\w+(?:\(([^)]*)\))?, (\d+)x(\d+)", log, re.M)
+    if not m or (max(int(m[2]), int(m[3])) < 1280 and min(int(m[2]), int(m[3])) < 720):
+        return {}
+    # "tv, matrix/primaries/transfer, progressive"; one word when all three have the same name, nothing when all three are open
+    named = next((x for x in (m[1] or "").split(", ") if "/" in x or x in ("bt709", "bt470bg", "smpte170m", "smpte240m")), "unknown")
+    facts = (named.split("/") * 3)[:3]
+    return {k: "bt709" for k, x in zip(("colorspace", "color_primaries", "color_trc"), facts) if x == "unknown"} if facts[0] == "unknown" else {}
+
+
+def lean() -> list[str]:
+    """libx264 keeps dozens of frames per thread and for its lookahead. In the low memory profile it gets few of both; size and quality stay."""
+    return ["-threads", "2", "-rc-lookahead", "10"] if memory.low() else []
+
+
+def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0) -> dict[str, str]:
     """Make a clip from elsewhere fit the film: constant frame rate, size, H.264 yuv420p, exactly `frames` frames from in_s on, no sound.
 
-    Going up in frame rate blends neighbours, because repeated frames would be a defect of their own."""
+    Going up in frame rate blends neighbours, because repeated frames would be a defect of their own. Returns the colour facts that were assumed."""
+    assumed = missing_colors(source)
     num, den = map(int, probe(source)["fps"].split("/"))
     change = f"framerate=fps={fps}" if den and num / den < fps else f"fps={fps}"
     # the last picture is held for one frame at most, the rounding of the rate change
-    look = (f"trim=start={in_s:.6f},setpts=PTS-STARTPTS,{change},tpad=stop=1:stop_mode=clone,scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+{EXACT},"
+    label = f"setparams={':'.join(f'{k}={v}' for k, v in assumed.items())}," if assumed else ""
+    look = (f"{label}trim=start={in_s:.6f},setpts=PTS-STARTPTS,{change},tpad=stop=1:stop_mode=clone,"
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+{EXACT},"
             f"crop={width}:{height},setsar=1,format=yuv420p")
     run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", str(source), "-map", "0:v:0", "-vf", look, "-frames:v", str(frames), "-an", "-map_metadata", "-1",
-         "-c:v", "libx264", "-crf", "12", "-preset", "fast", "-r", str(fps), str(out)])
+         "-c:v", "libx264", "-crf", "12", "-preset", "fast", *lean(), *(x for k, v in assumed.items() for x in (f"-{k}", v)), "-r", str(fps), str(out)])
     if (got := probe(out)["frames"]) != frames:
         Path(out).unlink()
         raise ValueError(f"{Path(source).name} gives {got} frames at {fps} fps from {in_s:g} s on, the shot needs {frames}")
+    return assumed
+
+
+@lru_cache(maxsize=64)
+def _times(video: str, size: int, changed: int) -> list[float] | None:
+    """When every frame is shown, in seconds, from the packets and without decoding. size and changed belong to the cache key.
+    None where packets do not map to frames one to one, or where the file has no exact index to seek with."""
+    if Path(video).suffix.lower() not in (".mp4", ".mov", ".m4v", ".mkv"):
+        return None
+    log = run([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", video, "-map", "0:v:0", "-c", "copy", "-copyinkf", "-copyts", "-f", "framecrc", "-"]).stdout.decode()
+    base = re.search(r"^#tb 0: (\d+)/(\d+)", log, re.M)
+    rows = [[x.strip() for x in r.split(",")] for r in log.splitlines() if not r.startswith("#")]
+    if not base or not re.search(r"^#codec_id 0: (h264|hevc|prores)$", log, re.M) or not rows or any(not re.fullmatch(r"-?\d+", r[2]) for r in rows):
+        return None
+    pts, flags = [int(r[2]) for r in rows], [int(r[6][2:], 16) if len(r) > 6 and r[6].startswith("F=") else 1 for r in rows]  # 1: key frame, 4: cut away by an edit list
+    # fields that come apart, or an open group: frames that are shown before their key frame need the group before it, and FFmpeg does not go back that far
+    soonest = np.minimum.accumulate(pts[::-1])[::-1]
+    if len(set(pts)) != len(pts) or not flags[0] & 1 or any(f & 1 and s < t for f, s, t in zip(flags, soonest, pts)):
+        return None
+    return [t * int(base[1]) / int(base[2]) for t in sorted(t for t, f in zip(pts, flags) if not f & 4)]
+
+
+def _seek(video, start: int) -> list[str]:
+    """Input options that make `start` the first frame: FFmpeg jumps to the key frame before it and drops what lies between. Empty: count from the beginning."""
+    if not start or not Path(video).is_file():
+        return []
+    s = os.stat(video)
+    at = _times(str(video), s.st_size, s.st_mtime_ns)
+    if not at or start >= len(at) or (middle := (at[start - 1] + at[start]) / 2) <= 0:  # half a frame away from both, so rounding cannot pick a neighbour
+        return []
+    return ["-seek_timestamp", "1", "-ss", f"{middle:.6f}"]
 
 
 def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0, count: int | None = None,
            fit: str = "stretch") -> Iterator[np.ndarray]:
     """Yield decoded frames as uint8 arrays (BGR or gray). fit="cover" center-crops instead of distorting."""
+    if seek := _seek(video, start):
+        start = 0
     vf = [f"trim=start_frame={start}" + (f":end_frame={start + count}" if count is not None else "")]
     vf.append(f"scale={width}:{height}:flags=area+{EXACT}" if fit == "stretch"
               else f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+{EXACT},crop={width}:{height}")
-    p = subprocess.Popen([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(video), "-map", "0:v:0", "-vf", ",".join(vf), "-fps_mode",
-                          "passthrough", "-f", "rawvideo", "-pix_fmt", "gray" if gray else "bgr24", "-"],
+    few = ["-threads", "2"] if memory.low() else []
+    p = subprocess.Popen([tool("ffmpeg"), "-v", "error", "-nostdin", *few, *seek, "-i", str(video), "-map", "0:v:0", "-vf", ",".join(vf), "-fps_mode", "passthrough",
+                          "-f", "rawvideo", "-pix_fmt", "gray" if gray else "bgr24", "-"],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     shape = (height, width) if gray else (height, width, 3)
     size = int(np.prod(shape))
@@ -190,16 +249,25 @@ class Encoder:
         if audio:  # what is left inside the tolerance is padded or cut, never the picture
             cmd += [*(["-stream_loop", "-1"] if loop_audio else []), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-af", "apad",
                     "-c:a", "aac", "-b:a", "192k", "-t", f"{float(frames / fps):.6f}"]
-        cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "medium", "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{EXACT},format=yuv420p",
+        cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "medium", *lean(), "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{EXACT},format=yuv420p",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", str(out)]
         self._log = open(self.out.with_name(self.out.name + ".log"), "w+b")
         self._p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._log)
 
     def write(self, data) -> None:
+        """Raises as soon as ffmpeg has ended, so nobody computes frames for a film that cannot be finished."""
         try:
-            self._p.stdin.write(data)
+            if self._p.poll() is None:
+                self._p.stdin.write(data)
+                return
         except OSError:
-            pass  # ffmpeg died; close() reports its real error
+            pass
+        code = self._p.wait()
+        raise RuntimeError(f"ffmpeg encode failed: {self._error() or f'it ended early with code {code}'}")
+
+    def _error(self) -> str:
+        self._log.seek(0)
+        return self._log.read().decode("utf-8", "replace")[-600:]
 
     def __enter__(self):
         return self
@@ -210,8 +278,7 @@ class Encoder:
         except OSError:
             pass
         code = self._p.wait()
-        self._log.seek(0)
-        err = self._log.read().decode("utf-8", "replace")[-600:]
+        err = self._error()
         self._log.close()
         Path(self._log.name).unlink()
         if exc or code:

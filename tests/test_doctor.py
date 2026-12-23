@@ -20,7 +20,7 @@ def by(rows):
 def test_the_other_framecraft_is_an_error_with_a_fix():
     assert {r["status"] for r in doctor.conflicts(GOOD)} == {"ok"}
     r = by(doctor.conflicts({**GOOD, "framecraft": "0.3"}))["package name"]
-    assert r["status"] == "error" and "uninstall -y framecraft framecraft-studio" in r["fix"] and "install framecraft-studio" in r["fix"]
+    assert r["status"] == "error" and "uninstall -y framecraft framecraft-studio" in r["fix"] and 'install "framecraft-studio @ git+https://' in r["fix"]
 
 
 @pytest.mark.parametrize("extra", ["opencv-python", "opencv-contrib-python", "opencv-contrib-python-headless"])

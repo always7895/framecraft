@@ -297,16 +297,18 @@ class CardLayer:
         return low
 
     def solve(self, frames) -> float:
-        """Raise alpha until all frames pass. One value for the whole card, so the backing never flickers. Returns the final contrast."""
-        kept, step = list(frames), 0
-        for f in kept:  # a frame that passes keeps passing with more backing, so each frame starts where the last one ended
+        """Raise alpha until all frames pass. One value for the whole card, so the backing never flickers. Returns the final contrast.
+
+        frames: a list, or a function that starts the frames anew. They are read twice, one at a time, so memory does not grow with the card."""
+        again, step = frames if callable(frames) else lambda: frames, 0
+        for f in again():  # a frame that passes keeps passing with more backing, so each frame starts where the last one ended
             while self.worst(f, step * 0.05) < TARGET_CONTRAST:
                 step += 1
                 if step > 20:
                     also = f" and highlight {self.card.highlight_color}" if self.words else ""
                     raise ValueError(f"card {self.shown!r} cannot reach contrast {TARGET_CONTRAST} with color {self.card.color}{also}")
         self.alpha, self._still = step * 0.05, None
-        return min(self.worst(f, self.alpha) for f in kept)
+        return min(self.worst(f, self.alpha) for f in again())
 
     def draw(self, frame: np.ndarray, index: int | None = None) -> None:
         """index: master frame, for the entry motion and the spoken word. None draws the settled card."""
@@ -389,8 +391,7 @@ def assemble(tl: Timeline, out, font: str | None = None) -> dict:
         parts, low, alpha, texts = captions(card, tl.fps), math.inf, 0.0, []
         for part, words in parts:
             layer = CardLayer(part, tl, font, words)
-            # shortcut: holds the frames of a card or caption in memory (about 6 MB each at 1080x1920); stream them if cards ever run for minutes
-            low = min(low, layer.solve(f for _, f in _frames(tl, part.first, part.last)))
+            low = min(low, layer.solve(lambda part=part: (f for _, f in _frames(tl, part.first, part.last))))
             alpha = max(alpha, layer.alpha)  # one value for all captions of a card, so the backing does not jump between them
             texts.append(layer.shown)
         todo += [(part, words, alpha) for part, words in parts]

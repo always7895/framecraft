@@ -20,6 +20,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from framecraft import requirement
 from framecraft.media import Encoder, contrast, luminance, probe, sha256_file, sha256_json
 
 from .base import SHA256, BackendError, JobSpec, RenderBackend, RenderResult, Strict
@@ -166,7 +167,7 @@ def renderer(spec: SceneSpec):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as e:
-        raise BackendError('install the renderer: pip install "framecraft-studio[render]" && playwright install chromium') from e
+        raise BackendError(f"install the renderer: pip install {requirement('render')} && playwright install chromium") from e
     if errors := spec.subject.errors():
         raise BackendError("; ".join(errors))
     origin, p = "http://engine.invalid/", spec.resolve()

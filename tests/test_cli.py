@@ -7,7 +7,7 @@ import pytest
 from conftest import ROOT
 
 import framecraft
-from framecraft import cli
+from framecraft import cli, skills
 from framecraft.backends import JobSpec
 from framecraft.backends.registry import BACKENDS, backend
 from framecraft.media import write_image
@@ -61,7 +61,7 @@ def test_github_metadata_fits_the_limits():
     assert "## 繁體中文" in d["release"]["notes"] and "## English" in d["release"]["notes"]
 
 
-@pytest.mark.parametrize("path", sorted((ROOT / "skills").glob("*/SKILL.md")), ids=lambda p: p.parent.name)
+@pytest.mark.parametrize("path", sorted(skills.SKILLS.glob("*/SKILL.md")), ids=lambda p: p.parent.name)
 def test_skill_is_short_and_every_command_exists(path):
     text = path.read_text(encoding="utf-8")
     head = re.match(r"---\nname: (\S+)\ndescription: (.+)\n---\n", text)
@@ -75,9 +75,34 @@ def test_skill_is_short_and_every_command_exists(path):
         assert (ROOT / rel).exists(), rel
 
 
+def test_nothing_asks_pip_for_a_package_that_is_not_on_pypi():
+    """Somebody else could take the free name. Until it is ours, pip gets the tagged source."""
+    files = [p for d in ("framecraft", "docs", "notebooks", "examples") for p in (ROOT / d).rglob("*") if p.suffix in (".py", ".md", ".ipynb")] + list(ROOT.glob("README*.md"))
+    for p in files:
+        text = p.read_text(encoding="utf-8")
+        assert "uvx" not in text and not re.search(r"""pip install [^\n`]*framecraft-studio(?!\S* @ git\+)""", text), p
+    assert framecraft.requirement("ffmpeg") == f'"framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v{framecraft.__version__}"'
+
+
+def test_skills_install_copies_everything_and_overwrites_nothing(tmp_path, capsys):
+    dest = tmp_path / "新的" / "skills"
+    mine = dest / "audio-mastering-vqa/SKILL.md"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("mine", encoding="utf-8")
+    names = sorted(p.relative_to(skills.SKILLS).as_posix() for p in skills.SKILLS.glob("*/SKILL.md"))
+    assert cli.main(["skills", "install", "--dest", str(dest)]) == 0
+    r = json.loads(capsys.readouterr().out)
+    assert r["skipped"] == ["audio-mastering-vqa/SKILL.md"] and sorted(r["installed"] + r["skipped"]) == names and mine.read_text(encoding="utf-8") == "mine"
+    assert all((dest / n).read_bytes() == (skills.SKILLS / n).read_bytes() for n in r["installed"])
+    assert cli.main(["skills", "install", "--dest", str(dest)]) == 0
+    assert json.loads(capsys.readouterr().out) == {"installed": [], "skipped": names} and sorted(p.name for p in tmp_path.iterdir()) == ["新的"]
+    with pytest.raises(SystemExit):
+        cli.main(["skills", "install"])  # no default folder
+
+
 def test_docs_are_bilingual_and_links_resolve():
-    assert len(list((ROOT / "skills").glob("*/SKILL.md"))) == 5
-    for name in ("README.md", "README.zh-TW.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "docs/SKILLS_SHOWCASE.md", "docs/COMPARISON.md"):
+    assert len(list(skills.SKILLS.glob("*/SKILL.md"))) == 5
+    for name in ("README.md", "README.zh-TW.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "docs/SKILLS_SHOWCASE.md", "docs/COMPARISON.md", "docs/TESTED.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
         if not name.startswith("README"):
             assert "## 繁體中文" in text and "## English" in text, name
@@ -95,7 +120,8 @@ def test_readme_languages_match():
     assert "README.zh-TW.md" in en.splitlines()[0] and "README.md" in zh.splitlines()[0]
     assert not re.search("[\u3000-\u9fff]", en), "README.md is English only"
     for text in (en, zh):
-        assert "pip install framecraft-studio" in text and "uvx framecraft-studio" in text and "[mcp]" not in text
+        assert f'pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v{framecraft.__version__}"' in text and "[mcp]" not in text
+        assert "docs/TESTED.md" in text and "not recorded" not in text and "無紀錄" not in text
         assert text.index("pip install framecraft`") < text.index("## ")  # the warning about the other package comes first
     assert re.findall(r"^#+ ", en, re.M) == re.findall(r"^#+ ", zh, re.M) and re.findall(r"^framecraft .*?(?=  |$)", en, re.M) == re.findall(r"^framecraft .*?(?=  |$)", zh, re.M)
     assert re.findall(r"!\[.*?\]\((.*?)\)", en) == re.findall(r"!\[.*?\]\((.*?)\)", zh)
