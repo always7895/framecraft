@@ -21,6 +21,7 @@
   framecraft covers FILM.mp4 --out DIR              five cover suggestions to choose from
   framecraft analytics EXPORT.csv ... --out DIR     summary of platform exports, and A against B
   framecraft export TIMELINE.json --out DIR         cuts, separate sound tracks and subtitles for Premiere Pro, DaVinci Resolve, Final Cut Pro
+  framecraft clean DIR                              list old run records, caches and leftovers; --apply deletes them
   framecraft skills install --dest DIR              copy the manuals for AI agents to a folder; overwrites nothing
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
   framecraft studio --root DIR                      look at films and reports in the browser and run a brief again; this machine only, cannot publish
@@ -44,7 +45,8 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "subtitles": "post.subtitles", "mcp": "mcp_server", "clip": "clip.clipper", "reframe": "clip.reframe",
          "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest", "skills": "skills",
          "hooks": "planner.hooks", "hook-gate": "qa.hook_gate", "compose": "post.compose",
-         "trim-silence": "clip.silence", "export": "export.bundle", "studio": "studio.server"}
+         "trim-silence": "clip.silence", "export": "export.bundle", "studio": "studio.server",
+         "clean": "clean"}
 
 
 def main(argv=None) -> int:

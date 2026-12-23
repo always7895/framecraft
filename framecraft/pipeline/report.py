@@ -32,6 +32,7 @@ class ErrorCode(StrEnum):
     AUDIO_INVALID = "AUDIO_INVALID"
     QUALITY_GATE = "QUALITY_GATE"
     RULES = "RULES"
+    APPROVAL_STALE = "APPROVAL_STALE"  # --approve-publish without a film on HOLD that somebody could have watched; no file is written for it
     RIGHTS_BLOCKED = "RIGHTS_BLOCKED"
     PUBLISH_BLOCKED = "PUBLISH_BLOCKED"
     PUBLISH_FAILED = "PUBLISH_FAILED"
