@@ -156,7 +156,8 @@ def test_brief_rules():
 
 
 def test_cli_wants_one_source_and_never_publishes_the_demo():
-    for args in ([], ["--demo", "--template", "x"], ["--demo", "--approve-publish"], ["--template", "x", "--approve-publish"], ["--topic", "x"], ["--demo", "--llm"]):
+    for args in ([], ["--demo", "--template", "x"], ["--demo", "--approve-publish"], ["--template", "x", "--approve-publish"],
+                 ["--topic", "x", "--approve-publish"], ["--topic", "x", "--demo"], ["--demo", "--llm"]):
         with pytest.raises(SystemExit):
             cli.main(["autopilot", *args])
 

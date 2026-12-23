@@ -10,12 +10,13 @@ from typing import Literal
 import numpy as np
 from pydantic import Field, model_validator
 
+from framecraft import plugins
 from framecraft.backends.base import SAFE_ID, BackendError, SourceRef, Strict
 from framecraft.backends.threejs_fx import HEX
 from framecraft.media import atomic_write_json, sha256_file, sha256_json
 
 from .asr import FasterWhisperAligner, ScriptTimingEstimator
-from .tts import RATE, ExternalCLITTSProvider, KokoroSubprocessTTSProvider, PrerecordedAudioProvider, SilentStubTTSProvider, TTSProvider
+from .tts import PROVIDERS, RATE, ExternalCLITTSProvider, KokoroSubprocessTTSProvider, PrerecordedAudioProvider, TTSProvider
 from .words import Word, tokenize
 
 
@@ -28,11 +29,14 @@ class Segment(Strict):
     end_s: float | None = Field(default=None, allow_inf_nan=False)
     voice: str = Field(default="", pattern=r"^([^\s-].*)?$")
     speed: float = Field(default=1.0, ge=0.5, le=2)
-    provider: Literal["auto", "prerecorded", "external", "kokoro", "silent"] = "auto"  # auto: your file, else your command, else kokoro
+    provider: str = "auto"  # auto: your file, else your command, else kokoro. Others: prerecorded, or a name from PROVIDERS
     audio_path: SourceRef | None = None
 
     @model_validator(mode="after")
     def _check(self):
+        plugins.load()
+        if self.provider not in (names := ("auto", "prerecorded", *PROVIDERS)):
+            raise ValueError(f"unknown voice provider {self.provider}; choose {', '.join(names)}")
         span = (self.start_s, self.end_s)
         if (self.shot_id is None) == (span == (None, None)) or None in span and span != (None, None):
             raise ValueError(f"segment {self.id} needs either shot_id, or start_s and end_s")
@@ -88,10 +92,8 @@ class Voiceover(Strict):
 def provider(s: Segment) -> TTSProvider:
     if s.audio_path:
         return PrerecordedAudioProvider(s.audio_path)
-    if s.provider == "silent":
-        return SilentStubTTSProvider()
     if s.provider != "auto":
-        return {"external": ExternalCLITTSProvider, "kokoro": KokoroSubprocessTTSProvider}[s.provider]()
+        return PROVIDERS[s.provider]()
     if (own := ExternalCLITTSProvider()).command:
         return own
     if (kokoro := KokoroSubprocessTTSProvider()).python:

@@ -32,9 +32,7 @@ class ComfyLocalBackend(ComfyRemoteBackend):
 
     def submit(self, job: JobSpec) -> RenderResult:
         self.check(job)
-        q = self.queue_status()
-        if (busy := len(q["running"]) + len(q["pending"])) > self.max_pending:
-            raise BackendError(f"ComfyUI already has {busy} jobs, limit {self.max_pending}; try again later or raise max_pending")
+        self.refuse_busy(self.max_pending)
         return super().submit(job)
 
 

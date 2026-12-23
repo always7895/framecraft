@@ -8,6 +8,7 @@
       --voice VOICE.wav --words words.json          narration over the timeline's audio, and karaoke captions
   framecraft subtitles words.json --out DIR         .srt and .ass files
   framecraft autopilot BRIEF.json --out DIR         brief to publishing package, all gates; --demo runs offline
+  framecraft autopilot --topic "SUBJECT" --out DIR  the same from a subject, planned by the language model you set up
   framecraft publish --video FILM.mp4 --platforms A,B --meta META.json   checks and package; sends only with --approve-publish
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
   framecraft fx | manim | diffusers | comfy-queue | llm | copy | vqa | structure ...   the tool's own options; add --help
@@ -34,8 +35,10 @@ def main(argv=None) -> int:
     if argv and argv[0] in TOOLS:
         return importlib.import_module(f"framecraft.{TOOLS[argv[0]]}").main(argv[1:])
     # imported here, so that "framecraft doctor" still runs when OpenCV or another dependency is broken
+    from framecraft import plugins
     from framecraft.backends.base import BackendError, JobSpec, StartEndFrameSpec
     from framecraft.backends.registry import BACKENDS, backend, ready
+    plugins.load()
     ap = argparse.ArgumentParser(prog="framecraft", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     sub.add_parser("backends")

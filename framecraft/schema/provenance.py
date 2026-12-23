@@ -5,11 +5,11 @@ The licence fields are what the engine list or the person who wrote the brief de
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import Field, model_validator
 
-from framecraft.backends.base import SAFE_ID, SHA256, Strict, Versioned
+from framecraft.backends.base import SAFE_ID, SHA256, Quiet, Strict, Versioned
 
 IntendedUse = Literal["commercial", "noncommercial"]
 
@@ -25,7 +25,7 @@ class Rights(Strict):
     attribution: str = ""
 
 
-class Asset(Rights):
+class Asset(Quiet, Rights):
     sha256: str = Field(pattern=SHA256)
     role: Literal["film", "clip", "keyframe", "audio", "model3d"]
     origin: Literal["generated", "synthesized", "provided", "assembled"]
@@ -33,7 +33,9 @@ class Asset(Rights):
     retrieved_at: str = ""  # UTC, ISO 8601: when the file was made or received
     model: str = ""
     workflow_sha256: str = ""
+    caveat: str = ""       # what the licence does not cover, for stock footage
     parents: tuple[str, ...] = ()
+    NEW: ClassVar[frozenset[str]] = frozenset({"caveat"})
 
 
 class Provenance(Versioned):

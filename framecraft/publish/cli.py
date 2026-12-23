@@ -14,6 +14,7 @@ import json
 import sys
 from pathlib import Path
 
+from framecraft import plugins
 from framecraft.schema.provenance import Provenance
 
 from .base import Meta
@@ -22,6 +23,7 @@ from .platforms import PLATFORMS
 
 
 def main(argv=None) -> int:
+    plugins.load()
     ap = argparse.ArgumentParser(prog="framecraft publish", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", type=Path, required=True)
     ap.add_argument("--meta", type=Path, required=True, help="JSON: title, description, tags, language, privacy ...")

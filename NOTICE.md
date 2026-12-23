@@ -31,13 +31,14 @@ Remotion 不是 MIT 授權，也不隨本庫散布。個人與小型團隊可免
 | Kokoro-82M, `kokoro` | optional voice, `framecraft/audio/tts.py` | Apache-2.0 weights and library. Its text tools may use espeak-ng, GPL-3.0. Runs as a separate program in its own environment |
 | faster-whisper | optional word times, `framecraft/audio/asr.py` | MIT; the model you load has its own licence |
 | Blender | `blender_3d_studio.ipynb`, `blender_local.py` | GPL. Your renders are yours |
-| ComfyUI | `comfyui_cloud_start_end.ipynb`, `comfy_remote.py`, `comfy_local.py` | GPL-3.0. Runs as a separate program |
+| ComfyUI | `comfyui_cloud_start_end.ipynb`, `comfy_remote.py`, `comfy_local.py`, `comfy_custom.py` | GPL-3.0. Runs as a separate program |
 | ComfyUI-CogVideoXWrapper | optional, engine `cogvideox` | Apache-2.0 |
 | Manim Community | `manim_fx.py`, `manim_scenes.py` | MIT |
 | Diffusers, Transformers | `diffusers_local.py` | Apache-2.0 |
 | Wan 2.1 / 2.2 and FLUX.1 schnell weights | ComfyUI, Diffusers | Apache-2.0 at the source; read the model card |
 | LTX-Video, HunyuanVideo, CogVideoX-5b weights | ComfyUI, Diffusers | Their own model licenses, some with regional or commercial limits; read the model card |
 | llama.cpp, Ollama, vLLM | `local_llm_router.py` | Their own licenses, plus the license of the model you load |
+| Pexels, Pixabay | `framecraft/sources/stock.py` | Their API terms and content licences. People, brands and property in the footage are not cleared; credit the creator when you can |
 | FFmpeg, Chromium, Playwright | rendering and QA | Their own licenses |
 | imageio-ffmpeg | optional extra `ffmpeg` | BSD-2-Clause; its wheel carries an FFmpeg binary under FFmpeg's own licence, GPL for builds with libx264 |
 | YouTube, TikTok, Instagram, X, Bilibili, Xiaohongshu, Douyin | `framecraft/publish/` | The terms, API policies and AI disclosure rules of each platform. Some APIs need an app review or are paid |

@@ -9,6 +9,7 @@ A video model interpolates. If the two frames disagree on anything except the mo
 
 ```bash
 framecraft plan comfy_local still.json
+framecraft plan custom examples/job_comfy_custom.json   # your own ComfyUI workflow
 framecraft lock start.png end.png
 framecraft plan comfy_remote shot.json
 ```

@@ -1,4 +1,4 @@
-"""Find a broken install, missing tools and missing tokens.
+"""Find a broken install, missing tools, missing tokens and installed plugins.
 
   framecraft doctor [--json] [--comfy-url URL]
 
@@ -144,6 +144,27 @@ def comfyui(url: str | None) -> list[dict]:
         return [row("comfyui", "warning", "not reachable", "start the server, or correct the address")]
 
 
+def keys() -> list[dict]:
+    """Optional services of autopilot. Neither keys nor addresses are printed."""
+    def state(names):
+        return ", ".join(f"{e} {'set' if os.environ.get(e) else 'not set'}" for e in names)
+
+    llm = ("FRAMECRAFT_LLM_BASE_URL", "FRAMECRAFT_LLM_MODEL", "FRAMECRAFT_LLM_API_KEY")
+    good = all(os.environ.get(e) for e in llm[:2])
+    out = [row("planner llm", "ok" if good else "info", f"{state(llm)}. Only autopilot --topic uses it",
+               "" if good else "set the address of an OpenAI-compatible server, ending in /v1, and a model name")]
+    for name, env in (("pexels", "PEXELS_API_KEY"), ("pixabay", "PIXABAY_API_KEY")):
+        out.append(row(f"stock {name}", "ok" if os.environ.get(env) else "info", f"{state((env,))}. Only shots with stock_query use it"))
+    return out
+
+
+def plugin_list() -> list[dict]:
+    from framecraft.plugins import load
+    out = [row(f"plugin {p.name}", "ok" if p.status == "ok" else "warning", f"{p.group} from {p.package}" + (f": {p.status}, {p.detail}" if p.detail else ""),
+               "" if p.status == "ok" else "uninstall or update that package") for p in load()]
+    return out or [row("plugins", "info", "none installed")]
+
+
 def tokens() -> list[dict]:
     from framecraft.publish.platforms import PLATFORMS
     out = []
@@ -161,7 +182,7 @@ def tokens() -> list[dict]:
 def report(comfy_url: str | None = None) -> dict:
     rows = [row("python", "ok" if sys.version_info >= (3, 11) else "error", f"{platform.python_version()} on {platform.system()} {platform.machine()}"),
             *conflicts(installed()), *dependencies()]
-    for check, args in ((media_tools, ()), (fonts, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)), (tokens, ())):
+    for check, args in ((media_tools, ()), (fonts, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)), (keys, ()), (plugin_list, ()), (tokens, ())):
         try:
             rows += check(*args)
         except Exception as e:  # a check that needs a broken package must not hide the others

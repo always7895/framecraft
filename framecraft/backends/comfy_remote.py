@@ -268,29 +268,41 @@ class ComfyRemoteBackend(RenderBackend):
                 f'filename="{name}"\r\nContent-Type: application/octet-stream\r\n\r\n').encode() + path.read_bytes() + f"\r\n--{b}--\r\n".encode()
         self._call("/upload/image", body, f"multipart/form-data; boundary={b}")
 
-    def _wait(self, prompt_id: str) -> list[dict]:
+    def _wait(self, prompt_id: str) -> dict:
+        """The outputs of a finished run, by node."""
         end = time.monotonic() + self.timeout_s
         while time.monotonic() < end:
             h = json.loads(self._call(f"/history/{prompt_id}")).get(prompt_id)
             if h:
                 if h.get("status", {}).get("status_str") == "error":
                     raise BackendError(f"ComfyUI run {prompt_id} failed: {json.dumps(h['status'].get('messages', []))[-600:]}")
-                return h["outputs"]["save"]["images"]
+                return h["outputs"]
             time.sleep(self.poll_s)
         raise BackendError(f"ComfyUI run {prompt_id} timed out; it may still finish on the server")
+
+    def _run(self, job: JobSpec, graph: dict, slots: list[str]) -> tuple[str, dict]:
+        """Upload these keyframes, send the graph and wait: (prompt id, outputs by node)."""
+        for slot in slots:
+            self._upload(getattr(job.frames, slot), input_name(job, slot))
+        r = json.loads(self._call("/prompt", json.dumps({"prompt": graph, "client_id": uuid.uuid4().hex}).encode()))
+        if r.get("node_errors"):
+            raise BackendError(f"ComfyUI rejected the workflow: {json.dumps(r['node_errors'])[:600]}")
+        return r["prompt_id"], self._wait(r["prompt_id"])
+
+    def _view(self, file: dict) -> bytes:
+        return self._call("/view?" + urllib.parse.urlencode({k: file.get(k, "") for k in ("filename", "subfolder", "type")}))
+
+    def refuse_busy(self, max_pending: int) -> None:
+        q = self.queue_status()
+        if (busy := len(q["running"]) + len(q["pending"])) > max_pending:
+            raise BackendError(f"ComfyUI already has {busy} jobs, limit {max_pending}; try again later or raise max_pending")
 
     def submit(self, job: JobSpec) -> RenderResult:
         self.check(job)
         if not self.url:
             raise BackendError("set FRAMECRAFT_COMFY_URL; plan() works offline")
-        if job.frames:
-            self._upload(job.frames.start, input_name(job, "start"))
-            if job.frames.end:
-                self._upload(job.frames.end, input_name(job, "end"))
-        r = json.loads(self._call("/prompt", json.dumps({"prompt": build_workflow(job), "client_id": uuid.uuid4().hex}).encode()))
-        if r.get("node_errors"):
-            raise BackendError(f"ComfyUI rejected the workflow: {json.dumps(r['node_errors'])[:600]}")
-        images = self._wait(r["prompt_id"])
+        prompt_id, outputs = self._run(job, build_workflow(job), [x for x in ("start", "end") if job.frames and getattr(job.frames, x)])
+        images = outputs["save"]["images"]
         want = job.num_frames if job.kind == "video" else 1
         if len(images) != want:
             raise BackendError(f"got {len(images)} frames, expected {want}")
@@ -298,9 +310,8 @@ class ComfyRemoteBackend(RenderBackend):
         folder.mkdir(parents=True, exist_ok=True)
         files = []
         for i, im in enumerate(images):
-            q = urllib.parse.urlencode({k: im[k] for k in ("filename", "subfolder", "type")})
             f = folder / f"{i:05d}.png"  # our own name; the server's is never used as a path
-            f.write_bytes(self._call(f"/view?{q}"))
+            f.write_bytes(self._view(im))
             files.append(f)
         out = files[0]
         if job.kind == "video":
@@ -313,4 +324,4 @@ class ComfyRemoteBackend(RenderBackend):
                     enc.write(im.tobytes())
             if (got := probe(out)["frames"]) != want:
                 raise BackendError(f"encoded {got} frames, expected {want}")
-        return RenderResult(job_id=job.id, backend=self.name, status="succeeded", outputs=(out,), metadata={"prompt_id": r["prompt_id"]})
+        return RenderResult(job_id=job.id, backend=self.name, status="succeeded", outputs=(out,), metadata={"prompt_id": prompt_id})
