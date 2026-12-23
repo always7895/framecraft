@@ -97,7 +97,15 @@ def _keep(rows: dict[str, float]) -> None:
 
 def forget(name: str) -> None:
     """After a failure in real use: test this encoder again next time, at every size."""
-    _keep({k: t for k, t in _passed().items() if f'"{name}"' not in k})
+    _keep({k: t for k, t in _passed().items() if _encoder(k) not in (name, None)})
+
+
+def _encoder(k: str) -> str | None:
+    """The encoder in a key(). None: this is no such key, so the row is of no use."""
+    try:
+        return json.loads(k)[2]
+    except (ValueError, TypeError, LookupError):
+        return None
 
 
 def bars(i: int, width: int, height: int) -> np.ndarray:
@@ -117,7 +125,7 @@ def test(codec: Codec, width: int, height: int) -> str:
     t = threading.Thread(target=lambda: said.append(_test(codec, width, height, lambda: max(0.1, end - time.monotonic()))), name="encoder test", daemon=True)
     t.start()
     t.join(TEST_S + GRACE_S)
-    return f"gave no result within {TEST_S} s" if not said or said[0] and time.monotonic() >= end else said[0]
+    return said[0] if said else f"gave no result within {TEST_S} s"
 
 
 def _test(codec: Codec, width: int, height: int, left: Callable[[], float]) -> str:
@@ -130,7 +138,7 @@ def _test(codec: Codec, width: int, height: int, left: Callable[[], float]) -> s
             got = probe(film, left())
             if (got["width"], got["height"], got["frames"], got["codec"], got["pix_fmt"]) != (width, height, FRAMES, "h264", "yuv420p"):
                 return f"gives {got['frames']} frames of {got['width']}x{got['height']} {got['codec']} {got['pix_fmt']}"
-            log = subprocess.run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(film)], capture_output=True, stdin=subprocess.DEVNULL, timeout=left())
+            log = run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(film)], timeout=left(), check=False)
             if not re.search(rb"Video: h264.*?yuv420p\(tv, bt709[,)]", log.stderr):
                 return "does not label the film as BT.709"
             at = [(2 * b + 1) * width // (2 * len(BARS)) for b in range(len(BARS))]
@@ -138,7 +146,8 @@ def _test(codec: Codec, width: int, height: int, left: Callable[[], float]) -> s
                                  - bars(i, width, height)[0, at]).max()) for i, f in enumerate(decode(film, width, height, timeout=left())))
             return f"changes colours by {off} of 255" if off > TOLERANCE else ""
     except Exception as e:  # only the bars are read here, so nothing that goes wrong is about the film
-        return _why(e)
+        # only our own time limit has this cause; whatever the encoder said before it was ended is the better answer
+        return f"gave no result within {TEST_S} s" if isinstance(e.__cause__, subprocess.TimeoutExpired) else _why(e)
 
 
 test.__test__ = False  # not for pytest
@@ -166,7 +175,7 @@ def choose(encoder: str, width: int, height: int) -> tuple[Codec, str]:
         raise ValueError(f"unknown encoder {encoder}; choose {SOFTWARE} or auto")
     try:
         found = listed(width, height)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
         return software(), f"the encoders of this FFmpeg could not be listed: {_why(e)}"
     tried = []
     for name, codec in found.items():

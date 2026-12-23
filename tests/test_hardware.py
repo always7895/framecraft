@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 from conftest import moving, needs_ffmpeg
@@ -232,3 +233,45 @@ def test_only_assemble_gives_the_encoder_a_codec():
     from conftest import ROOT
     users = [p.relative_to(ROOT).as_posix() for p in (ROOT / "framecraft").rglob("*.py") if "codec=codec" in p.read_text(encoding="utf-8")]
     assert sorted(users) == ["framecraft/hardware.py", "framecraft/post/master_assembler.py"]
+
+
+# ---------- reasons and store ----------
+def test_the_reason_of_the_encoder_wins_over_the_time_limit(ffmpeg, monkeypatch, tmp_path):
+    monkeypatch.setattr(hardware, "TEST_S", 2)
+    monkeypatch.setattr(hardware, "GRACE_S", 120)
+    ready = tmp_path / "ready"
+    talks, hangs = "sys.stderr.write('Driver does not support the required nvenc API version'); sys.stderr.flush(); ", ""
+
+    def popen(cmd, *a, **k):
+        if "h264_nvenc" not in cmd:
+            return ffmpeg.popen(cmd, *a, **k)
+        ready.unlink(missing_ok=True)
+        p = ffmpeg.real([sys.executable, "-c", f"import sys, time; {says}open(sys.argv[1], 'w').close(); time.sleep(300)", str(ready)], *a, **k)
+        while not ready.exists() and p.poll() is None:  # on a busy machine it starts slower than the limit is long
+            time.sleep(0.05)
+        return p
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    for says, word in ((talks, "required nvenc API version"), (hangs, "gave no result within 2 s")):
+        why = hardware.test(NVENC, 1080, 1920)
+        assert word in why and ("gave no result" in why) == (says == hangs)
+
+
+@pytest.mark.parametrize("error", [ValueError("embedded null byte"), OSError("gone"), RuntimeError("bad"), subprocess.TimeoutExpired("ffmpeg", 30)])
+def test_encoders_that_cannot_be_listed_mean_libx264(monkeypatch, error):
+    monkeypatch.setattr(hardware, "listed", lambda w, h: (_ for _ in ()).throw(error))
+    codec, why = hardware.choose("auto", 320, 576)
+    assert codec.name == "libx264" and "could not be listed" in why
+    with pytest.raises(ValueError, match="unknown encoder"):  # a wrong name is still an error
+        hardware.choose("h264_nvenc", 320, 576)
+
+
+def test_forget_looks_at_the_encoder_and_at_nothing_else():
+    def k(name, path="ffmpeg", driver="d"):
+        return json.dumps([path, "ffmpeg version 8", name, 320, 576, driver])
+
+    stay = [k("h264_qsv"), k("h264_qsv", path='C:/"h264_nvenc"/ffmpeg'), k("h264_qsv", path="h264_nvenc"), k("h264_qsv", driver="h264_nvenc")]
+    hardware._store().parent.mkdir(parents=True)
+    hardware._keep({x: 1.0 for x in (*stay, k("h264_nvenc"), k("h264_nvenc", path="other"), "no json", "{}", "3", "[]")})
+    hardware.forget("h264_nvenc")
+    assert list(hardware._passed()) == stay
