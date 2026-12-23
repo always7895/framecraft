@@ -1,0 +1,434 @@
+"""Web page for the films of one folder: watch them, compare A and B, read the reports, edit brief.json and run it again.
+
+  framecraft studio --root out      prints an address for the browser on this machine; Ctrl+C ends it
+
+A project is a folder with a brief.json inside DIR, such as the --out folder of autopilot. The page is a viewer, not an editor with a timeline.
+It cannot publish and it cannot spend: runs start without --submit, and for a film on HOLD it only shows the command for your terminal.
+Only 127.0.0.1 is served. Every start makes a new token, which is part of the address, so keep the address to yourself.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shlex
+import signal
+import socketserver
+import subprocess
+import sys
+import threading
+import urllib.parse
+from collections import deque
+from collections.abc import Callable
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import Field, ValidationError
+
+from framecraft.backends.base import Strict
+from framecraft.mcp_server import RpcError, Workspace, explain, finite
+from framecraft.media import atomic_write_text
+
+HOST = "127.0.0.1"
+PAGES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
+MEDIA = {r"(?:film|draft)_[AB]\.mp4": "video/mp4", r"report_[AB]\.png": "image/png", r"covers_[AB]/cover_[1-9]\.png": "image/png"}  # nothing else is served
+HEADERS = {"Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'", "X-Content-Type-Options": "nosniff",
+           "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin", "Cross-Origin-Opener-Policy": "same-origin", "X-Frame-Options": "DENY",
+           "Cache-Control": "no-store"}
+MAX_BODY, CHUNK = 1 << 20, 1 << 16
+
+
+class Refused(Exception):
+    def __init__(self, status: HTTPStatus, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+# ---------- what the page may ask for: a project by name and an action from a list, never a command, an engine option or a path ----------
+class SaveArgs(Strict):
+    project: str
+    text: str
+    sha256: str  # of the text the page started from
+
+
+class RunArgs(Strict):
+    project: str
+    action: Literal["film", "draft", "covers"]
+    variant: Literal["A", "B"] = "A"  # for covers
+
+
+class CancelArgs(Strict):
+    job: int = Field(ge=1)
+
+
+class Job:
+    def __init__(self, number: int, project: str, action: str, command: list[str]):
+        self.number, self.project, self.action, self.command = number, project, action, command
+        self.state, self.log, self.process = "queued", deque(maxlen=200), None
+
+    def row(self) -> dict:
+        return {"job": self.number, "project": self.project, "action": self.action, "state": self.state, "log": list(self.log)}
+
+
+class Runner:
+    """One child process at a time, the others wait. Cancelling ends the whole tree, FFmpeg included."""
+
+    def __init__(self, cwd: Path):
+        self.cwd, self.jobs, self.lock, self.wake, self.closed = cwd, [], threading.Lock(), threading.Event(), False
+        self.thread = threading.Thread(target=self._work, daemon=True)
+        self.thread.start()
+
+    def add(self, project: str, action: str, command: list[str]) -> dict:
+        with self.lock:
+            if self._busy(project):
+                raise Refused(HTTPStatus.CONFLICT, "this project is already running or waiting")
+            job = Job(self.jobs[-1].number + 1 if self.jobs else 1, project, action, command)
+            self.jobs = [*self.jobs[-19:], job] if len(self.jobs) >= 20 and self.jobs[0].state not in ("queued", "running") else [*self.jobs, job]
+            self.wake.set()
+            return job.row()
+
+    def _busy(self, project: str) -> bool:
+        return any(j.project == project and j.state in ("queued", "running") for j in self.jobs)
+
+    @contextlib.contextmanager
+    def idle(self, project: str):
+        """Holds back new runs of the project, for a change of its brief."""
+        with self.lock:
+            if self._busy(project):
+                raise Refused(HTTPStatus.CONFLICT, "wait until the run has ended, or cancel it")
+            yield
+
+    def cancel(self, number: int) -> dict:
+        with self.lock:
+            job = next((j for j in self.jobs if j.number == number), None)
+            if not job:
+                raise Refused(HTTPStatus.NOT_FOUND, "no such job")
+            if job.state in ("queued", "running"):
+                job.state = "cancelled"
+                if job.process:
+                    self._kill(job.process)
+            return job.row()
+
+    def rows(self) -> list[dict]:
+        with self.lock:
+            return [j.row() for j in self.jobs]
+
+    @staticmethod
+    def _kill(p: subprocess.Popen) -> None:
+        if p.poll() is not None:
+            return
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, stdin=subprocess.DEVNULL)
+        else:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(p.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError):
+            p.kill()
+
+    def _work(self) -> None:
+        while True:
+            self.wake.wait()
+            with self.lock:
+                if self.closed:
+                    return
+                job = next((j for j in self.jobs if j.state == "queued"), None)
+                if not job:
+                    self.wake.clear()
+                    continue
+                try:
+                    job.process = subprocess.Popen(job.command, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                   start_new_session=os.name != "nt")
+                except OSError as e:
+                    job.state = "failed"
+                    job.log.append(f"could not start: {type(e).__name__}")
+                    continue
+                job.state = "running"
+            with job.process.stdout as out:
+                for line in out:
+                    job.log.append(line.decode("utf-8", "replace").rstrip()[:2000])
+            code = job.process.wait()
+            with self.lock:
+                if job.state == "running":
+                    job.state = {0: "done", 2: "waiting"}.get(code, "failed")
+
+    def close(self) -> None:
+        with self.lock:
+            self.closed = True
+            for j in self.jobs:
+                if j.state in ("queued", "running"):
+                    j.state = "cancelled"
+                    if j.process:
+                        self._kill(j.process)
+            self.wake.set()
+        self.thread.join(10)
+
+
+class Studio:
+    def __init__(self, root: Path):
+        self.work, self.token, self.media_token = Workspace(root), secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self.runner = Runner(self.work.root)
+
+    # ---------- reading ----------
+    def projects(self) -> list[str]:
+        """Folders with a brief.json, by name; "." is the root itself. Links that lead out are left out."""
+        out = []
+        for p in [self.work.root, *sorted(self.work.root.iterdir())]:
+            name = "." if p == self.work.root else p.name
+            with contextlib.suppress(RpcError, OSError):
+                if self.work.path(f"{name}/brief.json").is_file():
+                    out.append(name)
+        return out
+
+    def known(self, name: str) -> str:
+        if name not in self.projects():
+            raise Refused(HTTPStatus.NOT_FOUND, "no such project")
+        return name
+
+    def json(self, name: str) -> Any:
+        """A file of a project, or None when it is missing or broken."""
+        try:
+            return finite(json.loads(self.work.file(name).read_text(encoding="utf-8")))
+        except (OSError, ValueError, RpcError):
+            return None
+
+    def file(self, project: str, name: str) -> tuple[Path, str]:
+        kind = next((t for rx, t in MEDIA.items() if re.fullmatch(rx, name)), None)
+        if not kind:
+            raise Refused(HTTPStatus.NOT_FOUND, "no such file")
+        return self.work.file(f"{self.known(project)}/{name}"), kind
+
+    def project(self, name: str) -> dict:
+        text = self.work.file(f"{self.known(name)}/brief.json").read_bytes().decode("utf-8", "replace")
+        there = {}
+        for f in ("film_A.mp4", "film_B.mp4", "draft_A.mp4", "draft_B.mp4", "report_A.png", "report_B.png"):
+            with contextlib.suppress(OSError, RpcError):
+                there[f] = self.work.file(f"{name}/{f}").stat().st_mtime_ns  # part of the address, so a new film is not taken from the old one's cache
+        report = self.json(f"{name}/report.json")
+        report = report if isinstance(report, dict) else None
+        return {"name": name, "brief": text, "sha256": hashlib.sha256(text.encode()).hexdigest(), "report": report, "draft_report": self.json(f"{name}/draft_report.json"),
+                "files": there, "covers": {v: self.json(f"{name}/covers_{v}/covers_report.json") for v in "AB"}, "publish": self.publish_help(name, report)}
+
+    def publish_help(self, name: str, report: dict | None) -> dict | None:
+        """The command that a person types. There is no way to run it from here."""
+        if not report or report.get("status") != "HOLD":
+            return None
+        both, out = report.get("variants") == "AB", []
+        for v in "AB" if both else str(report.get("variants", "A"))[:1]:
+            out.append(command(["framecraft", "autopilot", f"{name}/brief.json", "--out", name, *(["--ab"] if both else []), "--variant", v, "--approve-publish"]))
+        return {"folder": str(self.work.root), "commands": out}
+
+    # ---------- doing ----------
+    def save(self, a: SaveArgs) -> dict:
+        from framecraft.pipeline.autopilot import Brief
+        with self.runner.idle(self.known(a.project)):
+            path = self.work.file(f"{a.project}/brief.json")
+            if hashlib.sha256(path.read_bytes().decode("utf-8", "replace").encode()).hexdigest() != a.sha256:
+                raise Refused(HTTPStatus.CONFLICT, "brief.json was changed by somebody else; reload the project")
+            self.work._inside(Brief.model_validate_json(a.text).model_dump())  # raises for a path that leads out of the root
+            atomic_write_text(path, a.text)
+        return {"sha256": hashlib.sha256(a.text.encode()).hexdigest()}
+
+    def run(self, a: RunArgs) -> dict:
+        from framecraft.pipeline.autopilot import Brief
+        name = self.known(a.project)
+        folder = self.work.path(name)
+        python = [sys.executable, "-P", "-m", "framecraft"]  # -P: a json.py in the root must not be imported
+        if a.action == "covers":
+            film = self.work.media(f"{name}/film_{a.variant}.mp4")
+            return self.runner.add(name, a.action, [*python, "covers", str(film), "--out", str(self.work.path(f"{name}/covers_{a.variant}"))])
+        brief = self.work.load(Brief, f"{name}/brief.json")
+        return self.runner.add(name, a.action, [*python, "autopilot", str(self.work.file(f"{name}/brief.json")), "--out", str(folder),
+                                                *(["--ab"] if len(brief.hooks) == 2 else []), *(["--draft"] if a.action == "draft" else [])])
+
+    def cancel(self, a: CancelArgs) -> dict:
+        return self.runner.cancel(a.job)
+
+
+ACTIONS: dict[str, tuple[type[Strict], Callable[[Studio, Any], dict]]] = {
+    "/api/save": (SaveArgs, Studio.save), "/api/run": (RunArgs, Studio.run), "/api/cancel": (CancelArgs, Studio.cancel)}
+
+
+def command(words: list[str]) -> str:
+    """For the terminal of this system. A name that a shell could read as an instruction is not put into a command."""
+    if os.name != "nt":
+        return shlex.join(words)
+    if any(re.search(r'["`$%!^\u201c-\u201f]', w) for w in words):
+        return "rename the project folder first: its name has characters that a terminal may take for an instruction"
+    return " ".join(w if re.fullmatch(r"[\w./-]+", w, re.ASCII) else f'"{w}"' for w in words)
+
+
+def byte_range(header: str | None, size: int) -> tuple[int, int] | None:
+    """First and last byte of a Range header; None: the whole file. Raises ValueError when nothing of the file is asked for."""
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", (header or "").strip(), re.ASCII)
+    if not m or not (m[1] or m[2]) or m[1] and m[2] and int(m[1]) > int(m[2]):
+        return None  # not a range, or several: RFC 9110 lets a server ignore those
+    first, last = (int(m[1]), min(int(m[2] or size), size - 1)) if m[1] else (max(0, size - int(m[2])), size - 1)
+    if first > last:
+        raise ValueError("outside the file")
+    return first, last
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version, timeout, server_version, sys_version = "HTTP/1.1", 60, "framecraft", ""
+    server: Server
+
+    def log_message(self, *_):
+        pass  # addresses hold tokens
+
+    def send(self, status: int, body: bytes = b"", kind: str = "application/json; charset=utf-8", **more: str) -> None:
+        self.send_response(status)
+        for k, v in {**HEADERS, "Content-Type": kind, "Content-Length": str(len(body)), **{k.replace("_", "-"): v for k, v in more.items()}}.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def answer(self, data: Any, status: int = 200) -> None:
+        self.send(status, json.dumps(data, ensure_ascii=False, default=str, allow_nan=False).encode("utf-8", "replace"))
+
+    def handle_one(self, what: Callable[[], None]) -> None:
+        try:
+            if self.headers.get_all("Host", []) != [self.server.address]:  # another name for this machine: DNS rebinding
+                raise Refused(HTTPStatus.FORBIDDEN, "wrong Host")
+            what()
+        except Refused as e:
+            self.answer({"error": str(e)}, e.status)
+        except ConnectionError:
+            self.close_connection = True  # the player closes a video that it no longer needs
+        except TimeoutError:
+            self.close_connection = True
+        except RpcError as e:
+            self.answer({"error": str(e)}, HTTPStatus.FORBIDDEN)
+        except ValidationError as e:
+            self.answer({"error": explain(e)}, HTTPStatus.UNPROCESSABLE_ENTITY)
+        except (OSError, ValueError, RuntimeError, RecursionError) as e:
+            self.answer({"error": str(e).replace(str(self.server.studio.work.root), ".") or type(e).__name__}, HTTPStatus.BAD_REQUEST)
+
+    def do_GET(self):
+        self.handle_one(self.get)
+
+    do_HEAD = do_GET
+
+    def do_POST(self):
+        self.handle_one(self.post)
+
+    def need(self, given: str | None, token: str) -> None:
+        if not hmac.compare_digest((given or "").encode("utf-8", "replace"), token.encode()):
+            raise Refused(HTTPStatus.FORBIDDEN, "wrong or missing token; open the address that the terminal shows")
+
+    def get(self) -> None:
+        studio, u = self.server.studio, urllib.parse.urlsplit(self.path)
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query, max_num_fields=8).items()}
+        if u.path in PAGES:
+            name, kind = PAGES[u.path]
+            return self.send(200, Path(__file__).with_name(name).read_bytes(), kind)
+        if u.path == "/media":  # a video element sends no headers of ours, so these addresses carry a token of their own that can only read
+            self.need(q.get("token"), studio.media_token)
+            return self.stream(*studio.file(q.get("project", ""), q.get("file", "")))
+        if u.path not in ("/api/projects", "/api/project", "/api/jobs"):
+            raise Refused(HTTPStatus.NOT_FOUND, "no such address")
+        self.need(self.headers.get("X-FrameCraft-Token"), studio.token)
+        if u.path == "/api/projects":
+            self.answer({"projects": studio.projects(), "media_token": studio.media_token})
+        elif u.path == "/api/jobs":
+            self.answer({"jobs": studio.runner.rows()})
+        else:
+            self.answer(studio.project(q.get("name", "")))
+
+    def post(self) -> None:
+        length = self.headers.get("Content-Length", "")
+        if self.headers.get("Transfer-Encoding") or not re.fullmatch(r"\d{1,9}", length, re.ASCII) or int(length) > MAX_BODY:
+            self.close_connection = True
+            raise Refused(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the request needs a length of at most 1 MB")
+        body = self.rfile.read(int(length))  # read before anything is refused, or the rest would be taken for the next request
+        if self.headers.get_all("Origin", []) != [f"http://{self.server.address}"]:
+            raise Refused(HTTPStatus.FORBIDDEN, "wrong Origin")
+        self.need(self.headers.get("X-FrameCraft-Token"), self.server.studio.token)
+        if self.path not in ACTIONS:
+            raise Refused(HTTPStatus.NOT_FOUND, "no such action")
+        if self.headers.get_content_type() != "application/json":
+            raise Refused(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "send JSON")
+        args, do = ACTIONS[self.path]
+        self.answer(do(self.server.studio, args.model_validate_json(body)))
+
+    def stream(self, path: Path, kind: str) -> None:
+        """The file, or the part of it that a player asks for. Safari plays no video from a server without this."""
+        with path.open("rb") as f:
+            s = os.fstat(f.fileno())
+            tag = f'"{s.st_mtime_ns:x}-{s.st_size:x}"'
+            wanted = self.headers.get("Range") if self.headers.get("If-Range", tag) == tag else None
+            try:
+                part = byte_range(wanted, s.st_size)
+            except ValueError:
+                return self.send(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE, Content_Range=f"bytes */{s.st_size}")
+            first, last = part or (0, s.st_size - 1)
+            self.send_response(HTTPStatus.PARTIAL_CONTENT if part else HTTPStatus.OK)
+            for k, v in {**HEADERS, "Content-Type": kind, "Content-Length": str(last - first + 1), "Accept-Ranges": "bytes", "ETag": tag,
+                         **({"Content-Range": f"bytes {first}-{last}/{s.st_size}"} if part else {})}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            f.seek(first)
+            left = last - first + 1
+            while left and (data := f.read(min(CHUNK, left))):
+                try:
+                    self.wfile.write(data)
+                except OSError:  # gone; nothing more can be said on this line
+                    self.close_connection = True
+                    return
+                left -= len(data)
+            self.close_connection = self.close_connection or left > 0  # the file shrank
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = os.name != "nt"  # on Windows it would let another program take over the port
+
+    def __init__(self, root: Path, port: int = 0):
+        super().__init__((HOST, port), Handler)
+        self.address, self.studio = f"{HOST}:{self.server_address[1]}", Studio(root)
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)  # HTTPServer would look up a name for the address
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request, client_address):
+        pass  # a broken connection is no news
+
+    @property
+    def link(self) -> str:
+        return f"http://{self.address}/#token={self.studio.token}"
+
+    def server_close(self):
+        super().server_close()
+        if hasattr(self, "studio"):
+            self.studio.runner.close()
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="framecraft studio", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", type=Path, required=True, help="the only folder the page can read and change")
+    ap.add_argument("--port", type=int, default=0, help="default: a free one")
+    a = ap.parse_args(argv)
+    try:
+        server = Server(a.root, a.port)
+    except (OSError, OverflowError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"FrameCraft Studio for {server.studio.work.root}\n{server.link}\nCtrl+C ends it", flush=True)
+    with contextlib.suppress(KeyboardInterrupt):
+        server.serve_forever()
+    server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

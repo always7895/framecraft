@@ -25,7 +25,7 @@ from pydantic import AwareDatetime, Field, model_validator
 from framecraft import plugins
 from framecraft.backends.base import Quiet, Strict
 from framecraft.backends.comfy_remote import _NoRedirect
-from framecraft.media import atomic_write_json, probe, sha256_file
+from framecraft.media import atomic_write_json, is_draft, probe, sha256_file
 from framecraft.schema.provenance import Provenance
 
 from .receipts import Receipt, Receipts
@@ -135,7 +135,7 @@ def facts(video) -> dict:
     info = probe(video)
     num, den = map(int, info["fps"].split("/"))
     return {**info, "fps": num / den, "duration_s": round(info["frames"] * den / num, 3), "bytes": video.stat().st_size, "container": video.suffix.lower().lstrip("."),
-            "sha256": sha256_file(video)}
+            "sha256": sha256_file(video), "draft": is_draft(video)}
 
 
 def https(method: str, url: str, headers: dict[str, str], body: bytes | None = None) -> tuple[int, dict[str, str], bytes]:
@@ -265,6 +265,8 @@ class SocialPublisher(ABC):
         problems = provenance.problems(f["sha256"]) if provenance else [] if rights_confirmed else ["no provenance.json"]
         rows.append(Row(check="rights", value="; ".join(problems) or "declared" if provenance else problems[0] if problems else "confirmed by you",
                         limit="every asset cleared for the intended use", ok=not problems, level="error" if provenance or sending and self.direct else "warning"))
+        if f.get("draft"):
+            rows.append(Row(check="draft", value="made with --draft", limit="a film that passed the gates", ok=False))
         errors = tuple(f"{r.check}: {r.value}, limit {r.limit}" for r in rows if not r.ok and r.level == "error")
         warnings = tuple(f"{r.check}: {r.value}, limit {r.limit}" for r in rows if not r.ok and r.level == "warning")
         atomic_write_json(folder / "precheck.json", {"platform": self.name, "verdict": "FAIL" if errors else "PASS", "note": self.note, "film": f,

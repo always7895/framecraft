@@ -5,6 +5,7 @@
   framecraft autopilot --topic "How rivers bend" --out DIR       a storyboard about your subject, planned by the language model you set up
   framecraft autopilot BRIEF.json --out DIR                      your storyboard; add --submit to allow cloud or GPU rendering
   framecraft autopilot BRIEF.json --ab --out DIR                 both hooks: film_A.mp4 and film_B.mp4
+  framecraft autopilot BRIEF.json --draft --out DIR              a small, fast draft_A.mp4 of the same shots; not checked, never published
 
 1 storyboard and hooks           2 schedule and budget   3 engines and shots   4 look: text, backings, transitions
 5 sound master   6 picture, sound and structure gates    7 rules and red team   8 package, or publishing when approved
@@ -28,10 +29,11 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field, model_validator
 
-from framecraft import memory
+from framecraft import hardware, memory
 from framecraft.audio.voiceover import Timer, Voiceover, provider, synthesize, track
 from framecraft.audio.words import Words
-from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned
+from framecraft.backends import fal_video
+from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned, cache_key
 from framecraft.backends.flow import FlowPolicy
 from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, model, native, ready
 from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, sha256_file, sha256_json
@@ -51,20 +53,11 @@ from framecraft.sources.base import Fetch, SourceError, fetch
 from .report import ErrorCode, Report, Stage, Status
 from .timing import resolve_timing
 
+DRAFT_SIDE = 540  # short side of a draft
 DEMO = Path(__file__).with_name("demo_brief.json")
 # Which engine "auto" tries first for each kind of shot
 ENGINES = {"fx": ("procedural", "threejs", "manim"), "scene3d": ("blender_local", "colab"),
            "video": ("comfy_remote", "colab", "flow", "diffusers_local", "comfy_local")}
-CACHE_VERSION = 1  # raise it when a default of JobSpec changes its meaning, or when finished shots must be rendered again
-
-
-def cache_key(engine: str, job: JobSpec, workflow: Any) -> str:
-    """Defaults are left out, so a new optional field in JobSpec does not throw away finished shots."""
-    # params.rights only says what is known about a licence; learning more about it must not cost a second rendering
-    data = job.model_dump(mode="json", exclude_defaults=True, exclude={"params": {"rights"}})
-    return sha256_json({"cache_version": CACHE_VERSION, "engine": engine, "job": data, "workflow": sha256_json(workflow)})
-
-
 class BriefShot(Quiet):
     id: str | None = Field(default=None, pattern=SAFE_ID)  # filled in when empty and written to brief.json; keep it when you reorder shots
     picture: str = Field(min_length=1)
@@ -195,11 +188,15 @@ def from_llm(title: str) -> Brief:
 
 class Autopilot:
     def __init__(self, brief: Brief, out, *, ab: bool = False, submit: bool = False, approve_publish: bool = False, variant: Literal["A", "B"] = "A",
-                 force_republish: bool = False):
-        """ab: make both films. variant: the film that is made when ab is off, and the one that goes into the package."""
+                 force_republish: bool = False, draft: bool = False, encoder: str | None = None, paid: dict[str, Any] | None = None):
+        """ab: make both films. variant: the film that is made when ab is off, and the one that goes into the package.
+        draft: stop after small films without gates. encoder: of assemble(); libx264, or auto for a draft. paid: limits for engines that cost dollars."""
+        if draft and approve_publish:
+            raise ValueError("a draft is never published")
         if (ab or variant == "B") and len(brief.hooks) < 2:
             raise ValueError("this needs two hooks in the brief")
         self.b, self.out, self.submit, self.approve, self.variant, self.force = brief, Path(out), submit, approve_publish, variant, force_republish
+        self.draft, self.encoder, self.paid = draft, encoder or ("auto" if draft else hardware.SOFTWARE), paid or {}
         self.variants = "AB" if ab else variant
         self.hooks = {v: brief.hooks["AB".index(v)] for v in self.variants}
         self.shots = {s.id: s for s in (*self.hooks.values(), *brief.shots)}
@@ -213,6 +210,8 @@ class Autopilot:
         self.sources = {k: s.source for k, s in self.shots.items() if s.source}  # finished clips; route() adds the stock footage
         self.stock: dict[str, stock.Clip] = {}
         self.voices = {s.id: s for s in brief.voiceover.segments} if brief.voiceover else {}
+        if bad := set(self.paid.get("force_resend", ())) - self.shots.keys():
+            raise ValueError(f"--force-resend names unknown shots {sorted(bad)}")
 
     # ---------- 0 ----------
     def resolve(self) -> dict:
@@ -410,7 +409,8 @@ class Autopilot:
         def one(item):
             k, job, key = item
             try:
-                r = backend(self.engine[k], clips).submit(job)
+                engine = backend(self.engine[k], clips, self.paid)
+                r = engine.resume(job) or engine.submit(job)  # what was paid for before comes first
             except (BackendError, OSError) as e:
                 return k, f"{self.engine[k]}: {e}"
             if r.status != "succeeded":
@@ -502,24 +502,42 @@ class Autopilot:
                 "sync_evidence": "measured" if self.b.audio else "by_construction", "films": films}
 
     # ---------- 6 ----------
+    def drafts(self) -> dict:
+        """Small films from the full-size shots: the brief and so every cache key stay as they are."""
+        scale = min(1.0, DRAFT_SIDE / min(self.b.width, self.b.height))
+        size = {k: max(16, round(getattr(self.b, k) * scale / 2) * 2) for k in ("width", "height")}
+        films = {}
+        for v in self.variants:
+            film = self.out / f"draft_{v}.mp4"
+            made = assemble(self.timeline(v, self.wav(v)).model_copy(update=size), film, encoder=self.encoder, draft=True)
+            films[v] = {"film": film.name, **size, **{k: made[k] for k in ("sha256", "encoder_used", "fallback_reason")}}
+        return {"status": Status.HOLD, "films": films, "note": "Drafts only: no gate has looked at them, and they cannot be published. Run again without --draft for the film."}
+
     def gates(self) -> dict:
         limits = vqa_gate.Thresholds(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total)
         at_once = 1 if memory.low() else 2
         policy = structure_gate.StructurePolicy(max_static_s=self.suite.limits.max_static_s or 1.0, min_shots=min(3, len(self.b.shots) + 1))
 
         def one(v):
+            row = check(v, self.encoder)
+            if row["fails"] and row.get("encoder_used", hardware.SOFTWARE) != hardware.SOFTWARE:  # is it the film, or the encoder? libx264 decides
+                why = f"{row['encoder_used']}: a gate failed: {'; '.join(row['fails'])}"
+                row = check(v, hardware.SOFTWARE) | {"fallback_reason": why}
+            return v, row
+
+        def check(v, encoder):
             film, tl = self.out / f"film_{v}.mp4", self.timeline(v, self.wav(v))
             try:
-                made = assemble(tl, film)
+                made = assemble(tl, film, encoder=encoder)
             except ValueError as e:
-                return v, {"film": "", "fails": [str(e)]}
+                return {"film": "", "fails": [str(e)]}
             atomic_write_json(self.out / f"film_{v}.timeline.json", tl.model_dump(mode="json"))
             with ThreadPoolExecutor(at_once) as both:
                 first, second = both.submit(vqa_gate.run_gate, film, limits, None, tl), both.submit(structure_gate.run_gate, film, policy, tl)
                 tech, kept = first.result(), second.result()
             opening = hook_gate.run_gate(film, tl, self.words(v) if self.timing[v].voice else None)
             visual_report.draw(film, tech, kept, self.out / f"report_{v}.png", title=f"{self.b.meta.title} [{v}]", limits=limits)
-            return v, {"film": film.name, "sha256": made["sha256"], "cards": made["cards"], "technical": tech, "structure": kept, "opening": opening,
+            return {"film": film.name, **{k: made[k] for k in ("sha256", "cards", "encoder_used", "fallback_reason")}, "technical": tech, "structure": kept, "opening": opening,
                        "fails": [*tech["fails"], *kept["fails"], *opening["fails"]], "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"]]}
 
         with ThreadPoolExecutor(at_once) as pool:
@@ -623,12 +641,14 @@ class Autopilot:
         ends up in report.json too, with the code of that stage."""
         self.out.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.out / "brief.json", self.b.model_dump(mode="json"))
+        report_file = self.out / ("draft_report.json" if self.draft else "report.json")  # the report of the film stays with the film
         begin = time.monotonic()
         E = ErrorCode
+        six = (6, "draft", self.drafts, E.QUALITY_GATE) if self.draft else (6, "quality gates", self.gates, E.QUALITY_GATE)
         for n, name, fn, code in ((0, "timing", self.resolve, E.TIMING_INVALID), (0, "routing", self.route, E.ENGINE_UNAVAILABLE),
                                   (1, "storyboard", self.storyboard, E.STORYBOARD_INVALID), (2, "schedule", self.plan, E.SCHEDULE_INVALID),
                                   (3, "shots", self.render, E.CLIP_INVALID), (4, "look", self.look, E.LOOK_INVALID), (5, "sound", self.sound, E.AUDIO_INVALID),
-                                  (6, "quality gates", self.gates, E.QUALITY_GATE), (7, "rules", self.rules, E.RULES), (8, "publish", self.publish, E.PUBLISH_FAILED)):
+                                  six, (7, "rules", self.rules, E.RULES), (8, "publish", self.publish, E.PUBLISH_FAILED)):
             at = time.monotonic()
             try:
                 r = fn()
@@ -642,7 +662,7 @@ class Autopilot:
         last = self.stages[-1]
         report = Report(brief=self.b.id, status=last.status, error_code=last.error_code, variants=self.variants, took_s=round(time.monotonic() - begin, 2),
                         stages=tuple(self.stages), forecast=structure_gate.FORECAST).model_dump(mode="json")
-        atomic_write_json(self.out / "report.json", report)
+        atomic_write_json(report_file, report)
         return report
 
 
@@ -659,12 +679,17 @@ def main(argv=None) -> int:
     ap.add_argument("--variant", choices=("A", "B"), default="A", help="the film to make, or with --ab the one that goes into the package")
     ap.add_argument("--approve-publish", action="store_true", help="send the film to every platform whose token is set")
     ap.add_argument("--force-republish", action="store_true", help="send again although a receipt says this film was sent")
+    ap.add_argument("--draft", action="store_true", help="draft_A.mp4 with a short side of 540, from the finished shots; no gates, no package")
+    ap.add_argument("--encoder", choices=(hardware.SOFTWARE, "auto"), help="auto: a hardware encoder that passes its test. Default: libx264 for the film, auto for a draft")
+    fal_video.add_options(ap)
     memory.add_option(ap)
     a = ap.parse_args(argv)
     if sum(map(bool, (a.brief, a.demo, a.template, a.topic))) != 1:
         ap.error("give a brief, --demo, --template or --topic")
     if a.approve_publish and (a.demo or a.template):
         ap.error("sample material is never published; edit brief.json and run it as your own brief")
+    if a.approve_publish and a.draft:
+        ap.error("a draft is never published")
     if a.approve_publish and a.topic:
         ap.error("a model wrote these texts; read brief.json and run it as your own brief before you publish")
     if a.topic and (a.out / "brief.json").exists():
@@ -680,7 +705,8 @@ def main(argv=None) -> int:
             brief, notes = plan_topic(a.topic)
         else:
             brief = (from_llm if a.llm else from_template)(a.template) if a.template else Brief.model_validate_json((DEMO if a.demo else a.brief).read_bytes())
-        r = Autopilot(brief, a.out, ab=a.ab, submit=a.submit, approve_publish=a.approve_publish, variant=a.variant, force_republish=a.force_republish).run()
+        r = Autopilot(brief, a.out, ab=a.ab, submit=a.submit, approve_publish=a.approve_publish, variant=a.variant, force_republish=a.force_republish,
+                      draft=a.draft, encoder=a.encoder, paid=fal_video.options(a)).run()
     except (BackendError, ValueError, OSError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -691,7 +717,7 @@ def main(argv=None) -> int:
         print("\n".join([*notes, f"A language model wrote this plan. Check its facts and texts in {a.out / 'brief.json'}, then run that file."]))
     if a.template:
         print(f"This is sample material with your title. Write your own shots in {a.out / 'brief.json'}, then run that file.")
-    print(f"{r['status']} in {r['took_s']} s, see {a.out / 'report.json'}")
+    print(f"{r['status']} in {r['took_s']} s, see {a.out / ('draft_report.json' if a.draft else 'report.json')}")
     return 0 if r["status"] in ("PASS", "HOLD") else 2 if r["status"] == "WAITING" else 1
 
 

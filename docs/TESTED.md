@@ -35,6 +35,18 @@
 | `export`: import into DaVinci Resolve, `.otio` and `.fcpxml` | | not recorded | |
 | `export`: import into Final Cut Pro | | not recorded | |
 | Source and exporter plugins | Ubuntu, Windows, macOS; new in v1.4.1, no run on record yet | Windows 11 | Small test packages; no `yt-dlp` or CapCut plugin was tried |
+| `framecraft studio` | Ubuntu, Windows, macOS; the page itself on Ubuntu, headless Chromium; new in v1.5.0, no run on record yet | Windows 11, headless Chromium: playing, seeking, saving. Safari and Firefox: not recorded | |
+| `--draft`, `--encoder auto`, fall back to `libx264` | Ubuntu, Windows, macOS; new in v1.5.0, no run on record yet | See the list below | Stand-in for FFmpeg |
+| `fal_video` | | not recorded: never used with a real fal.ai account | Scripted answers in the form of the published API |
+
+### Tested hardware
+
+Hardware encoders that passed the 12 frame test on a real machine. An encoder that is not in this list is not recorded; the test decides on your machine.
+
+| Encoder | Hardware | System | Sizes | Result |
+|---|---|---|---|---|
+| `h264_amf` | AMD Radeon Graphics (integrated), driver 32.0.21030.2001 | Windows 11, FFmpeg 9.0.2 | 1080x1920, 540x960, 144x144 | Passed, bars off by 1 of 255 |
+| `h264_nvenc`, `h264_qsv`, `h264_videotoolbox`, `h264_vaapi` | | | | not recorded |
 
 "Run in CI" describes what `.github/workflows/ci.yml` does on every push. See the Actions tab for the current result.
 
@@ -73,5 +85,17 @@
 | `export`：匯入 DaVinci Resolve，`.otio` 與 `.fcpxml` | | 無紀錄（not recorded） | |
 | `export`：匯入 Final Cut Pro | | 無紀錄（not recorded） | |
 | 素材來源與匯出格式插件 | Ubuntu、Windows、macOS；v1.4.1 新增，尚無執行紀錄 | Windows 11 | 小型測試套件；沒有試過 `yt-dlp` 或剪映插件 |
+| `framecraft studio` | Ubuntu、Windows、macOS；頁面本身在 Ubuntu 無介面 Chromium；v1.5.0 新增，尚無執行紀錄 | Windows 11，無介面 Chromium：播放、拖曳、存檔。Safari 與 Firefox 無紀錄 | |
+| `--draft`、`--encoder auto`、退回 `libx264` | Ubuntu、Windows、macOS；v1.5.0 新增，尚無執行紀錄 | 見下方清單 | 假 FFmpeg |
+| `fal_video` | | 無紀錄（not recorded）：從未用真實 fal.ai 帳號執行 | 依公開 API 格式編寫的假回應 |
+
+### 已測硬體清單
+
+以下硬體編碼器曾在實機通過 12 幀探針。不在清單內的都沒有紀錄，能不能用由你機器上的探針決定。
+
+| 編碼器 | 硬體 | 系統 | 尺寸 | 結果 |
+|---|---|---|---|---|
+| `h264_amf` | AMD Radeon Graphics（內顯），驅動 32.0.21030.2001 | Windows 11，FFmpeg 9.0.2 | 1080x1920、540x960、144x144 | 通過，彩條誤差 1/255 |
+| `h264_nvenc`、`h264_qsv`、`h264_videotoolbox`、`h264_vaapi` | | | | 無紀錄（not recorded） |
 
 「CI 實跑」指 `.github/workflows/ci.yml` 每次推送會做的事，目前結果請看 Actions 分頁。

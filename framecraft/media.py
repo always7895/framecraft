@@ -11,17 +11,34 @@ from collections.abc import Iterator
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2
 import numpy as np
 
 from framecraft import memory, requirement
 
+BT709 = "setparams=color_primaries=bt709:color_trc=bt709"  # newer FFmpeg takes these two from the frames and ignores the output options
 EXACT = "accurate_rnd+full_chroma_int"  # swscale's fast path darkens every generation by about 2/255
 
 
 class AudioDurationMismatchError(ValueError):
     """The sound is longer or shorter than the picture. Cutting it silently would drop narration."""
+
+
+class EncodeError(RuntimeError):
+    """FFmpeg could not write the film. Another encoder may still be able to."""
+
+
+DRAFT = "framecraft draft, not for publishing"  # written into the file, so that a new name does not make a film of it
+
+
+class Codec(NamedTuple):
+    """How FFmpeg encodes H.264. device: options before the inputs. upload: what the filter chain ends with."""
+    name: str
+    options: tuple[str, ...]
+    device: tuple[str, ...] = ()
+    upload: str = "format=yuv420p"
 
 
 def find_tool(name: str) -> str | None:
@@ -84,6 +101,14 @@ def write_image(path, bgr: np.ndarray) -> None:
     if not ok:
         raise ValueError(f"cannot encode image {path}")
     buf.tofile(str(path))
+
+
+def is_media(path) -> bool:
+    """A real video or sound file, by its first bytes. Playlists and scripts, which FFmpeg also opens, can name files anywhere on the disk."""
+    with open(path, "rb") as f:
+        b = f.read(12)
+    return (b[4:8] in (b"ftyp", b"moov", b"mdat", b"free", b"skip", b"wide") or b[:4] in (b"\x1aE\xdf\xa3", b"RIFF", b"RF64", b"fLaC", b"OggS") or b[:3] == b"ID3"
+            or b[:1] == b"\xff" and b[1:2] >= b"\xe0")
 
 
 def probe(video) -> dict:
@@ -152,6 +177,15 @@ def missing_colors(video) -> dict[str, str]:
 def lean() -> list[str]:
     """libx264 keeps dozens of frames per thread and for its lookahead. In the low memory profile it gets few of both; size and quality stay."""
     return ["-threads", "2", "-rc-lookahead", "10"] if memory.low() else []
+
+
+def software() -> Codec:
+    return Codec("libx264", ("-crf", "16", "-preset", "medium", *lean()))
+
+
+def is_draft(video) -> bool:
+    p = subprocess.run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video)], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    return DRAFT.encode() in p.stderr
 
 
 def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0, hold: bool = True) -> dict[str, str]:
@@ -238,10 +272,12 @@ def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0
 class Encoder:
     """Pipe frames into an H.264 MP4. Use as a context manager; write() takes raw or image bytes.
 
-    audio must be as long as `frames`, within 0.1 s. loop_audio=True is for plain background music: it repeats and is cut at the end."""
+    audio must be as long as `frames`, within 0.1 s. loop_audio=True is for plain background music: it repeats and is cut at the end.
+    codec: only assemble() may give one, see framecraft/hardware.py. Engines leave it out, so a kept shot always has the quality of libx264."""
     AUDIO_TOLERANCE_S = 0.1
 
-    def __init__(self, out, width: int, height: int, fps: int | Fraction, *, images: bool = False, audio=None, frames: int | None = None, loop_audio: bool = False):
+    def __init__(self, out, width: int, height: int, fps: int | Fraction, *, images: bool = False, audio=None, frames: int | None = None, loop_audio: bool = False,
+                 codec: Codec | None = None):
         self.out = Path(out)
         if audio:
             if frames is None:
@@ -250,11 +286,12 @@ class Encoder:
                 raise AudioDurationMismatchError(f"the sound lasts {sound:.2f} s, the picture {float(frames / fps):.2f} s; fix the length, or set audio_loop for background music")
         src = ["-f", "image2pipe", "-framerate", str(fps)] if images else \
             ["-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-framerate", str(fps)]
-        cmd = [tool("ffmpeg"), "-v", "error", "-y", *src, "-i", "-"]
+        codec = codec or software()
+        cmd = [tool("ffmpeg"), "-v", "error", "-y", *codec.device, *src, "-i", "-"]
         if audio:  # what is left inside the tolerance is padded or cut, never the picture
             cmd += [*(["-stream_loop", "-1"] if loop_audio else []), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-af", "apad",
                     "-c:a", "aac", "-b:a", "192k", "-t", f"{float(frames / fps):.6f}"]
-        cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "medium", *lean(), "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{EXACT},format=yuv420p",
+        cmd += ["-c:v", codec.name, *codec.options, "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{EXACT},{BT709},{codec.upload}",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", str(out)]
         self._log = open(self.out.with_name(self.out.name + ".log"), "w+b")
         self._p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._log)
@@ -268,7 +305,7 @@ class Encoder:
         except OSError:
             pass
         code = self._p.wait()
-        raise RuntimeError(f"ffmpeg encode failed: {self._error() or f'it ended early with code {code}'}")
+        raise EncodeError(f"ffmpeg encode failed: {self._error() or f'it ended early with code {code}'}")
 
     def _error(self) -> str:
         self._log.seek(0)
@@ -289,7 +326,7 @@ class Encoder:
         if exc or code:
             self.out.unlink(missing_ok=True)  # never leave a half-written video that looks finished
         if code and not exc:
-            raise RuntimeError(f"ffmpeg encode failed: {err}")
+            raise EncodeError(f"ffmpeg encode failed: {err}")
 
 
 def _linear(c) -> np.ndarray:

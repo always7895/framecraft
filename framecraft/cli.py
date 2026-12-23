@@ -23,6 +23,7 @@
   framecraft export TIMELINE.json --out DIR         cuts, separate sound tracks and subtitles for Premiere Pro, DaVinci Resolve, Final Cut Pro
   framecraft skills install --dest DIR              copy the manuals for AI agents to a folder; overwrites nothing
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
+  framecraft studio --root DIR                      look at films and reports in the browser and run a brief again; this machine only, cannot publish
   framecraft mcp --root DIR                         six tools for AI agents over MCP; they prepare and check, and cannot publish
   framecraft --version
   framecraft fx | manim | diffusers | comfy-queue | llm | copy | vqa | structure ...   the tool's own options; add --help
@@ -43,7 +44,7 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "subtitles": "post.subtitles", "mcp": "mcp_server", "clip": "clip.clipper", "reframe": "clip.reframe",
          "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest", "skills": "skills",
          "hooks": "planner.hooks", "hook-gate": "qa.hook_gate", "compose": "post.compose",
-         "trim-silence": "clip.silence", "export": "export.bundle"}
+         "trim-silence": "clip.silence", "export": "export.bundle", "studio": "studio.server"}
 
 
 def main(argv=None) -> int:
@@ -57,7 +58,8 @@ def main(argv=None) -> int:
     if argv and argv[0] in TOOLS:
         return importlib.import_module(f"framecraft.{TOOLS[argv[0]]}").main(argv[1:])
     # imported here, so that "framecraft doctor" still runs when OpenCV or another dependency is broken
-    from framecraft import memory, plugins
+    from framecraft import hardware, memory, plugins
+    from framecraft.backends import fal_video
     from framecraft.backends.base import BackendError, JobSpec, StartEndFrameSpec
     from framecraft.backends.registry import BACKENDS, backend, ready
     plugins.load()
@@ -72,12 +74,14 @@ def main(argv=None) -> int:
         p.add_argument("backend", choices=BACKENDS)
         p.add_argument("job", type=Path)
         p.add_argument("--out", type=Path, default=Path("out"))
+        fal_video.add_options(p)
     p = sub.add_parser("assemble")
     p.add_argument("timeline", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--voice", type=Path, help="narration, at most as long as the film; the audio of the timeline becomes the music under it")
     p.add_argument("--words", type=Path, help="words.json: burn karaoke captions into the bottom of the picture")
     p.add_argument("--caption-style", choices=("bold_pop",), help="look of the captions from --words")
+    p.add_argument("--encoder", choices=(hardware.SOFTWARE, "auto"), default=hardware.SOFTWARE, help="auto: a hardware encoder that passes its test, else libx264")
     memory.add_option(p)
     a = ap.parse_args(argv)
     try:
@@ -92,9 +96,9 @@ def main(argv=None) -> int:
                 raise ValueError("--caption-style needs --words")
             tl = Timeline.model_validate_json(a.timeline.read_bytes())
             tl, sound = narrated(tl, a.out, a.voice, a.words, a.caption_style and {"preset": a.caption_style}) if a.voice or a.words else (tl, {})
-            r = assemble(tl, a.out) | sound
+            r = assemble(tl, a.out, encoder=a.encoder) | sound
         else:
-            r = getattr(backend(a.backend, a.out), a.cmd)(JobSpec.model_validate_json(a.job.read_bytes())).model_dump(mode="json")
+            r = getattr(backend(a.backend, a.out, fal_video.options(a)), a.cmd)(JobSpec.model_validate_json(a.job.read_bytes())).model_dump(mode="json")
     except (BackendError, ValueError, OSError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

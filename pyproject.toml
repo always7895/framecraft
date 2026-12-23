@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "framecraft-studio"
-version = "1.4.1"
+version = "1.5.0"
 description = "Video production engine for any genre: cloud, local and programmatic backends (Flow, Colab, ComfyUI, Diffusers, Blender, Three.js, Remotion, Manim), scheduling, QA gates, frame-exact assembly and approval-gated publishing"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -41,6 +41,7 @@ include = ["framecraft*"]
 "framecraft" = ["_skills/*/*"]
 "framecraft.backends" = ["colab_templates/*.ipynb", "web_renderer/*.html", "web_renderer/*.js", "web_renderer/vendor/*", "web_renderer/remotion_template/*.json", "web_renderer/remotion_template/src/*"]
 "framecraft.pipeline" = ["demo_brief.json"]
+"framecraft.studio" = ["*.html", "*.css", "*.js"]
 "framecraft.qa" = ["rules/*.yaml", "rules/presets/*.yaml"]
 
 [tool.pytest.ini_options]

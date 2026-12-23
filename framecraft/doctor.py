@@ -80,6 +80,19 @@ def media_tools() -> list[dict]:
     return out
 
 
+def hardware_encoders() -> list[dict]:
+    """The real test of framecraft/hardware.py at the usual size. A pass is remembered for seven days."""
+    from framecraft import hardware
+    if not (found := hardware.listed(1080, 1920)):
+        return [row("hardware encoder", "info", "none in this FFmpeg for this system; libx264 is used")]
+    out = []
+    for name, codec in found.items():
+        bad = hardware.check(codec, 1080, 1920)
+        out.append(row(f"encoder {name}", "info" if bad else "ok", f"not usable here: {bad}" if bad else
+                       "12 test frames at 1080x1920 came back right; used by --draft and --encoder auto"))
+    return out
+
+
 def fonts() -> list[dict]:
     from framecraft.post.master_assembler import find_font
     try:
@@ -165,6 +178,8 @@ def keys() -> list[dict]:
                "" if good else "set the address of an OpenAI-compatible server, ending in /v1, and a model name")]
     for name, env in (("pexels", "PEXELS_API_KEY"), ("pixabay", "PIXABAY_API_KEY")):
         out.append(row(f"stock {name}", "ok" if os.environ.get(env) else "info", f"{state((env,))}. Only shots with stock_query use it"))
+    out.append(row("engine fal_video", "ok" if os.environ.get("FAL_KEY") else "info",
+                   f"{state(('FAL_KEY',))}. Optional; only shots with this engine use it, and only with --max-usd"))
     return out
 
 
@@ -195,7 +210,7 @@ def report(comfy_url: str | None = None) -> dict:
     rows = [row("python", "ok" if sys.version_info >= (3, 11) else "error", f"{platform.python_version()} on {platform.system()} {platform.machine()}"),
             row("memory", "ok", f"profile {memory.describe()}"),
             *conflicts(installed()), *dependencies()]
-    for check, args in ((media_tools, ()), (fonts, ()), (faces, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)),
+    for check, args in ((media_tools, ()), (hardware_encoders, ()), (fonts, ()), (faces, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)),
                         (keys, ()), (plugin_list, ()), (tokens, ())):
         try:
             rows += check(*args)

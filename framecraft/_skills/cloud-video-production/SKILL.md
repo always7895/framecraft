@@ -48,6 +48,7 @@ framecraft export out/orbit/film_A.timeline.json --out for-editor
 
 | Need | Backend |
 |---|---|
+| Paid cloud video from text only | fal_video. Costs dollars: a person sets `--max-usd`. Never add `--accept-usd` or `--force-resend` on your own |
 | Paid cloud video, start and end frame | flow (your own transport, Python only) |
 | No GPU at hand, one job at a time | colab |
 | Rented or own GPU server | comfy_remote |
