@@ -267,27 +267,28 @@ def wait(web, number, *states, seconds=60):
 
 
 def alive(pid):
+    import subprocess
     if os.name == "nt":
-        import subprocess
         return str(pid) in subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True).stdout
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    if not os.path.isdir("/proc/self"):
-        return True
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().split(")")[-1].split()[0] != "Z"
-    except OSError:  # it ended after the signal
-        return False
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and state[0] != "Z"  # Z: it has ended, and its parent has not asked yet. macOS has no /proc to see that
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows asks tasklist")
-def test_a_process_that_ends_between_the_two_questions_is_not_alive(monkeypatch):
-    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
-    monkeypatch.setattr(os.path, "isdir", lambda p: True)
-    assert not alive(2**30)  # no system gives out such a number, so its file in /proc is missing
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no such state")
+def test_a_process_that_ended_is_not_alive_before_its_parent_asks():
+    import subprocess
+    p = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        assert alive(p.pid)
+        p.stdin.close()
+        end = time.monotonic() + 30
+        while alive(p.pid) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert p.returncode is None and not alive(p.pid)
+    finally:
+        p.kill()
+        p.wait()
+    assert not alive(p.pid)
 
 
 def test_one_run_at_a_time_and_cancel_ends_the_whole_tree(web):
