@@ -50,6 +50,24 @@ jobs:
       - run: |
           for s in general_creative commercial_brand short_drama documentary tech_explainer; do framecraft copy "$s"; done
           framecraft copy
+  render-regression: # a reminder: a commit that is meant to change the picture differs too, and a person decides
+    if: github.event_name == 'pull_request'
+    needs: privacy
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the old version of the code is rendered too
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: pip install -e .
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python tools/render_regression.py --base "$BASE" || { code=$?; echo "::warning::render_regression.py ended with $code (1 the demo film changed, 2 nothing was compared)"; exit $code; }
   wheel:
     needs: privacy
     runs-on: ${{ matrix.os }}

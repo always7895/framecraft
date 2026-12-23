@@ -16,6 +16,10 @@ SHA-256: `5c67c718f2a168c43396e4b74de40eca3cc9cf880472eab3c934d4c3b1651cad`
 GLTFLoader is `examples/jsm/loaders/GLTFLoader.js` of the same package, bundled the same way with `three` external; the import path was
 then changed to `./three.module.min.js`. SHA-256: `7be663bd721b89e8fc0f74e731bcbc7d4d76b8b2a5edd592986fc79600481305`
 
+In the repository only, not in the package: `tests/fixtures/mcp_2026_07_28.schema.json` is a part of the official schema of the Model Context Protocol,
+revision 2026-07-28 (`schema/2026-07-28/schema.json` of `modelcontextprotocol/modelcontextprotocol`, commit `2bbace557bbf2cb5d03d6f9b48905415cd7607b0`).
+Apache-2.0, with older parts under MIT. Changed: only the definitions that the tests use, without descriptions.
+
 ## Remotion: check your license before commercial use
 
 `framecraft/backends/web_renderer/remotion_template/` is our own MIT code, but it runs on Remotion, which is **not** MIT and is not bundled.
