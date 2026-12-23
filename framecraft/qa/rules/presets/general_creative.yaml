@@ -1,4 +1,4 @@
-# Baseline for any film: art, music video, vlog, event, education. Traditional Chinese and English.
+# Baseline for any film: art, music video, vlog, event, education. 繁體中文 and English.
 description: General creative work, few rules, nothing specific to one trade
 limits: {min_shot_frames: 12, max_product_share: 1, max_static_s: 1.0}
 rules:

@@ -3,7 +3,8 @@
   framecraft studio --root out      prints an address for the browser on this machine; Ctrl+C ends it
 
 A project is a folder with a brief.json inside DIR, such as the --out folder of autopilot. The page is a viewer, not an editor with a timeline.
-It cannot publish and it cannot spend: runs start without --submit, and for a film on HOLD it only shows the command for your terminal.
+It cannot publish: for a film on HOLD it only shows the command for your terminal. Runs start without --submit, so no cloud or GPU shot is sent. What
+your brief and settings run without --submit does run, such as a voice command of yours, and that may be a paid service.
 Only 127.0.0.1 is served. Every start makes a new token, which is part of the address, so keep the address to yourself.
 """
 from __future__ import annotations
@@ -17,7 +18,6 @@ import os
 import re
 import secrets
 import shlex
-import signal
 import socketserver
 import subprocess
 import sys
@@ -35,6 +35,8 @@ from pydantic import Field, ValidationError
 from framecraft.backends.base import Strict
 from framecraft.mcp_server import RpcError, Workspace, explain, finite
 from framecraft.media import atomic_write_text
+
+from . import tree
 
 HOST = "127.0.0.1"
 PAGES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
@@ -113,24 +115,12 @@ class Runner:
             if job.state in ("queued", "running"):
                 job.state = "cancelled"
                 if job.process:
-                    self._kill(job.process)
+                    job.process.kill_all()
             return job.row()
 
     def rows(self) -> list[dict]:
         with self.lock:
             return [j.row() for j in self.jobs]
-
-    @staticmethod
-    def _kill(p: subprocess.Popen) -> None:
-        if p.poll() is not None:
-            return
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, stdin=subprocess.DEVNULL)
-        else:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGKILL)
-        with contextlib.suppress(OSError):
-            p.kill()
 
     def _work(self) -> None:
         while True:
@@ -143,8 +133,7 @@ class Runner:
                     self.wake.clear()
                     continue
                 try:
-                    job.process = subprocess.Popen(job.command, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                                   start_new_session=os.name != "nt")
+                    job.process = tree.Tree(job.command, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 except OSError as e:
                     job.state = "failed"
                     job.log.append(f"could not start: {type(e).__name__}")
@@ -157,6 +146,7 @@ class Runner:
             with self.lock:
                 if job.state == "running":
                     job.state = {0: "done", 2: "waiting"}.get(code, "failed")
+                job.process.release()
 
     def close(self) -> None:
         with self.lock:
@@ -165,7 +155,7 @@ class Runner:
                 if j.state in ("queued", "running"):
                     j.state = "cancelled"
                     if j.process:
-                        self._kill(j.process)
+                        j.process.kill_all()
             self.wake.set()
         self.thread.join(10)
 
@@ -205,20 +195,22 @@ class Studio:
         return self.work.file(f"{self.known(project)}/{name}"), kind
 
     def project(self, name: str) -> dict:
-        text = self.work.file(f"{self.known(name)}/brief.json").read_bytes().decode("utf-8", "replace")
+        raw = self.work.file(f"{self.known(name)}/brief.json").read_bytes()
+        text = raw.decode("utf-8", "replace")
         there = {}
         for f in ("film_A.mp4", "film_B.mp4", "draft_A.mp4", "draft_B.mp4", "report_A.png", "report_B.png"):
             with contextlib.suppress(OSError, RpcError):
                 there[f] = self.work.file(f"{name}/{f}").stat().st_mtime_ns  # part of the address, so a new film is not taken from the old one's cache
         report = self.json(f"{name}/report.json")
         report = report if isinstance(report, dict) else None
+        hold = bool(report) and report.get("status") == "HOLD"
+        seen = hold and report.get("brief_sha256") == hashlib.sha256(raw).hexdigest()  # the command makes the film again, so it must be the one somebody watched
         return {"name": name, "brief": text, "sha256": hashlib.sha256(text.encode()).hexdigest(), "report": report, "draft_report": self.json(f"{name}/draft_report.json"),
-                "files": there, "covers": {v: self.json(f"{name}/covers_{v}/covers_report.json") for v in "AB"}, "publish": self.publish_help(name, report)}
+                "files": there, "covers": {v: self.json(f"{name}/covers_{v}/covers_report.json") for v in "AB"},
+                "publish": self.publish_help(name, report) if seen else None, "stale": hold and not seen}
 
-    def publish_help(self, name: str, report: dict | None) -> dict | None:
+    def publish_help(self, name: str, report: dict) -> dict:
         """The command that a person types. There is no way to run it from here."""
-        if not report or report.get("status") != "HOLD":
-            return None
         both, out = report.get("variants") == "AB", []
         for v in "AB" if both else str(report.get("variants", "A"))[:1]:
             out.append(command(["framecraft", "autopilot", f"{name}/brief.json", "--out", name, *(["--ab"] if both else []), "--variant", v, "--approve-publish"]))
@@ -286,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         for k, v in {**HEADERS, "Content-Type": kind, "Content-Length": str(len(body)), **{k.replace("_", "-"): v for k, v in more.items()}}.items():
             self.send_header(k, v)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -296,6 +290,10 @@ class Handler(BaseHTTPRequestHandler):
     def handle_one(self, what: Callable[[], None]) -> None:
         try:
             if self.headers.get_all("Host", []) != [self.server.address]:  # another name for this machine: DNS rebinding
+                self.close_connection = True
+                if self.command == "POST":  # unread, the body would be taken for the next request, or cut off the answer
+                    with contextlib.suppress(Refused):
+                        self.body()
                 raise Refused(HTTPStatus.FORBIDDEN, "wrong Host")
             what()
         except Refused as e:
@@ -342,12 +340,15 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.answer(studio.project(q.get("name", "")))
 
-    def post(self) -> None:
+    def body(self) -> bytes:
         length = self.headers.get("Content-Length", "")
         if self.headers.get("Transfer-Encoding") or not re.fullmatch(r"\d{1,9}", length, re.ASCII) or int(length) > MAX_BODY:
             self.close_connection = True
             raise Refused(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "the request needs a length of at most 1 MB")
-        body = self.rfile.read(int(length))  # read before anything is refused, or the rest would be taken for the next request
+        return self.rfile.read(int(length))
+
+    def post(self) -> None:
+        body = self.body()  # read before anything is refused, or the rest would be taken for the next request
         if self.headers.get_all("Origin", []) != [f"http://{self.server.address}"]:
             raise Refused(HTTPStatus.FORBIDDEN, "wrong Origin")
         self.need(self.headers.get("X-FrameCraft-Token"), self.server.studio.token)

@@ -1,4 +1,4 @@
-**English** | [Traditional Chinese](README.zh-TW.md)
+**English** | [繁體中文](README.zh-TW.md)
 
 # FrameCraft
 
@@ -282,7 +282,8 @@ Open the address that the terminal shows. A project is a folder with a `brief.js
 
 - **See.** Play the film, A next to B, drafts, the report of every stage, and five cover suggestions.
 - **Change.** Edit `brief.json`; it is checked before it is saved. Run the film, a draft or the covers again. One run at a time, the others wait, and each can be cancelled. There is no timeline editor.
-- **It cannot publish and it cannot spend.** For a film on HOLD it shows the command, and you type it in a terminal. Runs leave out `--submit`, so shots of cloud and GPU engines wait.
+- **It cannot publish.** For a film on HOLD it shows the command, and you type it in a terminal. When `brief.json` has changed since that film was made, the command is gone until you run the film again.
+- **It sends no cloud or GPU shots, but a run is not always free.** Runs leave out `--submit`, so shots of those engines wait. What works without `--submit` does run: your voice command in `FRAMECRAFT_TTS_COMMAND` or a source plugin. If that is a paid service, running again can cost money.
 - **Who can reach it.** Only `127.0.0.1` is served, and there is no option to change that. `Host`, `Origin` and a token are checked. The token is new with every start and is part of the address: do not pass it on. After a reload of the page, open the address again. From a container it cannot be reached.
 
 ## Drafts and hardware encoders
@@ -296,7 +297,7 @@ framecraft autopilot brief.json --encoder auto --out out/film
 
 - **`--draft`** makes `draft_A.mp4` with a short side of 540 from the finished shots at full size, so no shot is rendered or paid for twice. No gate looks at it. It has its own `draft_report.json`, is not in `provenance.json`, and `framecraft publish` refuses it under any name.
 - **`--encoder auto`** uses a hardware encoder for the last step. A draft does so by itself; the film stays with `libx264` unless you ask. The encoder first has to bring back 12 frames of colour bars at the size of the film: right count, `yuv420p`, BT.709, right colours. A pass is kept for seven days. `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_videotoolbox` and `h264_vaapi` (`FRAMECRAFT_VAAPI_DEVICE`) are tried.
-- **When it fails**, or when a gate fails the film, it is made again with `libx264`. `encoder_used` and `fallback_reason` in the report say so. Which hardware this ran on: [docs/TESTED.md](docs/TESTED.md#tested-hardware).
+- **When the test fails or takes longer than 20 s**, when the encoder ends with an error or leaves a file that cannot be read, or when a gate fails the film, `libx264` makes it. `encoder_used` and `fallback_reason` in the report say so. A source clip that cannot be decoded is an error with any encoder. Not covered: an encoder that passes the test and then hangs in the middle of a film; cancel that run and use `--encoder libx264`. Which hardware this ran on: [docs/TESTED.md](docs/TESTED.md#tested-hardware).
 
 ## Publishing
 
@@ -449,8 +450,8 @@ framecraft autopilot brief.json --out out/film --submit --max-usd 3
 
 `model` is a text-to-video endpoint of fal.ai, `input` what its page lists besides the prompt. A model without a `duration` needs `"seconds"`, the length of its clip. `engine: "auto"` never chooses it. The licence of the clip depends on the model: declare it in `assets`.
 
-- **Paid once.** Every request is written to `fal_ledger.json` in the state folder before it is sent. When a run breaks off, the next one fetches the clip that is paid for. When nobody can tell whether a request arrived, the run stops; look at your fal.ai dashboard, then use `--force-resend SHOT` to pay again on purpose.
-- **A gate before sending, not a limit on your invoice.** `--max-usd` is for one brief `id` and adds up over all runs and folders, requests with an unknown end included. The price comes from the estimate of fal.ai at your account's prices. Only `complete` and `exact` passes by itself. For anything else you state what one clip may cost with `--accept-usd`, and that amount is counted.
+- **No second request for the same shot unless you ask for it.** Every request is written to `fal_ledger.json` in the state folder before it is sent. When a run breaks off, the next one fetches the clip of the request on record. When nobody can tell whether a request arrived, the run stops; look at your fal.ai dashboard, then use `--force-resend SHOT` to send, and maybe pay, again. This holds for one state folder: another machine, a deleted ledger, or a changed prompt, model or input is a new request.
+- **A gate before sending, not a limit on your invoice.** `--max-usd` is for one brief `id` and adds up over all runs and folders, requests with an unknown end included. The price comes from the estimate of fal.ai at your account's prices. Only `complete` and `exact` passes by itself. For anything else you state what one clip may cost with `--accept-usd`, more than 0, and that amount is counted.
 - **Where data goes.** The key goes to `queue.fal.run` and `api.fal.ai` only, the prompt with it. Clips come from `fal.media`, without the key and without redirects.
 
 ## Plugins

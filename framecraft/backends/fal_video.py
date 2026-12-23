@@ -38,6 +38,7 @@ QUEUE, PRICES = "queue.fal.run", "api.fal.ai"  # the only hosts that ever get th
 ESTIMATE = f"https://{PRICES}/v1/models/pricing/estimate?expand=account_pricing"  # the prices of this account, not the public ones
 MODEL = r"(?a)[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)+"
 MEDIA = r"(?:[a-z0-9-]+\.)*fal\.media"
+SECONDS = r"\d+(\.\d+)?s?"
 WAIT_S, POLL_S, MAX_BYTES, MAX_ANSWER = 1800, 5, 512 * 1024**2, 4 * 1024**2
 _open = urllib.request.build_opener(_NoRedirect).open
 
@@ -52,10 +53,17 @@ def usd(text: Any) -> Decimal:
     return x
 
 
+def price_usd(text: Any) -> Decimal:
+    """A stated price of zero would let every request past the budget."""
+    if not (x := usd(text)):
+        raise ValueError("a price has to be more than 0 US dollars")
+    return x
+
+
 def add_options(ap: argparse.ArgumentParser) -> None:
     g = ap.add_argument_group("fal.ai, engine fal_video")
     g.add_argument("--max-usd", type=usd, default=Decimal(0), metavar="USD", help="most that this brief may cost over all runs, by estimate; nothing is sent without it")
-    g.add_argument("--accept-usd", type=usd, metavar="USD", help="you accept this price per clip where fal.ai gives no exact one; it is counted in full")
+    g.add_argument("--accept-usd", type=price_usd, metavar="USD", help="more than 0: you accept this price per clip where fal.ai gives no exact one; it is counted in full")
     g.add_argument("--force-resend", action="append", default=[], metavar="SHOT", help="send this shot again and pay again, although it was sent before")
 
 
@@ -91,15 +99,20 @@ class Ledger:
                 atomic_write_json(self.path, {"schema_version": 1, "requests": rows})
 
     def last(self, key: str, job: str, project: str, request: str) -> dict | None:
-        """The same shot, or the same request for it: moving a shot changes its cache key and not what fal.ai is asked for."""
         with self.edit() as rows:
-            return next((r for r in reversed(rows) if r["key"] == key or (r["job"], r["project"], r["request"]) == (job, project, request)), None)
+            return sent(rows, key, job, project, request)
 
     def update(self, row: dict, **changes) -> dict:
         with self.edit() as rows:
             mine = next(r for r in rows if r["id"] == row["id"])
             mine |= changes
             return dict(mine)
+
+
+def sent(rows: list[dict], key: str, job: str, project: str, request: str) -> dict | None:
+    """The latest request for the same shot, or the same request for it: moving a shot changes its cache key and not what fal.ai is asked for.
+    A refused request cost nothing and must not hide the paid one before it."""
+    return next((r for r in reversed(rows) if r["status"] != "rejected" and (r["key"] == key or (r["job"], r["project"], r["request"]) == (job, project, request))), None)
 
 
 def spent(rows: list[dict], project: str) -> Decimal:
@@ -113,7 +126,7 @@ class FalVideoBackend(RenderBackend):
 
     def __init__(self, out, *, max_usd: Any = 0, accept_usd: Any = None, force_resend: Collection[str] = (), sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.monotonic):
-        self.out, self.max, self.accept = Path(out), usd(max_usd), None if accept_usd is None else usd(accept_usd)
+        self.out, self.max, self.accept = Path(out), usd(max_usd), None if accept_usd is None else price_usd(accept_usd)
         self.force, self.sleep, self.clock, self.ledger = set(force_resend), sleep, clock, Ledger()
 
     # ---------- offline ----------
@@ -135,7 +148,10 @@ class FalVideoBackend(RenderBackend):
         if files := [k for k, v in given.items() if k.endswith(("_url", "_urls")) or re.search(r'"(?:https?:|data:)', json.dumps(v))]:
             out.append(f"params.input names files in {files}; fal_video makes video from text only")
         length, need = str(p.get("seconds", given.get("duration", ""))), job.num_frames / job.fps
-        if not re.fullmatch(r"\d+(\.\d+)?s?", length):
+        asked = str(given.get("duration", length))
+        if re.fullmatch(SECONDS, length) and re.fullmatch(SECONDS, asked) and float(length.rstrip("s")) != float(asked.rstrip("s")):
+            out.append(f"params.seconds says {length} and params.input.duration {asked}; leave params.seconds out when the model has a duration")
+        if not re.fullmatch(SECONDS, length):
             out.append("give the length of the clip as params.input.duration, or as params.seconds when the model has no such field")
         elif float(length.rstrip("s")) + 1 / job.fps < need:
             out.append(f"the clip lasts {length.rstrip('s')} s and the shot needs {need:.2f} s")
@@ -214,7 +230,7 @@ class FalVideoBackend(RenderBackend):
     def resume(self, job: JobSpec) -> RenderResult | None:
         """The clip of an earlier request. None when there is none to wait for, so that submit() may send. Raises when nobody knows."""
         old = self._last(job)
-        if old is None or old["status"] == "rejected" or job.id in self.force:
+        if old is None or job.id in self.force:
             return None
         again = f"To send it again and pay again, use --force-resend {job.id}"
         if old["status"] == "submitting":
@@ -236,8 +252,8 @@ class FalVideoBackend(RenderBackend):
         row = {"id": uuid.uuid4().hex, "key": cache_key(self.name, job, request), "request": sha256_json(request), "job": job.id, "project": job.project,
                "model": request["endpoint_id"], "usd": str(cost), "usd_source": source, "time": int(time.time()), "status": "submitting", "request_id": "", "detail": ""}
         with self.ledger.edit() as rows:  # check and intent in one step: two runs cannot both send this shot, or share the last dollar
-            if job.id not in self.force and any(r["key"] == row["key"] and r["status"] != "rejected" for r in rows):
-                raise BackendError(f"{job.id} is being sent by another run right now")
+            if job.id not in self.force and sent(rows, *(row[k] for k in ("key", "job", "project", "request"))):
+                raise BackendError(f"{job.id} was just sent by another run; not sent again. Run the same command again to fetch its clip")
             if (total := spent(rows, job.project) + cost) > self.max:
                 raise BackendError(f"{job.id} costs {cost} USD, which brings {job.project} to {total} USD; --max-usd is {self.max}. Not sent")
             rows.append(row)
@@ -280,7 +296,10 @@ class FalVideoBackend(RenderBackend):
                 url = video.get("url") if isinstance(video, dict) else None
                 if not isinstance(url, str):
                     raise BackendError(f"{job.id}: the result has no video; {later}")
-                self._download(url, out, rid)
+                try:
+                    self._download(url, out, rid)
+                except urllib.error.HTTPError as e:  # the file host says nothing about the request, which is paid for
+                    raise BackendError(f"{job.id}: the clip could not be fetched, {self._why(e)}; {later}") from None
             except urllib.error.HTTPError as e:
                 why = self._why(e)
                 if e.code in (400, 422):  # the model's own refusal, handed on by fal.ai

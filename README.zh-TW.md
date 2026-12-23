@@ -282,7 +282,8 @@ framecraft studio --root out
 
 - **看。** 播放成片、A 與 B 並排、草稿、各階段報告，以及五張封面候選。
 - **改。** 編輯 `brief.json`，檢查通過才存檔。可重跑成片、草稿或封面；一次只跑一個，其餘排隊，都能取消。沒有時間軸編輯器。
-- **不能發布，也不能花錢。** HOLD 的影片只顯示指令，由你在終端機輸入。重跑不帶 `--submit`，所以雲端與 GPU 引擎的鏡頭會停在等待。
+- **不能發布。** HOLD 的影片只顯示指令，由你在終端機輸入。`brief.json` 在成片之後改過，就不再顯示指令，直到你重跑成片。
+- **不會送出雲端或 GPU 鏡頭，但重跑不一定免費。** 重跑不帶 `--submit`，所以這些引擎的鏡頭會停在等待。不需要 `--submit` 的部分會照常執行，包括你在 `FRAMECRAFT_TTS_COMMAND` 設定的語音指令與素材來源插件；若它們是付費服務，重跑就可能產生費用。
 - **誰連得到。** 只綁 `127.0.0.1`，沒有可更改的選項，並檢查 `Host`、`Origin` 與權杖。權杖每次啟動都不同，而且就在網址裡，請勿轉貼。重新整理頁面後，請再開一次該網址。在容器內執行時連不到。
 
 ## 草稿與硬體編碼
@@ -296,7 +297,7 @@ framecraft autopilot brief.json --encoder auto --out out/film
 
 - **`--draft`** 從原尺寸的已完成鏡頭做出短邊 540 的 `draft_A.mp4`，不會重算或重付任何鏡頭。閘門不檢查它；它有自己的 `draft_report.json`，不進 `provenance.json`，改成任何檔名 `framecraft publish` 都會拒絕。
 - **`--encoder auto`** 只在最後一步使用硬體編碼。草稿預設就會用；成片除非你要求，一律 `libx264`。編碼器要先以成片尺寸交回 12 幀彩條：幀數、`yuv420p`、BT.709 與顏色都對才算通過，結果保留七天。會依序嘗試 `h264_nvenc`、`h264_qsv`、`h264_amf`、`h264_videotoolbox`、`h264_vaapi`（`FRAMECRAFT_VAAPI_DEVICE`）。
-- **編碼失敗，或任一閘門不過**，就以 `libx264` 重做一次，並在報告的 `encoder_used` 與 `fallback_reason` 寫明。已測硬體清單：[docs/TESTED.md](docs/TESTED.md#已測硬體清單)。
+- **測試不過或超過 20 秒、編碼器報錯、產出的檔案無法讀取，或任一閘門不過**，就改由 `libx264` 製作，並在報告的 `encoder_used` 與 `fallback_reason` 寫明。來源片段無法解碼時，用哪種編碼器都會報錯。未涵蓋：編碼器通過測試後，在成片途中卡住；請取消該次執行並改用 `--encoder libx264`。已測硬體清單：[docs/TESTED.md](docs/TESTED.md#已測硬體清單)。
 
 ## 一鍵發佈多平台
 
@@ -449,8 +450,8 @@ framecraft autopilot brief.json --out out/film --submit --max-usd 3
 
 `model` 是 fal.ai 的 text-to-video 端點，`input` 是該模型頁面列出的提示詞以外欄位。模型沒有 `duration` 時，要用 `"seconds"` 寫明片段長度。`engine: "auto"` 永遠不會選它。片段的授權依模型而定，請在 `assets` 申報。
 
-- **只付一次。** 每次送件前都先寫入狀態資料夾的 `fal_ledger.json`。執行中斷後，下次會取回已付費的片段。無法確認是否送達時一律停止；請先看 fal.ai 後台，確定要重付再用 `--force-resend SHOT`。
-- **送件前預算閘，不是帳單上限。** `--max-usd` 以企劃的 `id` 計算，跨次、跨資料夾累計，結果不明的送件也算已花。價格取自 fal.ai 以你帳號價格計算的估價，只有 `complete` 且 `exact` 才自動放行；其餘要用 `--accept-usd` 寫明每段可接受的金額，並以該金額計入。
+- **除非你要求，同一鏡頭不會再送第二次。** 每次送件前都先寫入狀態資料夾的 `fal_ledger.json`。執行中斷後，下次會取回帳本上那次送件的片段。無法確認是否送達時一律停止；請先看 fal.ai 後台，確定要重送（可能再付一次）再用 `--force-resend SHOT`。這只在同一個狀態資料夾內成立：換機器、刪除帳本，或改了提示詞、模型、輸入，都算新的送件。
+- **送件前預算閘，不是帳單上限。** `--max-usd` 以企劃的 `id` 計算，跨次、跨資料夾累計，結果不明的送件也算已花。價格取自 fal.ai 以你帳號價格計算的估價，只有 `complete` 且 `exact` 才自動放行；其餘要用 `--accept-usd` 寫明每段可接受的金額（須大於 0），並以該金額計入。
 - **資料去向。** 金鑰只送往 `queue.fal.run` 與 `api.fal.ai`，提示詞也會一併送出。片段只從 `fal.media` 下載，不帶金鑰、不跟隨轉址。
 
 ## 插件

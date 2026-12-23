@@ -57,6 +57,7 @@ class Stage(BaseModel):
 
 class Report(Versioned):
     brief: str
+    brief_sha256: str = ""  # of brief.json as it was when the run began; another one now means that nobody has watched the film of it
     status: Status
     error_code: ErrorCode = ErrorCode.NONE
     variants: str

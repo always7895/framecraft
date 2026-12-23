@@ -119,7 +119,7 @@ def test_job_examples_validate():
 def test_readme_languages_match():
     en, zh = ((ROOT / n).read_text(encoding="utf-8") for n in ("README.md", "README.zh-TW.md"))
     assert "README.zh-TW.md" in en.splitlines()[0] and "README.md" in zh.splitlines()[0]
-    assert not re.search("[\u3000-\u9fff]", en), "README.md is English only"
+    assert not re.search("[\u3000-\u9fff]", en.split("\n", 1)[1]), "README.md is English only, below the line that switches the language"
     for text in (en, zh):
         assert f'pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v{framecraft.__version__}"' in text and "[mcp]" not in text
         assert "docs/TESTED.md" in text and "not recorded" not in text and "無紀錄" not in text

@@ -1,5 +1,6 @@
 """Hardware encoders without the hardware: a stand-in for FFmpeg does with libx264 what the encoder should do, or breaks it on purpose."""
 import json
+import re
 import subprocess
 import sys
 
@@ -177,7 +178,7 @@ def test_drafts_are_kept_apart_from_the_film(ffmpeg, tmp_path, capsys):
     assert (info["width"], info["height"], info["frames"]) == (540, 960, 144) and probe(out / "clips/shot-02.mp4")["width"] == 720
     assert not {"film_A.mp4", "report.json", "provenance.json", "publish"} & {p.name for p in out.iterdir()}
     assert json.loads((out / "brief.json").read_text(encoding="utf-8"))["width"] == 720
-    assert {c for _, c in [(n, cmd[-1].rsplit("/")[-1].rsplit("\\")[-1]) for n, cmd in ffmpeg.used]} == {"bars.mp4", "draft_A.part.mp4"}  # no shot was made with it
+    assert {re.sub(r"\.\w{8}\.part", ".part", cmd[-1].rsplit("/")[-1].rsplit("\\")[-1]) for _, cmd in ffmpeg.used} == {"bars.mp4", "draft_A.part.mp4"}  # no shot was made with it
     draft = sha256_file(out / "draft_A.mp4")
     clips = {p.name: p.stat().st_mtime_ns for p in (out / "clips").glob("*.mp4")}
 

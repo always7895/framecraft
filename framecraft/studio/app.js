@@ -48,6 +48,13 @@ function figure(node, caption) {
   return f;
 }
 
+function hold(p) {
+  $("hold").hidden = !p.publish;
+  $("stale").hidden = !p.stale;
+  $("folder").textContent = p.publish ? p.publish.folder : "";
+  $("commands").textContent = p.publish ? p.publish.commands.join("\n") : "";
+}
+
 async function open(name, keepText) {
   if (!keepText && dirty() && current.name !== name) return say("Save or reload the brief first 請先儲存或重新載入企劃", true);
   const text = $("brief").value, unsaved = keepText && dirty();
@@ -68,9 +75,7 @@ async function open(name, keepText) {
   if (!films.length) $("films").textContent = "No film yet 尚無成片";
   $("both").hidden = !("film_A.mp4" in p.files && "film_B.mp4" in p.files);
 
-  $("hold").hidden = !p.publish;
-  $("folder").textContent = p.publish ? p.publish.folder : "";
-  $("commands").textContent = p.publish ? p.publish.commands.join("\n") : "";
+  hold(p);
 
   const stages = (p.report && p.report.stages) || [];
   $("stages").replaceChildren(...stages.map((s) => {
@@ -124,6 +129,7 @@ $("save").onclick = act(async () => {
   const text = $("brief").value;
   current.sha256 = (await api("/api/save", { project: current.name, text, sha256: current.sha256 })).sha256;
   current.shown = text;
+  hold(await api("/api/project?" + new URLSearchParams({ name: current.name })));
   say("Saved 已儲存");
 });
 $("reload").onclick = act(async () => { $("brief").value = current.shown; await open(current.name); say("Reloaded 已重新載入"); });

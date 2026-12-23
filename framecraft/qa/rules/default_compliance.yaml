@@ -1,4 +1,4 @@
-# Generic advertising checks (Traditional Chinese and English). Copy this file and edit it for your own brand and market.
+# Generic advertising checks (繁體中文 and English). Copy this file and edit it for your own brand and market.
 # Patterns see lower-case NFKC text, once as written and once with all spaces and punctuation removed.
 description: Generic ad-copy compliance and production limits
 limits:

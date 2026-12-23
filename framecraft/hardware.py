@@ -3,6 +3,7 @@
 An encoder counts as usable only after 12 frames of colour bars at the real size of the film came back complete, as yuv420p, labelled BT.709 and in the
 right colours. The size matters: NVENC refuses pictures below about 145 pixels that other encoders take, and limits differ at the top as well.
 A pass is kept for seven days in hardware.json of the state folder, for this FFmpeg, encoder, size and driver. A failure is not kept.
+Whatever goes wrong while an encoder is looked for or tested, a driver that hangs included, the answer is libx264 and the reason.
 """
 from __future__ import annotations
 
@@ -13,15 +14,18 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 
-from framecraft.media import Codec, EncodeError, Encoder, atomic_write_json, decode, probe, run, software, tool
+from framecraft.media import Codec, Encoder, atomic_write_json, decode, probe, run, software, tool
 
 SOFTWARE = "libx264"
 FRAMES, TOLERANCE, MAX_AGE_S = 12, 8, 7 * 86400  # tolerance: of 255, for the middle of a bar
+TEST_S, GRACE_S = 20, 5  # for the whole test of one encoder, then for its programs to end
 BARS = np.array([(235, 235, 235), (16, 200, 200), (200, 200, 16), (16, 200, 16), (200, 16, 200), (16, 16, 200), (200, 16, 16), (16, 16, 16)], np.uint8)  # BGR
 
 
@@ -93,7 +97,7 @@ def _keep(rows: dict[str, float]) -> None:
 
 def forget(name: str) -> None:
     """After a failure in real use: test this encoder again next time, at every size."""
-    _keep({k: t for k, t in _passed().items() if json.loads(k)[2] != name})
+    _keep({k: t for k, t in _passed().items() if f'"{name}"' not in k})
 
 
 def bars(i: int, width: int, height: int) -> np.ndarray:
@@ -101,26 +105,40 @@ def bars(i: int, width: int, height: int) -> np.ndarray:
     return np.broadcast_to(BARS[(np.arange(width) * len(BARS) // width + i) % len(BARS)], (height, width, 3))
 
 
+def _why(e: Exception) -> str:
+    return " ".join(str(e).split())[-300:] or type(e).__name__
+
+
 def test(codec: Codec, width: int, height: int) -> str:
-    """Encode the bars and look at the result. Returns what is wrong, or nothing."""
-    with tempfile.TemporaryDirectory(prefix="framecraft-probe-") as d:
-        film = Path(d) / "bars.mp4"
-        try:
-            with Encoder(film, width, height, 24, codec=codec) as enc:
+    """Encode the bars and look at the result. Returns what is wrong, or nothing, after TEST_S and GRACE_S at the latest."""
+    said: list[str] = []
+    end = time.monotonic() + TEST_S
+    # in a thread, because a program that is stuck inside its driver may not even react to being ended
+    t = threading.Thread(target=lambda: said.append(_test(codec, width, height, lambda: max(0.1, end - time.monotonic()))), name="encoder test", daemon=True)
+    t.start()
+    t.join(TEST_S + GRACE_S)
+    return f"gave no result within {TEST_S} s" if not said or said[0] and time.monotonic() >= end else said[0]
+
+
+def _test(codec: Codec, width: int, height: int, left: Callable[[], float]) -> str:
+    try:
+        with tempfile.TemporaryDirectory(prefix="framecraft-probe-", ignore_cleanup_errors=True) as d:
+            film = Path(d) / "bars.mp4"
+            with Encoder(film, width, height, 24, codec=codec, timeout=left()) as enc:
                 for i in range(FRAMES):
                     enc.write(bars(i, width, height).tobytes())
-            got = probe(film)
+            got = probe(film, left())
             if (got["width"], got["height"], got["frames"], got["codec"], got["pix_fmt"]) != (width, height, FRAMES, "h264", "yuv420p"):
                 return f"gives {got['frames']} frames of {got['width']}x{got['height']} {got['codec']} {got['pix_fmt']}"
-            log = subprocess.run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(film)], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+            log = subprocess.run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(film)], capture_output=True, stdin=subprocess.DEVNULL, timeout=left())
             if not re.search(rb"Video: h264.*?yuv420p\(tv, bt709[,)]", log.stderr):
                 return "does not label the film as BT.709"
             at = [(2 * b + 1) * width // (2 * len(BARS)) for b in range(len(BARS))]
             off = max(int(np.abs(np.median(f[height // 2 - 2:height // 2 + 2, [x + d for x in at for d in (-1, 0, 1)]].reshape(4, len(at), 3, 3), axis=(0, 2))
-                                 - bars(i, width, height)[0, at]).max()) for i, f in enumerate(decode(film, width, height)))
+                                 - bars(i, width, height)[0, at]).max()) for i, f in enumerate(decode(film, width, height, timeout=left())))
             return f"changes colours by {off} of 255" if off > TOLERANCE else ""
-        except (EncodeError, RuntimeError, ValueError, OSError, subprocess.SubprocessError) as e:
-            return " ".join(str(e).split())[-300:] or type(e).__name__
+    except Exception as e:  # only the bars are read here, so nothing that goes wrong is about the film
+        return _why(e)
 
 
 test.__test__ = False  # not for pytest
@@ -128,7 +146,11 @@ test.__test__ = False  # not for pytest
 
 def check(codec: Codec, width: int, height: int) -> str:
     """test(), unless this very encoder passed it within the last seven days."""
-    k, rows, now = key(codec.name, width, height), _passed(), time.time()
+    try:
+        k = key(codec.name, width, height)
+    except Exception as e:  # neither the version of FFmpeg nor that of the driver is worth a film
+        return f"FFmpeg or the driver could not be identified: {_why(e)}"
+    rows, now = _passed(), time.time()
     if 0 <= now - rows.get(k, 0) < MAX_AGE_S:
         return ""
     if not (bad := test(codec, width, height)):
@@ -142,8 +164,12 @@ def choose(encoder: str, width: int, height: int) -> tuple[Codec, str]:
         return software(), ""
     if encoder != "auto":
         raise ValueError(f"unknown encoder {encoder}; choose {SOFTWARE} or auto")
+    try:
+        found = listed(width, height)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        return software(), f"the encoders of this FFmpeg could not be listed: {_why(e)}"
     tried = []
-    for name, codec in listed(width, height).items():
+    for name, codec in found.items():
         if not (bad := check(codec, width, height)):
             return codec, ""
         tried.append(f"{name}: {bad}")

@@ -12,9 +12,14 @@ The order is fixed: decode, transition, look (colour table, then grain), cards, 
 """
 from __future__ import annotations
 
+import glob
 import math
 import os
 import re
+import subprocess
+import time
+import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import ClassVar, Literal, NamedTuple
 
@@ -659,7 +664,13 @@ def assemble(tl: Timeline, out, font: str | None = None, *, encoder: str = hardw
 
 def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
     layers: dict[int, CardLayer] = {}  # only those on screen: every layer holds maps of the whole picture
-    part = Path(out).with_name(f"{Path(out).stem}.part{Path(out).suffix}")  # a run that is stopped leaves the finished film of the last one alone
+    out = Path(out)
+    for old in out.parent.glob(f"{glob.escape(out.stem)}.*.part{out.suffix}*"):  # of runs that were ended by force; a day old, so nobody writes to it any more
+        with suppress(OSError):
+            if time.time() - old.stat().st_mtime > 86400:
+                old.unlink()
+    # a run that is stopped leaves the finished film of the last one alone, and two runs into one folder do not share the unfinished one
+    part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix}")
     try:
         with Encoder(part, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames, loop_audio=tl.audio_loop, codec=codec) as enc:
             for i, f in _frames(tl):
@@ -675,7 +686,11 @@ def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
                             layers[k].alpha = alpha
                         layers[k].draw(f, i)
                 enc.write(f.tobytes())
-        if (got := probe(part)["frames"]) != tl.total_frames:
+        try:
+            got = probe(part)["frames"]
+        except (RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as e:  # ffmpeg ended without an error and left something that is no film
+            raise EncodeError(f"the encoded film cannot be read: {e}") from e
+        if got != tl.total_frames:
             raise EncodeError(f"master has {got} frames, expected {tl.total_frames}")
         os.replace(part, out)
     finally:

@@ -641,6 +641,7 @@ class Autopilot:
         ends up in report.json too, with the code of that stage."""
         self.out.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self.out / "brief.json", self.b.model_dump(mode="json"))
+        brief = sha256_file(self.out / "brief.json")
         report_file = self.out / ("draft_report.json" if self.draft else "report.json")  # the report of the film stays with the film
         begin = time.monotonic()
         E = ErrorCode
@@ -660,7 +661,7 @@ class Autopilot:
             if self.stages[-1].status != Status.PASS:
                 break
         last = self.stages[-1]
-        report = Report(brief=self.b.id, status=last.status, error_code=last.error_code, variants=self.variants, took_s=round(time.monotonic() - begin, 2),
+        report = Report(brief=self.b.id, brief_sha256=brief, status=last.status, error_code=last.error_code, variants=self.variants, took_s=round(time.monotonic() - begin, 2),
                         stages=tuple(self.stages), forecast=structure_gate.FORECAST).model_dump(mode="json")
         atomic_write_json(report_file, report)
         return report

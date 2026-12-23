@@ -1,4 +1,5 @@
-"""The web page: who may talk to it, what it serves, and that nothing in it can publish or spend."""
+"""The web page: who may talk to it, what it serves, and that nothing in it can publish or send a paid shot."""
+import hashlib
 import http.client
 import json
 import os
@@ -32,6 +33,10 @@ def root(tmp_path):
     (tmp_path / "outside").mkdir()
     shutil.copyfile(DEMO, tmp_path / "outside" / "brief.json")
     return p.parent
+
+
+def sha(folder):
+    return hashlib.sha256((folder / "brief.json").read_bytes()).hexdigest()
 
 
 @pytest.fixture
@@ -146,7 +151,7 @@ def test_there_is_no_way_to_publish_or_to_spend(web):
 def test_a_film_on_hold_shows_the_command_only(web, root):
     p = root / "影片"
     assert ask(web, "GET", "/api/project?name=%E5%BD%B1%E7%89%87")[1]["publish"] is None
-    (p / "report.json").write_text(json.dumps({"status": "HOLD", "variants": "AB", "stages": [], "x": float("-inf")}), encoding="utf-8")
+    (p / "report.json").write_text(json.dumps({"status": "HOLD", "brief_sha256": sha(p), "variants": "AB", "stages": [], "x": float("-inf")}), encoding="utf-8")
     r = ask(web, "GET", "/api/project?name=%E5%BD%B1%E7%89%87")[1]
     assert r["publish"]["folder"] == str(root.resolve()) and len(r["publish"]["commands"]) == 2 and r["report"]["x"] is None
     assert all("autopilot" in c and "影片/brief.json" in c and "--approve-publish" in c for c in r["publish"]["commands"]) and "--variant B" in r["publish"]["commands"][1]
@@ -327,7 +332,7 @@ def test_the_page_in_a_browser(web, root, make_video):
     for v in "AB":
         shutil.copyfile(make_video(moving(48, 90, 160)), root / f"影片/film_{v}.mp4")
     film = {"technical": {}, "fails": [EVIL], "warnings": [], "encoder_used": "libx264", "fallback_reason": EVIL}
-    (root / "影片/report.json").write_text(json.dumps({"status": "HOLD", "variants": "AB", "stages": [
+    (root / "影片/report.json").write_text(json.dumps({"status": "HOLD", "brief_sha256": sha(root / "影片"), "variants": "AB", "stages": [
         {"name": EVIL, "status": "HOLD", "detail": EVIL, "error_code": "", "films": {"A": film}}]}), encoding="utf-8")
     with pw.sync_playwright() as p:
         try:
@@ -350,6 +355,10 @@ def test_the_page_in_a_browser(web, root, make_video):
         if page.evaluate("document.createElement('video').canPlayType('video/mp4; codecs=\"avc1.42E01E\"')"):  # builds without H.264 exist
             at = page.evaluate("new Promise(r => { const v = document.querySelector('video'); v.onseeked = () => r(v.currentTime); v.currentTime = 1.5; })")
             assert at == 1.5
+        page.fill("#brief", page.input_value("#brief").replace("}", " }", 1))
+        page.click("#save")
+        page.wait_for_selector("#stale")
+        assert page.locator("#hold").is_hidden() and page.inner_text("#commands") == ""  # the film on the page is not the one of this brief
         page.fill("#brief", "{")
         page.click("#save")
         page.wait_for_selector("#status.error")
