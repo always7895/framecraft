@@ -7,6 +7,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
+from framecraft import memory  # noqa: E402
 from framecraft.media import Encoder, find_tool, run, tool, write_image  # noqa: E402
 
 needs_ffmpeg = pytest.mark.skipif(not find_tool("ffmpeg"), reason="ffmpeg not installed")
@@ -46,6 +47,7 @@ def own_state(tmp_path, monkeypatch):
     for e in ("PEXELS_API_KEY", "PIXABAY_API_KEY", "FRAMECRAFT_LLM_BASE_URL", "FRAMECRAFT_LLM_MODEL", "FRAMECRAFT_LLM_API_KEY", "FRAMECRAFT_COMFY_URL",
               "FRAMECRAFT_COMFY_TOKEN", "FRAMECRAFT_COMFY_LOCAL_URL", "POSTIZ_API_URL", "POSTIZ_API_KEY"):
         monkeypatch.delenv(e, raising=False)
+    monkeypatch.setattr(memory, "_low", False)  # the machine that runs the tests does not change what they test
     monkeypatch.setattr("framecraft.sources.stock._open", lambda *a, **k: pytest.fail("a test reached for the network"))
     monkeypatch.setenv("FRAMECRAFT_STATE_DIR", str(tmp_path / "state"))
 

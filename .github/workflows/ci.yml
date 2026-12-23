@@ -81,6 +81,8 @@ jobs:
         working-directory: ${{ runner.temp }}
       - run: framecraft autopilot --demo --out demo && test -s demo/film_A.mp4 && test -s demo/provenance.json
         working-directory: ${{ runner.temp }}
+      - run: framecraft skills install --dest skills && test -s skills/cloud-video-production/SKILL.md
+        working-directory: ${{ runner.temp }}
   docker:
     needs: privacy
     runs-on: ubuntu-latest
@@ -90,11 +92,38 @@ jobs:
           persist-credentials: false
       - run: docker build -t framecraft .
       - run: docker run --rm framecraft doctor
+      - run: docker run --rm --entrypoint sh framecraft -c 'framecraft skills install --dest skills && test -s skills/cloud-video-production/SKILL.md'
       - run: |
           mkdir work
           docker run --rm -v "$PWD/work:/work" --user "$(id -u):$(id -g)" framecraft autopilot --demo --out demo
           test -s work/demo/film_A.mp4
       - run: echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | docker run --rm -i framecraft mcp --root /work | grep -q framecraft_audit_qa
+  docker-lowmem:
+    needs: privacy
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [auto, low] # auto has to find the limit of the container on a runner with far more memory
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t framecraft .
+      - name: Add a CJK font, for this test only
+        run: |
+          docker build -t framecraft-lowmem - <<'EOF'
+          FROM framecraft
+          USER root
+          RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk
+          USER framecraft
+          EOF
+      - name: 60 seconds with cards, karaoke, A and B and both gates in 3 GB
+        run: |
+          mkdir work
+          docker run --rm --memory=3g --memory-swap=3g -v "$PWD/work:/work" -v "$PWD/tools:/tools:ro" --user "$(id -u):$(id -g)" \
+            --entrypoint python framecraft-lowmem -u /tools/lowmem_check.py --out out --profile ${{ matrix.profile }} --cgroup
   remotion-template:
     needs: privacy
     runs-on: ubuntu-latest

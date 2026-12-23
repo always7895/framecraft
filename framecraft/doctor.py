@@ -20,6 +20,8 @@ import urllib.error
 import urllib.request
 from importlib import metadata
 
+from framecraft import memory, requirement
+
 OPENCV = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
 PACKAGES = ("numpy", "cv2", "PIL", "pydantic", "yaml")
 EXTRAS = {"render": "playwright", "manim": "manim", "diffusers": "diffusers", "ffmpeg": "imageio_ffmpeg"}
@@ -39,7 +41,7 @@ def conflicts(have: dict[str, str]) -> list[dict]:
     pip, out = f'"{sys.executable}" -m pip', []
     if "framecraft" in have:
         out.append(row("package name", "error", f'the distribution "framecraft" {have["framecraft"]} is installed. On PyPI that name belongs to an unrelated project, '
-                       "and it writes into the same import folder", f"{pip} uninstall -y framecraft framecraft-studio && {pip} install framecraft-studio"))
+                       "and it writes into the same import folder", f"{pip} uninstall -y framecraft framecraft-studio && {pip} install {requirement()}"))
     else:
         out.append(row("package name", "ok", f"framecraft-studio {have.get('framecraft-studio', 'runs from a source folder')}"))
     if len(cv := sorted(OPENCV & have.keys())) > 1:
@@ -58,7 +60,7 @@ def dependencies() -> list[dict]:
         except Exception as e:  # a broken binary package can raise anything
             bad.append(f"{name} ({type(e).__name__})")
     return [row("dependencies", "error" if bad else "ok", f"cannot import {', '.join(bad)}" if bad else "all import",
-                f'"{sys.executable}" -m pip install --force-reinstall framecraft-studio' if bad else "")]
+                f'"{sys.executable}" -m pip install --force-reinstall {requirement()}' if bad else "")]
 
 
 def media_tools() -> list[dict]:
@@ -69,11 +71,11 @@ def media_tools() -> list[dict]:
             encoders = run([path, "-hide_banner", "-encoders"], timeout=30).stdout.decode("utf-8", "replace")
             good = "libx264" in encoders
             out.append(row("ffmpeg", "ok" if good else "error", "found, with libx264" if good else "found, but it was built without libx264",
-                           "" if good else 'pip install "framecraft-studio[ffmpeg]"'))
+                           "" if good else f"pip install {requirement('ffmpeg')}"))
         except (OSError, RuntimeError) as e:
-            out.append(row("ffmpeg", "error", f"does not start: {type(e).__name__}", 'pip install "framecraft-studio[ffmpeg]"'))
+            out.append(row("ffmpeg", "error", f"does not start: {type(e).__name__}", f"pip install {requirement('ffmpeg')}"))
     else:
-        out.append(row("ffmpeg", "error", "not found", 'install FFmpeg, or pip install "framecraft-studio[ffmpeg]"'))
+        out.append(row("ffmpeg", "error", "not found", f"install FFmpeg, or pip install {requirement('ffmpeg')}"))
     out.append(row("ffprobe", "ok", "found") if find_tool("ffprobe") else row("ffprobe", "info", "not found; ffmpeg alone is used instead"))
     return out
 
@@ -100,7 +102,7 @@ def extras() -> list[dict]:
     out = []
     for name, module in EXTRAS.items():
         have = importlib.util.find_spec(module) is not None
-        out.append(row(f"extra {name}", "ok" if have else "info", "installed" if have else "not installed", "" if have else f'pip install "framecraft-studio[{name}]"'))
+        out.append(row(f"extra {name}", "ok" if have else "info", "installed" if have else "not installed", "" if have else f"pip install {requirement(name)}"))
     return out
 
 
@@ -128,7 +130,7 @@ def chromium() -> list[dict]:
         good = os.path.isfile(path)
         return [row("chromium", "ok" if good else "error", "FRAMECRAFT_CHROMIUM is set" if good else "FRAMECRAFT_CHROMIUM names a file that does not exist")]
     if importlib.util.find_spec("playwright") is None:
-        return [row("chromium", "info", "needs the render extra; only the threejs engine uses it", 'pip install "framecraft-studio[render]"')]
+        return [row("chromium", "info", "needs the render extra; only the threejs engine uses it", f"pip install {requirement('render')}")]
     from playwright.sync_api import sync_playwright
     try:
         with sync_playwright() as p:
@@ -190,6 +192,7 @@ def tokens() -> list[dict]:
 
 def report(comfy_url: str | None = None) -> dict:
     rows = [row("python", "ok" if sys.version_info >= (3, 11) else "error", f"{platform.python_version()} on {platform.system()} {platform.machine()}"),
+            row("memory", "ok", f"profile {memory.describe()}"),
             *conflicts(installed()), *dependencies()]
     for check, args in ((media_tools, ()), (fonts, ()), (faces, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)),
                         (keys, ()), (plugin_list, ()), (tokens, ())):
@@ -204,7 +207,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="framecraft doctor", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--comfy-url", metavar="URL", help="also check whether this ComfyUI answers")
+    memory.add_option(ap)
     a = ap.parse_args(argv)
+    memory.use(a.memory_profile)
     r = report(a.comfy_url)
     if a.json:
         print(json.dumps(r, ensure_ascii=False, indent=1))

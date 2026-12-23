@@ -2,7 +2,13 @@
 
 # FrameCraft
 
-**請安裝 `framecraft-studio`，不是 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。請用 `pip install framecraft-studio`，或免安裝執行 `uvx framecraft-studio doctor`。匯入名稱與指令仍是 `framecraft`。如果 pip 還找不到 `framecraft-studio`，代表尚未發布到 PyPI，請照下方從原始碼安裝。`framecraft doctor` 會找出混裝並列出修復指令。
+**請從 tag 安裝 `framecraft-studio`，不要從 PyPI 裝 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。
+
+```bash
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.3.1"
+```
+
+`framecraft-studio` 還沒有上架 PyPI，專案名稱待開通。在那之前，本文所有指令都從 GitHub 安裝已標記版本的原始碼，需要 `git`。匯入名稱與指令是 `framecraft`。`framecraft doctor` 會找出混裝並列出修復指令。
 
 跨領域影音製作引擎，從企劃一路做到發布包。雲端、本機、程式化後端共用同一份工作規格，再排程、逐幀組裝、經品質硬閘量測，最後打包給六個平台。不強制需要本機顯示卡。
 
@@ -15,12 +21,12 @@ FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install -e ".[dev,render,ffmpeg]"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.3.1"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
 
-示範完全離線、純 CPU：不用金鑰、不用模型、不用瀏覽器。在桌機上是以秒計，不是以分鐘計。產出：
+下文用到的 `examples/` 在本儲存庫裡，不在套件內。示範完全離線、純 CPU：不用金鑰、不用模型、不用瀏覽器。在桌機上是以秒計，不是以分鐘計。產出：
 
 | `out/demo` 內的檔案 | 內容 |
 |---|---|
@@ -32,31 +38,7 @@ framecraft autopilot --demo --out out/demo
 
 示範片的配樂是依自己的切點合成的，所以對拍結果標記為 `sync_evidence: "by_construction"`，不能拿來證明剪輯品質。
 
-## 哪些測過、怎麼測的
-
-| 項目 | CI 實跑 | 實機驗證 | 僅介面／mock 測試 |
-|---|---|---|---|
-| wheel 安裝、`doctor`、`autopilot --demo` | Ubuntu、Windows、macOS | Windows 11 | |
-| `procedural`、組裝、聲音母帶、閘門 | Ubuntu、Windows、macOS | Windows 11 | |
-| `threejs` | Ubuntu，無介面 Chromium | Windows 11 | |
-| Remotion 範本 | 只做型別檢查 | 無紀錄 | |
-| 旁白音軌、自動壓低、逐詞字幕、`.srt` 與 `.ass` | Ubuntu、Windows、macOS | Windows 11 | |
-| `external` 人聲、faster-whisper 時間 | | Windows 11，中英短句 | 替身 |
-| `kokoro` 人聲 | | 無紀錄 | 替身套件 |
-| `manim`、`blender_local`、`diffusers_local` | | 無紀錄 | 替身程式 |
-| `comfy_remote`、`comfy_local`、`custom`、`local_llm_router` | | 無紀錄 | 假伺服器 |
-| `--topic`、Pexels、Pixabay | | 無紀錄 | 假伺服器；從未用真實金鑰執行 |
-| `framecraft mcp` | Ubuntu、Windows、macOS | Windows 11，以 stdio 行程實跑；未在桌面客戶端內留下紀錄 | |
-| `Dockerfile` | Ubuntu：建置、`doctor`、示範片 | 無紀錄 | |
-| `notebooks/framecraft_colab.ipynb` | | 無紀錄 | 只檢查格式與指令，未在 Colab 執行 |
-| `colab` | | 無紀錄 | 只產生並檢查筆記本，沒有執行 |
-| `flow` | | 無紀錄 | 假傳輸層；Flow 沒有公開 API |
-| `youtube_shorts`、`tiktok`、`instagram_reels`、`x_video` | | 從未用真實帳號發布 | 4 個官方 API mock 測試通過 |
-| `bilibili`、`xiaohongshu_douyin` | | 上傳由你手動完成 | 2 個創作者離線發布包 |
-| `clip`、`reframe`、`beatsync`、`covers`、`analytics` | Ubuntu、Windows、macOS | Windows 11，程式產生的影片與聲音 | |
-| `postiz` | | 從未連過真實伺服器 | 假伺服器 |
-
-「CI 實跑」指 `.github/workflows/ci.yml` 每次推送會做的事，目前結果請看 Actions 分頁。
+哪些測過、怎麼測的：[docs/TESTED.md](docs/TESTED.md)。
 
 ## Skill 與實際效果
 
@@ -121,11 +103,17 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 
 | Skill | 用途 |
 |---|---|
-| [cloud-video-production](skills/cloud-video-production/SKILL.md) | 從企劃到發布包、選後端、送件、組裝 |
-| [threejs-shader-motion](skills/threejs-shader-motion/SKILL.md) | Three.js、GLB、Manim、Remotion |
-| [image-keyframe-craft](skills/image-keyframe-craft/SKILL.md) | 首尾幀製作與除錯 |
-| [audio-mastering-vqa](skills/audio-mastering-vqa/SKILL.md) | 響度母帶與技術檢查 |
-| [viral-retention-eval](skills/viral-retention-eval/SKILL.md) | 結構閘門與 A/B 測試 |
+| [cloud-video-production](framecraft/_skills/cloud-video-production/SKILL.md) | 從企劃到發布包、選後端、送件、組裝 |
+| [threejs-shader-motion](framecraft/_skills/threejs-shader-motion/SKILL.md) | Three.js、GLB、Manim、Remotion |
+| [image-keyframe-craft](framecraft/_skills/image-keyframe-craft/SKILL.md) | 首尾幀製作與除錯 |
+| [audio-mastering-vqa](framecraft/_skills/audio-mastering-vqa/SKILL.md) | 響度母帶與技術檢查 |
+| [viral-retention-eval](framecraft/_skills/viral-retention-eval/SKILL.md) | 結構閘門與 A/B 測試 |
+
+這些手冊隨套件安裝。把它們複製到代理會讀取的資料夾；資料夾由你指定，已存在的檔案絕不覆寫：
+
+```bash
+framecraft skills install --dest my-project/skills
+```
 
 ## 從零到發布的 8 個步驟
 
@@ -325,6 +313,12 @@ docker run --rm -i -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft mcp --r
 
 中日韓文字需要字型：把字型放進掛載的資料夾，並加上 `-e FRAMECRAFT_FONT=/work/your-font.ttc`。
 
+**記憶體不多時。** `autopilot`、`assemble`、`doctor` 可加 `--memory-profile auto`、`standard` 或 `low`。`auto` 會看實體記憶體與容器的 cgroup v2 上限，6 GiB 以下採用 `low`。`low` 讓影片與閘門逐一執行、FFmpeg 只用兩個執行緒與較短的 lookahead、語音辨識放在用完即結束的行程。成片尺寸不變，預設仍是 1080x1920，只是比較久。
+
+```bash
+docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft autopilot brief.json --ab --out out/film
+```
+
 ## 後端總表
 
 | 後端 | 在哪裡跑 | 本機顯卡 | `submit()` 做什麼 | 你要準備 |
@@ -356,7 +350,7 @@ framecraft structure --matrix examples/hook_axes.json
 - 規則包：`general_creative`、`commercial_brand`、`short_drama`、`documentary`、`tech_explainer`，在 `framecraft/qa/rules/presets/`。複製一份就能改成自己的。
 - Flow 預設值（`FlowPolicy`，可調）來自單一帳號的觀察，不是官方承諾。
 - autopilot 依 `framecraft/backends/registry.py` 向各引擎要求它交得出來的長度與幀率，再把結果轉檔。
-- 選用套件：`ffmpeg`、`render`、`manim`、`diffusers`，例如 `pip install -e ".[manim]"`。
+- 選用套件：`ffmpeg`、`render`、`manim`、`diffusers`，安裝時把上方指令的名稱寫成 `framecraft-studio[render,manim]` 即可；要改 FrameCraft 本身，請 clone 後執行 `pip install -e ".[dev,render,ffmpeg]"`。
 
 ## 插件
 

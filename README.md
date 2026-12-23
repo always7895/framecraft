@@ -2,7 +2,13 @@
 
 # FrameCraft
 
-**Install `framecraft-studio`, not `framecraft`.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder. Use `pip install framecraft-studio`, or `uvx framecraft-studio doctor` without installing. The import name and the command stay `framecraft`. If pip cannot find `framecraft-studio` yet, the PyPI release is still pending: install from a clone as shown below. `framecraft doctor` finds a mixed-up installation and prints the repair command.
+**Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
+
+```bash
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.3.1"
+```
+
+`framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
 
 A video production engine for any genre, from a brief to an upload package. Cloud, local and programmatic backends share one job format. The result is scheduled, assembled frame by frame, measured by hard quality gates and packed for six platforms. No local GPU is required.
 
@@ -15,12 +21,12 @@ FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, so
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install -e ".[dev,render,ffmpeg]"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.3.1"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
 
-The demo works offline on the CPU: no key, no model, no browser. It takes seconds, not minutes, on a desktop. You get:
+The `examples/` used further down are in this repository, not in the package. The demo works offline on the CPU: no key, no model, no browser. It takes seconds, not minutes, on a desktop. You get:
 
 | File in `out/demo` | What it is |
 |---|---|
@@ -32,31 +38,7 @@ The demo works offline on the CPU: no key, no model, no browser. It takes second
 
 The score of the demo is synthesized from its own cuts. Its sync result is therefore marked `sync_evidence: "by_construction"` and proves nothing about editing quality.
 
-## What has been tested, and how
-
-| Part | Run in CI | Run on a real machine | Interface or mock tests only |
-|---|---|---|---|
-| Wheel install, `doctor`, `autopilot --demo` | Ubuntu, Windows, macOS | Windows 11 | |
-| `procedural`, assembly, sound master, gates | Ubuntu, Windows, macOS | Windows 11 | |
-| `threejs` | Ubuntu, headless Chromium | Windows 11 | |
-| Remotion template | Type check only | not recorded | |
-| Voice track, ducking, karaoke captions, `.srt` and `.ass` | Ubuntu, Windows, macOS | Windows 11 | |
-| Voice from `external`, times from faster-whisper | | Windows 11, short English and Chinese lines | Stand-ins |
-| Voice from `kokoro` | | not recorded | Stand-in package |
-| `manim`, `blender_local`, `diffusers_local` | | not recorded | Stand-in programs |
-| `comfy_remote`, `comfy_local`, `custom`, `local_llm_router` | | not recorded | Fake servers |
-| `--topic`, Pexels, Pixabay | | not recorded | Fake servers; never used with a real key |
-| `framecraft mcp` | Ubuntu, Windows, macOS | Windows 11, as a process over stdio; not recorded inside a desktop client | |
-| `Dockerfile` | Ubuntu: build, `doctor`, demo | not recorded | |
-| `notebooks/framecraft_colab.ipynb` | | not recorded | Format and commands are checked, not executed in Colab |
-| `colab` | | not recorded | Notebook is written and checked, not executed |
-| `flow` | | not recorded | Fake transport; Flow has no public API |
-| `youtube_shorts`, `tiktok`, `instagram_reels`, `x_video` | | never used with a live account | 4 official APIs, mock tests pass |
-| `bilibili`, `xiaohongshu_douyin` | | upload is your own manual step | 2 offline packages for creators |
-| `clip`, `reframe`, `beatsync`, `covers`, `analytics` | Ubuntu, Windows, macOS | Windows 11, generated films and sound | |
-| `postiz` | | Never used with a real server | Fake server |
-
-"Run in CI" describes what `.github/workflows/ci.yml` does on every push. See the Actions tab for the current result.
+What was tested, and how: [docs/TESTED.md](docs/TESTED.md).
 
 ## Skills and what they look like
 
@@ -121,11 +103,17 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 
 | Skill | For |
 |---|---|
-| [cloud-video-production](skills/cloud-video-production/SKILL.md) | Brief to upload package, choosing a backend, sending jobs, assembly |
-| [threejs-shader-motion](skills/threejs-shader-motion/SKILL.md) | Three.js, GLB, Manim, Remotion |
-| [image-keyframe-craft](skills/image-keyframe-craft/SKILL.md) | Making and fixing start and end frames |
-| [audio-mastering-vqa](skills/audio-mastering-vqa/SKILL.md) | Loudness and technical checks |
-| [viral-retention-eval](skills/viral-retention-eval/SKILL.md) | Structure gate and A/B tests |
+| [cloud-video-production](framecraft/_skills/cloud-video-production/SKILL.md) | Brief to upload package, choosing a backend, sending jobs, assembly |
+| [threejs-shader-motion](framecraft/_skills/threejs-shader-motion/SKILL.md) | Three.js, GLB, Manim, Remotion |
+| [image-keyframe-craft](framecraft/_skills/image-keyframe-craft/SKILL.md) | Making and fixing start and end frames |
+| [audio-mastering-vqa](framecraft/_skills/audio-mastering-vqa/SKILL.md) | Loudness and technical checks |
+| [viral-retention-eval](framecraft/_skills/viral-retention-eval/SKILL.md) | Structure gate and A/B tests |
+
+They are part of the package. Copy them into a folder that your agent reads; you name the folder, and files that exist are never overwritten:
+
+```bash
+framecraft skills install --dest my-project/skills
+```
 
 ## Zero to publish in 8 steps
 
@@ -325,6 +313,12 @@ docker run --rm -i -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft mcp --r
 
 For Chinese, Japanese or Korean text put a font into the mounted folder and add `-e FRAMECRAFT_FONT=/work/your-font.ttc`.
 
+**Little memory.** `autopilot`, `assemble` and `doctor` take `--memory-profile auto`, `standard` or `low`. `auto` looks at the physical memory and at the cgroup v2 limit of the container and takes `low` at 6 GiB or less. `low` makes films and gates one after the other, gives FFmpeg two threads and a short lookahead, and runs speech recognition in a process that ends. The film keeps its size, 1080x1920 by default; it only takes longer.
+
+```bash
+docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft autopilot brief.json --ab --out out/film
+```
+
 ## Backends
 
 | Backend | Runs | Local GPU | `submit()` | You provide |
@@ -356,7 +350,7 @@ framecraft structure --matrix examples/hook_axes.json
 - Rule presets: `general_creative`, `commercial_brand`, `short_drama`, `documentary`, `tech_explainer`, in `framecraft/qa/rules/presets/`. Copy one to start your own.
 - Flow defaults (`FlowPolicy`, adjustable) were observed on one account and are not a vendor promise.
 - Autopilot asks each engine for a length and frame rate it can deliver, from `framecraft/backends/registry.py`, and converts the result.
-- Extras: `ffmpeg`, `render`, `manim`, `diffusers`, for example `pip install -e ".[manim]"`.
+- Extras: `ffmpeg`, `render`, `manim`, `diffusers`, for example `framecraft-studio[render,manim]` in the command above. To work on FrameCraft itself, clone it and run `pip install -e ".[dev,render,ffmpeg]"`.
 
 ## Plugins
 

@@ -4,6 +4,7 @@ import json
 import re
 
 import pytest
+import yaml
 from conftest import ROOT
 from PIL import Image
 
@@ -22,6 +23,37 @@ def test_dockerfile():
         assert (ROOT / name).is_file()
     ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert "*" in ignore and all(f"!{n}" in ignore for n in ("pyproject.toml", "README.md", "LICENSE", "NOTICE.md", "framecraft"))
+
+
+def workflow(name):
+    text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+    d = yaml.safe_load(text)
+    uses = [s["uses"] for j in d["jobs"].values() for s in j["steps"] if "uses" in s]
+    assert uses and all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses), "actions are pinned to a commit"
+    return d, d[True], d["jobs"]  # YAML 1.1 reads the key "on" as true
+
+
+def test_publish_workflow_gives_the_identity_only_to_the_job_that_uploads_the_tested_wheel():
+    d, on, jobs = workflow("publish.yml")
+    assert on == {"workflow_dispatch": None} and d["permissions"] == {} and list(jobs) == ["build", "publish"]
+    build, publish = jobs["build"], jobs["publish"]
+    assert build["permissions"] == {"contents": "read"} and "environment" not in build
+    assert publish["permissions"] == {"id-token": "write"} and publish["environment"] == "pypi" and publish["needs"] == "build"
+    steps = str(build["steps"])
+    assert "refs/tags/v{version}" in steps and steps.index("framecraft autopilot --demo") < steps.index("upload-artifact")
+    assert not re.search(r"checkout|build --wheel", str(publish["steps"])) and "sha256sum --check" in str(publish["steps"])
+    assert "secrets." not in str(d) and "password" not in str(d)
+
+
+def test_low_memory_job_runs_in_3_gb_both_ways():
+    _, _, jobs = workflow("ci.yml")
+    job = jobs["docker-lowmem"]
+    text = str(job["steps"])
+    assert job["strategy"]["matrix"]["profile"] == ["auto", "low"] and 0 < job["timeout-minutes"] <= 60
+    assert "--memory=3g --memory-swap=3g" in text and "--cgroup" in text and "fonts-noto-cjk" in text
+    assert "fonts-noto" not in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    script = (ROOT / "tools/lowmem_check.py").read_text(encoding="utf-8")
+    assert all(x in script for x in ("oom_kill", "memory.peak", '"--ab"', "(1080, 1920, 1440)"))
 
 
 def test_colab_notebook():

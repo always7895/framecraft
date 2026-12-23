@@ -1,3 +1,5 @@
+import weakref
+
 import numpy as np
 import pytest
 from conftest import moving, needs_ffmpeg
@@ -220,3 +222,41 @@ def test_transitions_change_own_frames_only(enter, make_video, tmp_path):
         films.append(list(decode(tmp_path / f"{i}.mp4", W, H)))
     gap = [np.abs(x.astype(int) - y).mean() for x, y in zip(*films)]
     assert len(films[1]) == 20 and max(gap[:10]) < 3 and gap[10] > 8 and gap[10] > gap[13] and max(gap[17:]) < 3
+
+
+def solve_from_a_list(layer, frames):
+    """The solver of v1.3.0, which kept every frame of a card in memory."""
+    kept, step = list(frames), 0
+    for f in kept:
+        while layer.worst(f, step * 0.05) < TARGET_CONTRAST:
+            step += 1
+    return step * 0.05, min(layer.worst(f, step * 0.05) for f in kept)
+
+
+@needs_font
+@pytest.mark.parametrize("backing", STYLES)
+def test_streaming_solver_gives_the_contrast_of_the_old_one_without_keeping_the_frames(backing):
+    n, alive, most = 60, 0, 0
+
+    class Frame(np.ndarray):  # a plain array takes no weak reference
+        pass
+
+    def gone():
+        nonlocal alive
+        alive -= 1
+
+    def film():  # gets brighter, then darker, so the worst frame is in the middle
+        nonlocal alive, most
+        for i in range(n):
+            f = np.clip(np.random.default_rng(i).integers(0, 120, (H, W, 3)) + 130 * np.sin(np.pi * i / n), 0, 255).astype(np.uint8).view(Frame)
+            weakref.finalize(f, gone)
+            alive += 1
+            most = max(most, alive)
+            yield f
+
+    t = tl([cut("a", 0, n - 1)], n)
+    new, old = (CardLayer(Card(text="串流求解 STREAM", first=0, last=n - 1, backing=backing), t, FONT) for _ in range(2))
+    got = new.solve(film)
+    assert most <= 3, f"{most} of {n} frames were held at once"
+    alpha, low = solve_from_a_list(old, film())
+    assert new.alpha == alpha > 0 and abs(got - low) <= 0.05 and got >= TARGET_CONTRAST

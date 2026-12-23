@@ -188,7 +188,7 @@ class ComfyCustomBackend(ComfyRemoteBackend):
         files = self._result(outputs, p)
         folder = self.out_dir / job.id
         folder.mkdir(parents=True, exist_ok=True)
-        out = self.out_dir / f"{job.id}.mp4"
+        out, assumed = self.out_dir / f"{job.id}.mp4", {}
         movie = next((f for f in files if Path(f["filename"]).suffix.lower() in MOVIES), None)
         if job.kind == "image":
             out = folder / "00000.png"  # our own names; the server's are never used as a path
@@ -197,7 +197,7 @@ class ComfyCustomBackend(ComfyRemoteBackend):
             raw = folder / f"result{Path(movie['filename']).suffix.lower()}"
             raw.write_bytes(self._view(movie))
             info = probe(raw)
-            conform(raw, out, info["width"] // 2 * 2, info["height"] // 2 * 2, job.fps, job.num_frames)
+            assumed = conform(raw, out, info["width"] // 2 * 2, info["height"] // 2 * 2, job.fps, job.num_frames)
         else:
             if len(files) < job.num_frames:
                 raise BackendError(f"got {len(files)} frames, expected {job.num_frames}; set frame_step, or job.num_frames to what the model can render")
@@ -213,7 +213,8 @@ class ComfyCustomBackend(ComfyRemoteBackend):
                     enc.write(im.tobytes())
             if (got := probe(out)["frames"]) != job.num_frames:
                 raise BackendError(f"encoded {got} frames, expected {job.num_frames}")
-        return RenderResult(job_id=job.id, backend=self.name, status="succeeded", outputs=(out,), metadata={"prompt_id": prompt_id, **self.workflow(job)})
+        return RenderResult(job_id=job.id, backend=self.name, status="succeeded", outputs=(out,),
+                            metadata={"prompt_id": prompt_id, **self.workflow(job), **({"assumed_color": assumed} if assumed else {})})
 
     def _picture(self, file: dict, out: Path) -> None:
         """Save as PNG whatever format the server used."""

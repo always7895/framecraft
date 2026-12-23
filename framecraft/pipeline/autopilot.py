@@ -28,12 +28,13 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field, model_validator
 
+from framecraft import memory
 from framecraft.audio.voiceover import Timer, Voiceover, provider, synthesize, track
 from framecraft.audio.words import Words
 from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned
 from framecraft.backends.flow import FlowPolicy
 from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, model, native, ready
-from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, sha256_file, sha256_json
+from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, sha256_file, sha256_json
 from framecraft.orchestration.cpm_dag import Task, critical_path, index, schedule, verify_schedule
 from framecraft.post import audio_master, subtitles
 from framecraft.post.master_assembler import Card, Cut, Timeline, assemble
@@ -391,7 +392,7 @@ class Autopilot:
 
         todo.sort(key=lambda x: self.start[x[0]])
         light = [x for x in todo if self.engine[x[0]] == "procedural"]
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(1 if memory.low() else 4) as pool:
             done = list(pool.map(one, light)) + [one(x) for x in todo if x not in light]
         waiting |= {k: why for k, why in done if why}
         row = {"engines": self.engine, "rendered": [k for k, why in done if not why], "waiting": waiting}
@@ -399,7 +400,9 @@ class Autopilot:
             return row | {"status": Status.WAITING, "error_code": ErrorCode.CLIP_MISSING}
         for k in self.shots:
             self.media[k] = self.fit(self.twin.get(k, k))
-        return row | {"status": Status.PASS, "converted": [k for k, p in self.media.items() if p != self.clip(k)]}
+        marks = {k: self.out / "clips" / f"{self.twin.get(k, k)}.fit.json" for k, p in self.media.items() if p != self.clip(k)}
+        guessed = {k: c for k, f in marks.items() if (c := json.loads(f.read_text(encoding="utf-8")).get("assumed_color"))}
+        return row | {"status": Status.PASS, "converted": list(marks), **({"assumed_color": guessed} if guessed else {})}
 
     def fit(self, k: str) -> Path:
         """Clips from outside come in any size and frame rate, so they all go through one conversion. CPU engines already render to measure."""
@@ -408,6 +411,8 @@ class Autopilot:
             return src
         out, mark = (self.out / "clips" / f"{k}.fit{x}" for x in (".mp4", ".json"))
         want = {"source": sha256_file(src), "in_s": start, "size": [self.b.width, self.b.height], "fps": self.b.fps, "frames": self.frames[k]}
+        if color := missing_colors(src):  # only then a key of its own: conversions of labelled clips are kept
+            want["assumed_color"] = color
         old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
         if not out.is_file() or old != want | {"clip": sha256_file(out)}:
             conform(src, out, self.b.width, self.b.height, self.b.fps, self.frames[k], want["in_s"])
@@ -459,7 +464,7 @@ class Autopilot:
             ducked = audio_master.duck(mix, self.out / f"voiceover_{v}.wav", both, self.total / self.b.fps, self.b.voiceover.ducking, bool(self.b.audio and self.b.audio_loop))
             return v, {"file": self.wav(v).name, **audio_master.master(both, self.wav(v), max_peak=-2.0), "voice": f"voiceover_{v}.wav", **ducked}
 
-        with ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(1 if memory.low() else 2) as pool:
             films = dict(pool.map(one, self.variants))
         return {"status": Status.PASS, "source": "your mix" if self.b.audio else "synthesized placeholder score",
                 "sync_evidence": "measured" if self.b.audio else "by_construction", "films": films}
@@ -467,6 +472,7 @@ class Autopilot:
     # ---------- 6 ----------
     def gates(self) -> dict:
         limits = vqa_gate.Thresholds(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total)
+        at_once = 1 if memory.low() else 2
         policy = structure_gate.StructurePolicy(max_static_s=self.suite.limits.max_static_s or 1.0, min_shots=min(3, len(self.b.shots) + 1))
 
         def one(v):
@@ -476,14 +482,14 @@ class Autopilot:
             except ValueError as e:
                 return v, {"film": "", "fails": [str(e)]}
             atomic_write_json(self.out / f"film_{v}.timeline.json", tl.model_dump(mode="json"))
-            with ThreadPoolExecutor(2) as both:
-                first = both.submit(vqa_gate.run_gate, film, limits, None, tl)
-                kept, tech = structure_gate.run_gate(film, policy, tl), first.result()
+            with ThreadPoolExecutor(at_once) as both:
+                first, second = both.submit(vqa_gate.run_gate, film, limits, None, tl), both.submit(structure_gate.run_gate, film, policy, tl)
+                tech, kept = first.result(), second.result()
             visual_report.draw(film, tech, kept, self.out / f"report_{v}.png", title=f"{self.b.meta.title} [{v}]", limits=limits)
             return v, {"film": film.name, "sha256": made["sha256"], "cards": made["cards"], "technical": tech, "structure": kept,
                        "fails": [*tech["fails"], *kept["fails"]], "warnings": [*tech["warnings"], *kept["warnings"]]}
 
-        with ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(at_once) as pool:
             films = dict(pool.map(one, self.variants))
         if fails := [f"{v}: {x}" for v, r in films.items() for x in r["fails"]]:
             return {"status": Status.FAIL, "error_code": ErrorCode.QUALITY_GATE, "detail": "; ".join(fails), "films": films}
@@ -619,6 +625,7 @@ def main(argv=None) -> int:
     ap.add_argument("--variant", choices=("A", "B"), default="A", help="the film to make, or with --ab the one that goes into the package")
     ap.add_argument("--approve-publish", action="store_true", help="send the film to every platform whose token is set")
     ap.add_argument("--force-republish", action="store_true", help="send again although a receipt says this film was sent")
+    memory.add_option(ap)
     a = ap.parse_args(argv)
     if sum(map(bool, (a.brief, a.demo, a.template, a.topic))) != 1:
         ap.error("give a brief, --demo, --template or --topic")
@@ -631,6 +638,8 @@ def main(argv=None) -> int:
     if a.llm and not a.template:
         ap.error("--llm needs --template")
     notes = []
+    if memory.use(a.memory_profile):
+        print(f"memory profile {memory.describe()}")
     try:
         if a.topic:
             from framecraft.planner.topic import plan_topic

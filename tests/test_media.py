@@ -1,3 +1,6 @@
+import hashlib
+import os
+import time
 import wave
 
 import numpy as np
@@ -5,7 +8,7 @@ import pytest
 from conftest import moving, needs_ffmpeg
 
 from framecraft import media
-from framecraft.media import AudioDurationMismatchError, Encoder, audio_seconds, conform, decode, find_tool, probe, run, tool
+from framecraft.media import AudioDurationMismatchError, Encoder, audio_seconds, conform, decode, find_tool, missing_colors, probe, run, tool
 from framecraft.post import master_assembler
 from framecraft.post.master_assembler import Card, CardLayer, Cut, Timeline, load_font
 
@@ -93,6 +96,104 @@ def test_conform_refuses_a_short_clip(make_video, tmp_path):
     with pytest.raises(ValueError, match="the shot needs 24"):
         conform(make_video(moving(12, W, H)), tmp_path / "fit.mp4", W, H, 24, 24)
     assert not (tmp_path / "fit.mp4").exists()
+
+
+@needs_ffmpeg
+def test_conform_labels_an_hd_clip_without_colour_facts_as_bt709(tmp_path):
+    def source(name, size, matrix="unknown", primaries="unknown", trc="unknown"):
+        run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=0x20C040:s={size}:r=24:d=0.5", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+             f"setparams=colorspace={matrix}:color_primaries={primaries}:color_trc={trc}", "-c:v", "libx264", str(tmp_path / name)])
+        return tmp_path / name
+
+    everything = {"colorspace": "bt709", "color_primaries": "bt709", "color_trc": "bt709"}
+    hd = source("hd.mp4", "1280x720")
+    assert missing_colors(hd) == missing_colors(source("tall.mp4", "720x1280")) == everything
+    assert missing_colors(source("sd.mp4", "640x360")) == {}
+    assert missing_colors(source("named.mp4", "1280x720", "bt709", "bt709", "bt709")) == {}
+    assert missing_colors(source("bt601.mp4", "1280x720", "smpte170m")) == {}  # it says so, so nothing is assumed
+    assert missing_colors(source("half.mp4", "1280x720", primaries="bt2020")) == {"colorspace": "bt709", "color_trc": "bt709"}
+
+    def colour(video):
+        return next(iter(decode(video, 320, 180)))[90, 160].astype(int)
+
+    assert conform(hd, tmp_path / "fit.mp4", 1280, 720, 24, 12) == everything and missing_colors(tmp_path / "fit.mp4") == {}
+    want = np.array([0x40, 0xC0, 0x20])
+    assert np.abs(colour(tmp_path / "fit.mp4") - want).max() <= 5 < 15 < np.abs(colour(hd) - want).max()  # read as BT.601 the green is off
+
+
+# ---------- seek ----------
+GOP = ["-c:v", "libx264", "-bf", "3", "-g", "48", "-pix_fmt", "yuv420p"]
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("name, encode, remux", [
+    ("b_frames.mp4", GOP, None), ("no_b_frames.mp4", ["-c:v", "libx264", "-bf", "0", "-g", "24"], None), ("starts_at_5s.mp4", GOP, ["-output_ts_offset", "5"]),
+    ("starts_at_5s.mkv", GOP, ["-output_ts_offset", "5.013"]), ("edit_list.mp4", GOP, ["-ss", "1.3"]),
+    ("ntsc.mov", [*GOP, "-r", "30000/1001"], None), ("changing_rate.mkv", [*GOP, "-vf", "select='not(eq(mod(n,7),3))'", "-fps_mode", "vfr"], None),
+    ("hevc.mp4", ["-c:v", "libx265", "-x265-params", "log-level=none:keyint=48:open-gop=0"], None)])
+def test_seek_gives_exactly_the_frames_of_trim(name, encode, remux, tmp_path, monkeypatch):
+    out = tmp_path / f"影 {name}"
+    first = tmp_path / f"first{out.suffix}" if remux else out
+    run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=6", *encode, str(first)])
+    if remux:
+        run([tool("ffmpeg"), "-v", "error", "-y", *(remux if remux[0] == "-ss" else []), "-i", str(first), "-c", "copy", *(remux if remux[0] != "-ss" else []), str(out)])
+
+    def hashes(**kw):
+        return [hashlib.sha256(f.tobytes()).hexdigest() for f in decode(out, 160, 90, **kw)]
+
+    everything = hashes()
+    n = len(everything)
+    assert n > 90 and len(set(everything)) == n
+    for start in (1, 2, 47, 48, 49, 50, n - 13, n - 1):
+        assert media._seek(out, start), "this file has to take the fast way"
+        assert hashes(start=start, count=9) == everything[start:start + 9], start
+    assert hashes(start=n - 30) == everything[-30:]  # to the end of the tail
+    assert hashes(start=n, count=3) == [] and media._seek(out, 0) == []
+    monkeypatch.setattr(media, "_seek", lambda *a: [])
+    assert hashes(start=50, count=9) == everything[50:59]
+
+
+@needs_ffmpeg
+def test_seek_is_left_out_where_the_file_cannot_promise_the_frame(tmp_path):
+    for name, codec in (("a.ts", GOP), ("a.mkv", ["-c:v", "libvpx", "-auto-alt-ref", "1", "-b:v", "200k"])):
+        run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=2", *codec, str(tmp_path / name)])
+        assert media._seek(tmp_path / name, 20) == []
+        assert len(list(decode(tmp_path / name, 160, 90, start=20, count=5))) == 5
+    for name, codec in (("hevc.mp4", ["-c:v", "libx265", "-x265-params", "log-level=none:keyint=48:open-gop=1"]), ("h264.mp4", [*GOP, "-x264-params", "open-gop=1"])):
+        # an open group: frame 47 is shown before key frame 48 and needs the group before it
+        clip = tmp_path / name
+        run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=6", *codec, str(clip)])
+        want = [f.tobytes() for f in decode(clip, 160, 90)][47:50]
+        assert media._seek(clip, 47) == [] and [f.tobytes() for f in decode(clip, 160, 90, start=47, count=3)] == want
+    clip = tmp_path / "again.mp4"
+    for seconds, start in ((1, 30), (2, 30)):  # another film under the same name is measured again
+        run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=160x90:r=24:d={seconds}", *GOP, str(clip)])
+        assert bool(media._seek(clip, start)) == (seconds == 2)
+
+
+# ---------- encoder ----------
+@needs_ffmpeg
+def test_write_stops_when_ffmpeg_is_dead(tmp_path):
+    out, sent = tmp_path / "f.mp4", 0
+    frame = np.zeros((H, W, 3), np.uint8).tobytes()
+    with pytest.raises(RuntimeError, match="ffmpeg encode failed"):
+        with Encoder(out, W, H, 24) as e:
+            for sent in range(10_000):  # noqa: B007
+                if sent == 5:
+                    e._p.kill()
+                    e._p.wait()
+                e.write(frame)
+    assert sent == 5 and os.listdir(tmp_path) == []
+
+
+@needs_ffmpeg
+def test_write_passes_on_what_ffmpeg_said(tmp_path):
+    with pytest.raises(RuntimeError, match="(?i)invalid|error|no such"):
+        with Encoder(tmp_path / "f.unknown", W, H, 24) as e:
+            for _ in range(500):
+                e.write(bytes(W * H * 3))
+                time.sleep(0.01)
+            pytest.fail("500 frames went to a dead process")
 
 
 # ---------- fonts ----------

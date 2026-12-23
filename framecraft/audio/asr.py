@@ -6,10 +6,16 @@ words.json says so.
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import re
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 
+from framecraft import memory
 from framecraft.backends.base import BackendError
 from framecraft.media import run, tool
 
@@ -53,6 +59,22 @@ class FasterWhisperAligner:
         return importlib.util.find_spec("faster_whisper") is not None
 
     def words(self, script: str, audio, segment_id: str = "voice") -> list[Word]:
+        return self._apart(script, audio, segment_id) if memory.low() else self.recognize(script, audio, segment_id)
+
+    def _apart(self, script: str, audio, segment_id: str) -> list[Word]:
+        """recognize() in a process of its own: its memory is free again before a film is rendered. Costs loading the model once per segment."""
+        ask = json.dumps({"model": self.name, "script": script, "audio": str(Path(audio).resolve()), "segment_id": segment_id})
+        env = os.environ | {"PYTHONPATH": os.pathsep.join(x for x in (str(Path(__file__).resolve().parents[2]), os.environ.get("PYTHONPATH")) if x)}
+        # -P: a json.py in the folder of the film is not imported
+        p = subprocess.run([sys.executable, "-P", "-c", "from framecraft.audio.asr import child; child()"], input=ask.encode(), capture_output=True, env=env, timeout=3600)
+        if p.returncode:
+            raise BackendError(f"speech recognition ended with code {p.returncode}: {p.stderr.decode('utf-8', 'replace')[-300:]}")
+        answer = json.loads(p.stdout.splitlines()[-1])
+        if "error" in answer:
+            raise BackendError(answer["error"])
+        return [Word(**w) for w in answer["words"]]
+
+    def recognize(self, script: str, audio, segment_id: str = "voice") -> list[Word]:
         try:
             from faster_whisper import WhisperModel
         except ImportError as e:
@@ -65,3 +87,13 @@ class FasterWhisperAligner:
         if (share := agreement(script, (w[0] for w in heard))) < MIN_AGREEMENT:
             raise BackendError(f"{segment_id}: only {share:.0%} of the script was recognized; is this the right recording?")
         return align_script_to_asr_words(script, heard, segment_id, 0.0, len(sound) / RATE)
+
+
+def child() -> None:
+    """The other side of _apart(): one JSON object in, one out."""
+    q = json.load(sys.stdin.buffer)
+    try:
+        answer = {"words": [w.model_dump() for w in FasterWhisperAligner(q["model"]).recognize(q["script"], q["audio"], q["segment_id"])]}
+    except BackendError as e:
+        answer = {"error": str(e)}
+    print(json.dumps(answer))

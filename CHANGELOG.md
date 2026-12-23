@@ -2,6 +2,24 @@
 
 ## 繁體中文
 
+### v1.3.1
+
+- 安全：`framecraft-studio` 尚未上架 PyPI，文件與 `doctor` 的安裝指令全部改為釘選 tag 的 GitHub 原始碼，移除 `uvx` 寫法。未上架的名稱若被他人搶註，照舊指令安裝就會裝到別人的程式。
+- 五份 Skill 隨 wheel 與 Docker 映像檔安裝，移到 `framecraft/_skills/`。`framecraft skills install --dest DIR` 複製到你指定的資料夾，已存在的檔案絕不覆寫。
+- 新增 `.github/workflows/publish.yml`：只能手動觸發，先建置並實測 wheel，再以 OIDC 發布同一個檔案。PyPI 開通前不會執行。
+- 字卡對比改為兩趟串流求解：記憶體不再隨字卡秒數增加，襯底與對比數值不變。
+- 從片段中間取幀時先跳到關鍵幀再精確修剪，與舊做法逐幀相同；開放式 GOP、TS 等無法保證的檔案仍從頭計數。
+- 沒有標示色域的 HD 片段轉檔時補標 BT.709，不再偏色；報告的 `assumed_color` 會列出補了什麼。已轉過的這類片段會重轉一次，其餘快取不變。
+- FFmpeg 中途結束時，編碼立即停止並回報原因，不再算完剩餘畫面。
+- `--memory-profile auto | standard | low`：`auto` 讀取實體記憶體與容器的 cgroup v2 上限，6 GiB 以下改為逐一執行。成片尺寸與品質設定不變。
+- 「哪些測過」長表移到 `docs/TESTED.md`。
+
+誠實限制
+
+- `auto` 只認得 cgroup v2，而且只看容器自己的上限；cgroup v1 請手動指定 `low`。
+- 直接放進 timeline、沒有經過轉檔的未標示 HD 片段，仍由 FFmpeg 判定色域。
+- `low` 模式下 faster-whisper 每段旁白都要重新載入模型。
+
 ### v1.3.0
 
 - `framecraft clip`：從長片挑出前 N 段不重疊的片段並切檔，依響度、語速、關鍵字與鏡頭切換評分，完全離線。附 `words.json` 時不會切在字中間。`--copy` 不重新編碼。
@@ -96,6 +114,24 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v1.3.1
+
+- Security: `framecraft-studio` is not on PyPI yet, so every install command in the documents and in `doctor` now names the tagged source on GitHub, and the `uvx` commands are gone. Had somebody else taken the free name, the old commands would have installed their code.
+- The five skills are part of the wheel and of the Docker image; they moved to `framecraft/_skills/`. `framecraft skills install --dest DIR` copies them to a folder you name and never overwrites a file.
+- New `.github/workflows/publish.yml`: started by hand only, builds and tries the wheel, then publishes that same file with OIDC. It does not run before the PyPI project is open.
+- The contrast of a card is solved in two passes over a stream: memory no longer grows with the length of the card, and backing and contrast stay the same.
+- Frames from the middle of a clip are reached by a jump to the key frame before them and an exact trim, frame for frame the same as before. Files that cannot promise this, such as open groups of pictures or TS, are still counted from the beginning.
+- An HD clip without colour facts is labelled BT.709 when it is converted, so its colours no longer shift; `assumed_color` in the report lists what was added. Such clips are converted once more, every other cache entry stays valid.
+- When FFmpeg ends too early, encoding stops at once with the reason instead of computing the remaining frames.
+- `--memory-profile auto | standard | low`: `auto` reads the physical memory and the cgroup v2 limit of the container, and works one step at a time at 6 GiB or less. Size and quality settings of the film stay the same.
+- The long table of what was tested moved to `docs/TESTED.md`.
+
+Known limits
+
+- `auto` knows cgroup v2 only, and only the limit of the container itself. With cgroup v1 set `low` by hand.
+- An HD clip without colour facts that goes into a timeline directly, without a conversion, is still read the way FFmpeg guesses.
+- In the `low` profile faster-whisper loads its model again for every segment of narration.
 
 ### v1.3.0
 

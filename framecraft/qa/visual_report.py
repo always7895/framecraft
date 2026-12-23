@@ -33,8 +33,13 @@ def draw(video, vqa: dict, structure: dict | None, out, *, title: str = "", limi
 
     n, fps, tall = vqa["frames"], int(vqa["fps"].split("/")[0]) / int(vqa["fps"].split("/")[1]), vqa["width"] <= vqa["height"]
     small = SMALL if tall else SMALL[::-1]
-    frames = list(decode(video, *small))
-    change = motion(np.stack([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in frames]))
+    count = 9 if tall else 6
+    strip, frames, gray = [round(i * (n - 1) / (count - 1)) for i in range(count)], {}, []
+    for i, f in enumerate(decode(video, *small)):
+        gray.append(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY))
+        if i in strip:
+            frames[i] = f
+    change = motion(np.stack(gray))
     im = Image.new("RGB", (1600, 1120), BG)
     d = ImageDraw.Draw(im)
     notes = [*vqa.get("warnings", []), *(structure.get("warnings", []) if structure else [])]
@@ -46,11 +51,9 @@ def draw(video, vqa: dict, structure: dict | None, out, *, title: str = "", limi
     d.text((1480, 64), verdict, font=font(30), fill=tone, anchor="mm")
 
     # film strip
-    count = 9 if tall else 6
     width, height = (160, 284) if tall else (244, 137)
     gap = (1520 - count * width) / (count - 1)
-    for i in range(count):
-        k = round(i * (n - 1) / (count - 1))
+    for i, k in enumerate(strip):
         x = round(40 + i * (width + gap))
         im.paste(Image.fromarray(cv2.resize(frames[k], (width, height), interpolation=cv2.INTER_AREA)[..., ::-1]), (x, 136))
         d.text((x + 6, 136 + height + 4), f"{k / fps:.1f} s", font=font(16), fill=DIM)
