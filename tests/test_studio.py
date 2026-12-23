@@ -274,7 +274,20 @@ def alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return open(f"/proc/{pid}/stat").read().split(")")[-1].split()[0] != "Z" if os.path.isdir("/proc/self") else True
+    if not os.path.isdir("/proc/self"):
+        return True
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().split(")")[-1].split()[0] != "Z"
+    except OSError:  # it ended after the signal
+        return False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows asks tasklist")
+def test_a_process_that_ends_between_the_two_questions_is_not_alive(monkeypatch):
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(os.path, "isdir", lambda p: True)
+    assert not alive(2**30)  # no system gives out such a number, so its file in /proc is missing
 
 
 def test_one_run_at_a_time_and_cancel_ends_the_whole_tree(web):
