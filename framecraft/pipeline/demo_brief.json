@@ -1,0 +1,25 @@
+{
+ "id": "light-study",
+ "width": 540,
+ "height": 960,
+ "seed": 20,
+ "meta": {
+  "title": "How light moves",
+  "description": "A six second study of light: nebula, water, ribbons and a network of points. Drawn by code, frame by frame.",
+  "tags": ["motion graphics", "generative art", "light", "creative coding"],
+  "language": "en",
+  "localizations": {"zh-Hant": {"title": "光怎麼移動", "description": "六秒的光影習作：星雲、水光、光帶與點的網絡，逐幀由程式繪製。", "tags": ["動態設計", "生成藝術", "光影"]}},
+  "chapters": [{"at_s": 0, "text": "Nebula"}, {"at_s": 2, "text": "Water light"}, {"at_s": 3, "text": "Ribbons"}, {"at_s": 5, "text": "Network"}],
+  "cover_s": 1.0,
+  "made_with_ai": false
+ },
+ "hooks": [
+  {"picture": "A nebula folds around a bright core", "cause": "Slow turbulence carries the gas", "seconds": 2, "params": {"effect": "nebula", "speed": 2.0}, "card": "How light moves", "card_position": "top"},
+  {"picture": "A nebula folds around a bright core", "cause": "Slow turbulence carries the gas", "seconds": 2, "params": {"effect": "nebula", "speed": 2.0}, "card": "Can you see it bend?", "card_position": "top"}
+ ],
+ "shots": [
+  {"picture": "Bright lines cross a dark pool floor", "cause": "Surface waves focus the light", "seconds": 1, "params": {"effect": "caustics", "dark": "#04202B", "mid": "#0E7C86", "light": "#D6FFF2"}, "card": "Water bends it", "card_position": "center", "card_style": "clean_shadow", "enter": "punch"},
+  {"picture": "Ribbons of warm light drift and cross", "cause": "Each ribbon follows its own wave", "seconds": 1.75, "params": {"effect": "ribbons", "dark": "#140A1F", "mid": "#B0305C", "light": "#FFC58A"}, "card": "Air scatters it", "enter": "dip"},
+  {"picture": "Points of light orbit and connect", "cause": "Points link when they come close", "seconds": 1.25, "params": {"effect": "network", "dark": "#071018", "mid": "#2F6FED", "light": "#B8E1FF", "speed": 1.6}, "card": "Drawn by code", "enter": "punch"}
+ ]
+}

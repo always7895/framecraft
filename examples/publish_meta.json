@@ -1,0 +1,13 @@
+{
+ "title": "How light moves",
+ "description": "A six second study of light, drawn by code.",
+ "tags": ["motion graphics", "generative art", "light"],
+ "language": "en",
+ "localizations": {"zh-Hant": {"title": "光怎麼移動", "description": "六秒的光影習作，由程式繪製。", "tags": ["動態設計", "生成藝術", "光影"]}},
+ "overrides": {"xiaohongshu_douyin": {"title": "光怎麼移動", "description": "六秒的光影習作，由程式繪製。", "tags": ["動態設計", "生成藝術", "光影"]}},
+ "chapters": [{"at_s": 0, "text": "Nebula"}, {"at_s": 2, "text": "Water light"}],
+ "cover_s": 1.0,
+ "privacy": "private",
+ "mode": "draft",
+ "made_with_ai": false
+}

@@ -1,0 +1,266 @@
+"""Common publishing interface: checks, a dry run by default, and one guarded path to the network.
+
+Nothing is sent unless approve_publish=True is passed AND the token is in the environment AND every hard check passes. Tokens are read
+at send time from environment variables only; they never reach a file, a log or an error message. There is no browser automation here:
+a platform without a usable public API gets a hand-upload package instead.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import Field, model_validator
+
+from framecraft.backends.base import Strict
+from framecraft.backends.comfy_remote import _NoRedirect
+from framecraft.media import atomic_write_json, probe, sha256_file
+
+
+class PublishError(RuntimeError):
+    """The platform refused the request, or the answer was unusable."""
+
+
+class OutcomeUnknown(PublishError):
+    """The connection broke after the request left. The platform may or may not have acted on it."""
+
+
+class LocalText(Strict):
+    title: str | None = None
+    description: str | None = None
+    tags: tuple[str, ...] | None = None
+
+
+class Chapter(Strict):
+    at_s: float = Field(ge=0)
+    text: str = Field(min_length=1)
+
+
+class Meta(Strict):
+    """What goes next to the film. Safe defaults: private, draft."""
+    title: str = Field(min_length=1)
+    description: str = ""
+    tags: tuple[str, ...] = ()
+    language: str = Field(default="en", pattern=r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
+    localizations: dict[str, LocalText] = {}  # language: text. YouTube sends all; every package lists all
+    overrides: dict[str, LocalText] = {}      # platform: text used there instead
+    chapters: tuple[Chapter, ...] = ()
+    cover_s: float = Field(default=0, ge=0)
+    privacy: Literal["private", "unlisted", "public"] = "private"
+    mode: Literal["draft", "direct"] = "draft"  # TikTok: inbox draft or direct post
+    made_with_ai: bool = True         # sent as the platform's AI disclosure; set it to match your film
+    made_for_kids: bool = False
+    paid_partnership: bool = False
+    own_brand: bool = False
+
+    @model_validator(mode="after")
+    def _known(self):
+        from .platforms import PLATFORMS
+        if bad := self.overrides.keys() - PLATFORMS.keys():
+            raise ValueError(f"overrides for unknown platforms {sorted(bad)}")
+        return self
+
+    def on(self, platform: str) -> Meta:
+        o = self.overrides.get(platform)
+        return self.model_copy(update=o.model_dump(exclude_none=True)) if o else self
+
+    def hashtags(self) -> list[str]:
+        return ["#" + x for t in self.tags if (x := re.sub(r"[\W_]+", "", t))]
+
+    def timestamps(self) -> str:
+        return "\n".join(f"{int(c.at_s) // 60:02d}:{int(c.at_s) % 60:02d} {c.text}" for c in self.chapters)
+
+    def caption(self, *, title: bool = True, chapters: bool = False) -> str:
+        parts = [self.title if title else "", self.description, self.timestamps() if chapters else "", " ".join(self.hashtags())]
+        return "\n\n".join(x for x in parts if x)
+
+
+class Row(Strict):
+    """One line of a check report. error blocks sending, warning does not."""
+    check: str
+    value: Any
+    limit: str
+    ok: bool
+    level: Literal["error", "warning"] = "error"
+
+
+class PublishResult(Strict):
+    platform: str
+    status: Literal["dry_run", "package_only", "blocked", "drafted", "published", "failed", "unknown", "already_sent"]
+    detail: str = ""
+    post_id: str = ""
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+def facts(video) -> dict:
+    """probe() plus the facts platforms ask for."""
+    video = Path(video)
+    info = probe(video)
+    num, den = map(int, info["fps"].split("/"))
+    return {**info, "fps": num / den, "duration_s": round(info["frames"] * den / num, 3), "bytes": video.stat().st_size, "container": video.suffix.lower().lstrip("."),
+            "sha256": sha256_file(video)}
+
+
+def https(method: str, url: str, headers: dict[str, str], body: bytes | None = None) -> tuple[int, dict[str, str], bytes]:
+    """The only function here that touches the network. https only, no redirects."""
+    if not url.startswith("https://"):
+        raise PublishError("only https addresses are allowed")
+    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    try:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=300) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+    except urllib.error.HTTPError as e:
+        text = e.read().decode("utf-8", "replace")[:300]
+        raise (OutcomeUnknown if e.code >= 500 else PublishError)(f"HTTP {e.code}: {text}") from None
+    except (OSError, http.client.HTTPException) as e:
+        raise OutcomeUnknown(f"connection failed: {e}") from None
+
+
+class SocialPublisher(ABC):
+    """One platform. Subclasses set the limits and implement text_rows(), request() and send()."""
+    name: str
+    title: str
+    env: tuple[str, ...] = ()       # variables needed to send; the first is the token
+    max_s: float = 60
+    min_s: float = 1
+    max_bytes: int = 512 * 1024**2
+    fps: tuple[float, float] = (23, 60)
+    public_only = False             # the API has no private or draft option
+    hosts: tuple[str, ...] = ()     # the token and the film go to these hosts only
+    note = ""
+
+    def __init__(self, http: Callable = https, sleep: Callable[[float], None] = time.sleep):
+        self._http, self._sleep = http, sleep
+        self._final = False         # the request that makes the post exist has been sent
+
+    # ---------- offline ----------
+    @property
+    def direct(self) -> bool:
+        return bool(self.env)
+
+    def missing_env(self) -> list[str]:
+        return [e for e in self.env if not os.environ.get(e)]
+
+    def precheck(self, f: dict, meta: Meta) -> list[Row]:
+        """Film and text against this platform. f comes from facts()."""
+        ratio = f["width"] / f["height"]
+        return [
+            Row(check="container", value=f["container"], limit="mp4", ok=f["container"] == "mp4"),
+            Row(check="video codec", value=f"{f['codec']} {f['pix_fmt']}", limit="h264 yuv420p", ok=(f["codec"], f["pix_fmt"]) == ("h264", "yuv420p")),
+            Row(check="audio", value=f"{f['audio_codec'] or 'none'} {f['sample_rate']} Hz, {f['channels']} ch", limit="aac, up to 48 kHz, mono or stereo",
+                ok=f["audio_codec"] == "aac" and f["sample_rate"] <= 48000 and f["channels"] <= 2),
+            Row(check="aspect ratio", value=f"{f['width']}x{f['height']}", limit="9:16", ok=abs(ratio - 9 / 16) < 0.01),
+            Row(check="resolution", value=f"{f['width']}x{f['height']}", limit="at least 540x960", ok=min(f["width"], f["height"]) >= 540),
+            Row(check="duration", value=f"{f['duration_s']:g} s", limit=f"{self.min_s:g} to {self.max_s:g} s", ok=self.min_s <= f["duration_s"] <= self.max_s),
+            Row(check="frame rate", value=round(f["fps"], 3), limit=f"{self.fps[0]:g} to {self.fps[1]:g}, constant", ok=self.fps[0] <= f["fps"] <= self.fps[1] and f["cfr"]),
+            Row(check="file size", value=f"{f['bytes'] / 1024**2:.1f} MB", limit=f"{self.max_bytes / 1024**2:g} MB", ok=f["bytes"] <= self.max_bytes),
+            Row(check="cover time", value=f"{meta.cover_s:g} s", limit="inside the film", ok=meta.cover_s < f["duration_s"]),
+            *self.text_rows(meta)]
+
+    @abstractmethod
+    def text_rows(self, meta: Meta) -> list[Row]:
+        """Text limits."""
+
+    @abstractmethod
+    def request(self, meta: Meta, f: dict) -> dict:
+        """The text and settings this platform receives. Shown in a dry run and used by send(), so both are the same."""
+
+    # ---------- network ----------
+    def _call(self, method: str, url: str, headers: dict | None = None, body=None, *, final: bool = False, auth: str = "Bearer") -> tuple[int, dict, Any]:
+        """JSON in, JSON out. final=True marks the request that creates the post; after it a broken connection is not safe to retry."""
+        host = urllib.parse.urlsplit(url).hostname or ""
+        if not any(host == h or h.startswith(".") and host.endswith(h) for h in self.hosts):
+            raise PublishError(f"refused to contact {host or 'an empty address'}")
+        headers = {"Authorization": f"{auth} {os.environ[self.env[0]]}", **(headers or {})} if auth else dict(headers or {})
+        if isinstance(body, dict):
+            body, headers["Content-Type"] = json.dumps(body, ensure_ascii=False).encode(), "application/json; charset=UTF-8"
+        self._final = self._final or final
+        status, got, raw = self._http(method, url, headers, body)
+        try:
+            return status, got, json.loads(raw) if raw else {}
+        except ValueError:
+            return status, got, {}
+
+    def send(self, video: Path, meta: Meta, f: dict) -> tuple[str, str]:
+        """Upload and post. Returns (status, post id)."""
+        raise PublishError(f"{self.title} has no direct upload here")
+
+    def _clean(self, text: str) -> str:
+        for e in self.env:
+            if v := os.environ.get(e):
+                text = text.replace(v, "***")
+        return text
+
+    def publish(self, video, meta: Meta, folder, *, f: dict | None = None, dry_run: bool | None = None, approve_publish: bool = False) -> PublishResult:
+        """Write the package for this platform into `folder` and, only when approved, send it.
+
+        dry_run defaults to True unless approve_publish is given; an explicit dry_run=True always wins. receipt.json records what was
+        sent, so running the same command twice does not post twice."""
+        video, folder, meta = Path(video), Path(folder), meta.on(self.name)
+        f = f or facts(video)
+        folder.mkdir(parents=True, exist_ok=True)
+        rows = self.precheck(f, meta)
+        errors = tuple(f"{r.check}: {r.value}, limit {r.limit}" for r in rows if not r.ok and r.level == "error")
+        warnings = tuple(f"{r.check}: {r.value}, limit {r.limit}" for r in rows if not r.ok and r.level == "warning")
+        atomic_write_json(folder / "precheck.json", {"platform": self.name, "verdict": "FAIL" if errors else "PASS", "note": self.note, "film": f,
+                                                     "checks": [r.model_dump() for r in rows]})
+        atomic_write_json(folder / "post.json", {"platform": self.name, "request": self.request(meta, f), "title": meta.title, "description": meta.description,
+                                                 "hashtags": meta.hashtags(), "timestamps": meta.timestamps(), "language": meta.language,
+                                                 "localizations": {k: v.model_dump(exclude_none=True) for k, v in meta.localizations.items()}})
+        (folder / "post.md").write_text(self.sheet(meta, rows), encoding="utf-8", newline="\n")
+
+        def result(status, detail="", post_id=""):
+            return PublishResult(platform=self.name, status=status, detail=detail, post_id=post_id, errors=errors, warnings=warnings)
+
+        if errors:
+            return result("blocked", "fix the errors first")
+        if dry_run or not approve_publish:
+            return result("dry_run", "nothing was sent")
+        if not self.direct:
+            return result("package_only", self.note)
+        if missing := self.missing_env():
+            return result("package_only", f"not sent: set {', '.join(missing)}")
+        if self.public_only and meta.privacy != "public":
+            return result("blocked", f'{self.title} can only post publicly; set "privacy": "public" to confirm that')
+        receipt = folder / "receipt.json"
+        old = json.loads(receipt.read_text(encoding="utf-8")) if receipt.is_file() else {}
+        if old.get("sha256") == f["sha256"] and old.get("status") in ("drafted", "published", "sending", "unknown"):
+            return result("already_sent", f"receipt.json says {old['status']}; check the account, then delete the receipt to send again", old.get("post_id", ""))
+
+        def note(status, post_id="", detail=""):
+            atomic_write_json(receipt, {"platform": self.name, "sha256": f["sha256"], "status": status, "post_id": post_id, "detail": detail, "time": int(time.time())})
+
+        def record(status, post_id="", detail=""):
+            note(status, post_id, detail)
+            return result(status, detail, post_id)
+
+        note("sending")
+        self._final = False
+        try:
+            return record(*self.send(video, meta, f))
+        except OutcomeUnknown as e:
+            return record("unknown" if self._final else "failed", detail=self._clean(str(e)))
+        except (PublishError, KeyError, TypeError, OSError) as e:
+            # an unusable answer after the last request does not prove that nothing was posted
+            refused = isinstance(e, PublishError)
+            return record("failed" if refused or not self._final else "unknown", detail=self._clean(f"{type(e).__name__}: {e}"))
+
+    def sheet(self, meta: Meta, rows: Sequence[Row]) -> str:
+        """post.md: text to paste by hand, in every language, plus the checks."""
+        out = [f"# {self.title}", "", self.note, "", f"## {meta.language}", "", "```text", meta.title, "```", "", "```text", meta.caption(title=False, chapters=True), "```"]
+        for lang, x in meta.localizations.items():
+            m = meta.model_copy(update=x.model_dump(exclude_none=True))
+            out += ["", f"## {lang}", "", "```text", m.title, "```", "", "```text", m.caption(title=False), "```"]
+        out += ["", "## Checks", "", "| Check | Value | Limit | Result |", "|---|---|---|---|"]
+        out += [f"| {r.check} | {r.value} | {r.limit} | {'PASS' if r.ok else r.level.upper()} |" for r in rows]
+        return "\n".join(out) + "\n"

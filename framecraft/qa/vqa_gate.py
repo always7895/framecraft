@@ -1,4 +1,4 @@
-"""Frame-by-frame technical gate: format, static runs, black and duplicate frames, loudness, mono downmix, SSIM/PSNR.
+"""Frame-by-frame technical gate: format, static runs, frozen backgrounds, black and duplicate frames, loudness, mono downmix, SSIM/PSNR.
 
   python -m framecraft.qa.vqa_gate VIDEO [--ref REFERENCE] [--json]
 
@@ -30,6 +30,9 @@ class Thresholds(Strict):
     total_frames: int | None = None
     max_static_s: float = Field(default=1.0, gt=0)
     static_mad: float = 0.6       # mean gray difference to the first frame of the run
+    max_frozen_bg_s: float = Field(default=1.0, ge=0)  # 0 turns the check off, for example for a real locked-off shot
+    frozen_bg_mad: float = 0.8
+    pulse_frames: int = Field(default=4, ge=0)
     black_mean: float = 20
     black_p99: float = 40         # both must be dark, so low-key scenes are not flagged
     dup_mad: float = 0.02
@@ -50,6 +53,44 @@ def static_runs(gray: np.ndarray, limit: int, mad: float) -> list[tuple[int, int
             if i - start > limit:
                 out.append((start, i - 1))
             start = i
+    return out
+
+
+def background_change(gray: np.ndarray, anchor: np.ndarray, tiles: np.ndarray, mad: float) -> float:
+    """Share of background tiles that differ from the anchor frame."""
+    d = cv2.resize(np.abs(gray.astype(np.int16) - anchor).astype(np.float32), tiles.shape[::-1], interpolation=cv2.INTER_AREA)
+    return float((d[tiles] > mad).mean())
+
+
+def background_tiles(frame: np.ndarray, grid: tuple[int, int] = (32, 18)) -> np.ndarray:
+    """Tiles of the outer 11% of the short side that have texture. Flat tiles are left out: an empty wall looks the same frozen or live."""
+    grid = grid if frame.shape[0] >= frame.shape[1] else grid[::-1]
+    f = frame.astype(np.float32)
+    mean, square = (cv2.resize(x, grid[::-1], interpolation=cv2.INTER_AREA) for x in (f, f * f))
+    ring = np.ones(grid, bool)
+    ring[2:-2, 2:-2] = False
+    return ring & (square - mean * mean > 4)
+
+
+def detect_frozen_background(gray: np.ndarray, limit: int, mad: float = 0.8, pulse_frames: int = 4, subject: float = 0.35) -> list[tuple[int, int]]:
+    """Inclusive runs longer than `limit` frames in which the border of the picture is a still image, whatever the subject does.
+
+    static_runs() misses this defect because a moving subject changes the frame mean. H.264 re-encodes a still background every few
+    frames, so it jumps and then returns to the same picture. A jump of up to `pulse_frames` frames that returns to the run's first
+    frame therefore stays inside the run; real motion does not return. subject: share of the border that
+    may change because the subject or its light reaches it. Frames with too little border texture are not judged."""
+    out, start, n = [], 0, len(gray)
+    while start < n:
+        tiles = background_tiles(gray[start])
+        last, i = start, start + 1
+        if tiles.sum() >= 26:
+            while i < n and i - last <= pulse_frames + 1:
+                if background_change(gray[i], gray[start], tiles, mad) <= subject:
+                    last = i
+                i += 1
+        if last - start + 1 > limit:
+            out.append((start, last))
+        start = last + 1
     return out
 
 
@@ -107,12 +148,14 @@ def run_gate(video, t: Thresholds | None = None, reference=None) -> dict:
     size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
     gray = np.stack(list(decode(video, *size, gray=True)))
     r = {"video": Path(video).name, **info, "static": static_runs(gray, round(t.max_static_s * t.fps), t.static_mad),
+         "frozen_background": detect_frozen_background(gray, round(t.max_frozen_bg_s * t.fps), t.frozen_bg_mad, t.pulse_frames) if t.max_frozen_bg_s else [],
          "black": black_frames(gray, t.black_mean, t.black_p99), "duplicates": duplicate_frames(gray, t.dup_mad, t.dup_ratio)}
     fails = [msg for bad, msg in (
         ((info["width"], info["height"]) != (t.width, t.height), f"size {info['width']}x{info['height']}, expected {t.width}x{t.height}"),
         (info["fps"] != f"{t.fps}/1" or not info["cfr"], f"frame rate {info['fps']} is not a constant {t.fps}"),
         (t.total_frames is not None and info["frames"] != t.total_frames, f"{info['frames']} frames, expected {t.total_frames}"),
         (r["static"], f"static longer than {t.max_static_s:g} s: {r['static']}"),
+        (r["frozen_background"], f"background frozen longer than {t.max_frozen_bg_s:g} s: {r['frozen_background']}"),
         (r["black"], f"black frames {r['black'][:10]}"),
         (len(r["duplicates"]) > t.max_duplicates, f"duplicate frames {r['duplicates'][:10]}"),
         (not info["channels"], "no audio stream")) if bad]
@@ -142,10 +185,11 @@ def main(argv=None) -> int:
     ap.add_argument("--ref", type=Path)
     ap.add_argument("--size", default="1080x1920", help="WIDTHxHEIGHT")
     ap.add_argument("--fps", type=int, default=24)
+    ap.add_argument("--max-frozen-bg", type=float, default=1.0, metavar="SECONDS", help="0 turns the check off, for a real locked-off shot")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     w, h = map(int, a.size.split("x"))
-    r = run_gate(a.video, Thresholds(width=w, height=h, fps=a.fps), a.ref)
+    r = run_gate(a.video, Thresholds(width=w, height=h, fps=a.fps, max_frozen_bg_s=a.max_frozen_bg), a.ref)
     print(json.dumps(r, ensure_ascii=False, indent=1) if a.json else "\n".join([f"{r['verdict']} {r['video']} {r['frames']} frames", *r["fails"]]))
     return 1 if r["fails"] else 0
 

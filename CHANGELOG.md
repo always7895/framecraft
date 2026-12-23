@@ -2,6 +2,26 @@
 
 ## 繁體中文
 
+### v1.1.0
+
+新增
+
+- `framecraft autopilot`：從企劃到發布包的八階段管線，含兩組開場鉤子、排程與預算、引擎路由、視覺、聲音母帶、品質硬閘、規則與發布。`--demo` 離線、純 CPU，產出兩支可播放的 9:16 影片、視覺報告與發布包。
+- `framecraft publish`：六個平台的規格檢查與發布包。YouTube Shorts、TikTok、Instagram Reels、X 可經官方 API 送出；Bilibili 與小紅書／抖音只產出手動上傳包。預設只檢查，不送出。
+- 凍結背景偵測 `detect_frozen_background`：主體在動、背景卻是靜止圖時判定失敗，並容許 4 幀以內的編碼脈衝。
+- 字卡襯底 `edge_band`（電影漸層）與 `clean_shadow`（貼字光暈）、`rise` 動態、`punch` 與 `dip` 轉場。
+- `procedural` 後端：用 NumPy 繪製星雲、水光、光帶、點網絡，不需瀏覽器。
+- 聲音母帶（AAC 編碼後量測）、視覺報告 PNG、`docs/demos/` 示範圖與產生腳本、第六組 Skill。
+
+變更
+
+- 凍結背景檢查預設開啟，上限 1 秒。真的固定機位鏡頭請用 `framecraft vqa --max-frozen-bg 0`，v1.0.x 能過的影片可能因此失敗。
+- README 拆成英文與繁體中文兩份。
+
+修正
+
+- 字卡求解器與成片閘門量測的像素範圍不同，背景有小亮點時可能組裝通過、成片卻不及格。現在共用同一個範圍，並留更大餘裕。
+
 ### v1.0.1
 
 - 修正字卡經 H.264 `yuv420p` 壓縮後，對比在部分平台與字型上低於 4.5：編碼前的目標由 4.65 提高到 5.2，襯底會略強；組裝器與成片閘門改為量測同一範圍（含字緣外圈）。
@@ -22,6 +42,26 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v1.1.0
+
+Added
+
+- `framecraft autopilot`: eight stages from brief to upload package, with two opening hooks, schedule and budget, engine routing, look, sound master, quality gates, rules and publishing. `--demo` runs offline on the CPU and makes two playable 9:16 films, visual reports and a package.
+- `framecraft publish`: checks and packages for six platforms. YouTube Shorts, TikTok, Instagram Reels and X can be sent through their official APIs; Bilibili and Xiaohongshu / Douyin get a package for upload by hand. The default is a check that sends nothing.
+- Frozen background detection, `detect_frozen_background`: fails a film whose subject moves in front of a still picture, and tolerates encoder pulses of up to 4 frames.
+- Text backings `edge_band` (film gradient) and `clean_shadow` (glow along the letters), `rise` motion, `punch` and `dip` transitions.
+- `procedural` backend: nebula, caustics, ribbons and point networks in NumPy, without a browser.
+- Sound master measured after AAC encoding, visual report PNG, pictures in `docs/demos/` with the script that makes them, and a sixth skill.
+
+Changed
+
+- The frozen background check is on by default with a limit of 1 second. For a real locked-off shot use `framecraft vqa --max-frozen-bg 0`; a film that passed v1.0.x can fail here.
+- The README is now two files, English and Traditional Chinese.
+
+Fixed
+
+- The text solver and the finished-film gate measured different pixels, so a small bright spot behind text could pass assembly and fail the gate. Both now use the same area, with more margin.
 
 ### v1.0.1
 

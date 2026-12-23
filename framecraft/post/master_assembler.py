@@ -1,8 +1,9 @@
 """Frame-exact assembly with safe-area cards whose contrast is measured line by line on the real picture.
 
 Every master frame comes from exactly one source frame: cuts must cover the timeline without gaps, overlaps, retiming or looping.
-A card gets the weakest soft backing that keeps every window of every line at 5.2 or better in every frame it covers,
-so that the encoded film stays at WCAG 4.5 or better.
+A card gets the weakest backing that keeps every window of every line at 5.2 or better in every frame it covers,
+so that the encoded film stays at WCAG 4.5 or better. Backings: box (soft plate behind each line), edge_band (film gradient from the
+frame edge, no visible box) and clean_shadow (glow that follows the letters).
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ class Cut(Strict):
     source: Path
     trim: int = Field(default=0, ge=0)  # first source frame used
     sha256: str | None = Field(default=None, pattern=SHA256)
+    enter: Literal["cut", "punch", "dip"] = "cut"  # punch: settles from a 10% push-in. dip: rises from 45% exposure. Both use own frames only
 
     @property
     def frames(self) -> int:
@@ -46,6 +48,14 @@ class Card(Strict):
     position: Literal["top", "center", "bottom"] = "bottom"
     size: float = Field(default=0.06, ge=0.03, le=0.2)  # share of the short side
     color: str = Field(default="#FFFFFF", pattern=HEX)
+    backing: Literal["box", "edge_band", "clean_shadow"] = "box"
+    motion: Literal["none", "rise"] = "none"  # rise: moves up and fades in over the first motion_frames, then stands still
+    motion_frames: int = Field(default=8, ge=2, le=48)
+
+    @property
+    def settled(self) -> int:
+        """First frame at full opacity. Contrast on the finished film is measured from here to the last frame."""
+        return self.first + (self.motion_frames if self.motion == "rise" else 0)
 
 
 class Timeline(Strict):
@@ -70,6 +80,8 @@ class Timeline(Strict):
         for i, a in enumerate(self.cards):
             if not a.first <= a.last < self.total_frames:
                 raise ValueError(f"card {a.text!r} is outside the film")
+            if a.settled > a.last:
+                raise ValueError(f"card {a.text!r} ends before its motion does")
             if any(b.position == a.position and a.first <= b.last and b.first <= a.last for b in self.cards[i + 1:]):
                 raise ValueError(f"card {a.text!r} overlaps another card at {a.position}")
         return self
@@ -152,46 +164,94 @@ class CardLayer:
             l, t, r, b = (round(v) for v in d.textbbox((cx, cy), line, font=font, anchor="mm"))
             self.lines.append((max(l, 0), max(t, 0), min(r, w), min(b, h)))
             back[max(t - pad // 2, 0):b + pad // 2, max(l - pad // 2, 0):r + pad // 2] = 1
-        # Blur outwards only: the core stays solid, so contrast is the same under every glyph.
-        soft = cv2.GaussianBlur(back, (0, 0), size * 0.22)
-        self.backing = np.maximum(back, np.clip(soft * 1.6, 0, 1))
         self.text = np.asarray(image, np.float32) / 255
-        ys, xs = np.nonzero((self.backing > 0.004) | (self.text > 0))
-        self.crop = (slice(ys.min(), ys.max() + 1), slice(xs.min(), xs.max() + 1))
         self.window = size  # about one character
         self.rim = max(1, size // 7)  # solid backing around the glyphs that is measured too
+        near = max(1, size // 20)  # the blurred glyph edge belongs to neither text nor background
+        # Pixels that count as text background, for the solver here and for the gate on the finished film alike.
+        self.zone = cv2.dilate((self.text > 0).astype(np.uint8), np.ones((2 * near + 1,) * 2, np.uint8)) == 0
+        # Every style fades outwards only: the core stays solid, so contrast is the same under every glyph.
+        if card.backing == "box":
+            self.backing = np.maximum(back, np.clip(cv2.GaussianBlur(back, (0, 0), size * 0.22) * 1.6, 0, 1))
+        elif card.backing == "edge_band":
+            self.backing = self._band(card.position, min(b[1] for b in self.lines) - pad, max(b[3] for b in self.lines) + pad, size * 3.2, w, h)
+        else:
+            def grown(r):
+                return cv2.dilate((self.text > 0).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2))
+            self.zone &= grown(self.rim) > 0
+            self.backing = np.maximum(grown(self.rim + 2), np.clip(cv2.GaussianBlur(grown(2 * self.rim), (0, 0), size * 0.3) * 1.15, 0, 1))
+        self.shift = round(size * 0.6) if card.motion == "rise" else 0
+        ys, xs = np.nonzero((self.backing > 0.004) | (self.text > 0))
+        self.crop = (slice(ys.min(), min(h, ys.max() + 1 + self.shift)), slice(xs.min(), xs.max() + 1))
         self.alpha = 0.0
+        self._still: tuple[np.ndarray, np.ndarray] | None = None
+
+    @staticmethod
+    def _band(position: str, top: float, bottom: float, ramp: float, w: int, h: int) -> np.ndarray:
+        """Full-width gradient. Solid from the text to the frame edge, then an eased fade into the picture; a center band fades both ways."""
+        y = np.arange(h, dtype=np.float32)
+        above = np.clip((y - (top - ramp)) / ramp, 0, 1) if position != "top" else np.ones(h, np.float32)
+        below = np.clip((bottom + ramp - y) / ramp, 0, 1) if position != "bottom" else np.ones(h, np.float32)
+        t = np.minimum(above, below)
+        return np.repeat((t * t * (3 - 2 * t))[:, None], w, axis=1).astype(np.float32)
 
     def worst(self, frame_bgr: np.ndarray, alpha: float) -> float:
-        """Lowest contrast of any character-wide window of any line. Uses the 5% of the background closest to the text colour."""
+        """Lowest contrast of any character-wide window of any line. Ignores the 2% of the background closest to the text
+        colour; the gate on the film ignores 5%, so a small bright spot cannot pass here and fail there."""
         text = luminance(self.color)
         low = np.inf
         for x0, y0, x1, y1 in self.lines:
             x0, y0, x1, y1 = max(x0 - self.rim, 0), max(y0 - self.rim, 0), x1 + self.rim, y1 + self.rim
-            bg = np.rint(frame_bgr[y0:y1, x0:x1, ::-1] * (1 - alpha) + self.under * alpha)
+            bg = np.rint(frame_bgr[y0:y1, x0:x1, ::-1] * (1 - alpha) + self.under * alpha).astype(np.uint8)
             lum = luminance(bg)
+            zone = self.zone[y0:y1, x0:x1]
             for x in range(0, max(1, x1 - x0 - self.window // 2), max(1, self.window // 2)):
-                part = lum[:, x:x + self.window]
-                low = min(low, float(contrast(text, np.percentile(part, 95 if self.under == 0 else 5))))
+                part = lum[:, x:x + self.window][zone[:, x:x + self.window]]
+                if part.size:
+                    low = min(low, float(contrast(text, np.percentile(part, 98 if self.under == 0 else 2))))
         return low
 
     def solve(self, frames) -> float:
         """Raise alpha until all frames pass. One value for the whole card, so the backing never flickers. Returns the final contrast."""
-        kept = list(frames)
-        for step in range(21):
-            a = step * 0.05
-            low = min(self.worst(f, a) for f in kept)
-            if low >= TARGET_CONTRAST:
-                self.alpha = a
-                return low
-        raise ValueError(f"card {self.card.text!r} cannot reach contrast {TARGET_CONTRAST} with color {self.card.color}")
+        kept, step = list(frames), 0
+        for f in kept:  # a frame that passes keeps passing with more backing, so each frame starts where the last one ended
+            while self.worst(f, step * 0.05) < TARGET_CONTRAST:
+                step += 1
+                if step > 20:
+                    raise ValueError(f"card {self.card.text!r} cannot reach contrast {TARGET_CONTRAST} with color {self.card.color}")
+        self.alpha, self._still = step * 0.05, None
+        return min(self.worst(f, self.alpha) for f in kept)
 
-    def draw(self, frame: np.ndarray) -> None:
-        part = frame[self.crop].astype(np.float32)
-        a = (self.backing[self.crop] * self.alpha)[..., None]
-        t = self.text[self.crop][..., None]
-        part = part * (1 - a) + self.under * a
-        frame[self.crop] = np.rint(part * (1 - t) + self.color[::-1].astype(np.float32) * t)
+    def draw(self, frame: np.ndarray, index: int | None = None) -> None:
+        """index: master frame, for the entry motion. None draws the settled card."""
+        if index is None or index >= self.card.settled:
+            self._still = self._still or self._mix(1.0)
+            keep, add = self._still
+        else:
+            keep, add = self._mix(1 - (1 - (index - self.card.first + 1) / (self.card.motion_frames + 1)) ** 3)
+        frame[self.crop] = np.rint(cv2.add(cv2.multiply(frame[self.crop].astype(np.float32), keep), add))
+
+    def _mix(self, ease: float) -> tuple[np.ndarray, np.ndarray]:
+        """Backing and text as one picture * keep + add. ease: 0 before the entry motion, 1 when settled."""
+        t = self.text[self.crop]
+        if ease < 1:
+            down = round(self.shift * (1 - ease))
+            t = np.pad(t, ((down, 0), (0, 0)))[:len(t)] * ease
+        a = (self.backing[self.crop] * self.alpha * ease)[..., None]
+        t = t[..., None]
+        keep = np.repeat((1 - a) * (1 - t), 3, axis=2).astype(np.float32)
+        return keep, (self.under * a * (1 - t) + self.color[::-1] * t).astype(np.float32)
+
+
+def _enter(frame: np.ndarray, kind: str, n: int) -> np.ndarray:
+    """Transition for frame n of a shot. It changes the shot's own frames only, so frame conservation still holds."""
+    left = max(0.0, 1 - n / 7) ** 2
+    if kind == "cut" or not left:
+        return frame
+    if kind == "dip":
+        return np.rint(frame * (1 - 0.55 * left)).astype(np.uint8)
+    h, w = frame.shape[:2]
+    return cv2.warpAffine(frame, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1 + 0.1 * left), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
 def _frames(tl: Timeline, first: int = 0, last: int | None = None):
@@ -203,7 +263,7 @@ def _frames(tl: Timeline, first: int = 0, last: int | None = None):
             continue
         n = 0
         for f in decode(c.source, tl.width, tl.height, start=c.trim + a - c.first, count=b - a + 1, fit="cover"):
-            yield a + n, f
+            yield a + n, _enter(f, c.enter, a + n - c.first)
             n += 1
         if n != b - a + 1:
             raise RuntimeError(f"{c.id}: decoded {n} frames, expected {b - a + 1}")
@@ -219,14 +279,14 @@ def assemble(tl: Timeline, out, font: str | None = None) -> dict:
         # shortcut: holds the card's frames in memory (about 6 MB each at 1080x1920); stream them if cards ever run for minutes
         low = layer.solve(f for _, f in _frames(tl, card.first, card.last))
         layers.append(layer)
-        report.append({"text": card.text, "contrast": round(low, 2), "backing": round(layer.alpha, 2)})
+        report.append({"text": card.text, "contrast": round(low, 2), "backing": round(layer.alpha, 2), "style": card.backing})
     with Encoder(out, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames) as enc:
         for i, f in _frames(tl):
             active = [x for x in layers if x.card.first <= i <= x.card.last]
             if active:
                 f = f.copy()
                 for x in active:
-                    x.draw(f)
+                    x.draw(f, i)
             enc.write(f.tobytes())
     if (got := probe(out)["frames"]) != tl.total_frames:
         Path(out).unlink()

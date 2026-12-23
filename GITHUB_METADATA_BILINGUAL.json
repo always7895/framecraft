@@ -2,9 +2,9 @@
   "repository": {
     "full_name": "always7895/framecraft",
     "visibility": "public",
-    "description": "跨領域影音製作引擎：雲端＋本機＋程式化後端，免本機顯卡也能用 | Video production engine for any genre: Flow, Colab, ComfyUI, Diffusers, Blender, Three.js, Manim, with QA and frame-exact assembly",
-    "description_zh_hant": "跨領域影音製作引擎：雲端、本機、程式化後端共用一份規格，含排程、檢查與逐幀精確組裝，不強制需要本機顯示卡。",
-    "description_en": "Video production engine for any genre. Cloud, local and programmatic backends share one job format, with scheduling, QA and frame-exact assembly. No local GPU required.",
+    "description": "跨領域影音製作引擎：從企劃到發布包，雲端＋本機＋程式化後端，含品質硬閘 | Video engine from brief to upload package: Flow, Colab, ComfyUI, Diffusers, Blender, Three.js, Manim, with QA gates and approval-gated publishing",
+    "description_zh_hant": "跨領域影音製作引擎：雲端、本機、程式化後端共用一份規格，含排程、品質硬閘、逐幀精確組裝與六平台發布包，不強制需要本機顯示卡。",
+    "description_en": "Video production engine for any genre. Cloud, local and programmatic backends share one job format, with scheduling, QA gates, frame-exact assembly and upload packages for six platforms. No local GPU required.",
     "homepage": "",
     "topics": [
       "video-generation",
@@ -16,8 +16,6 @@
       "remotion",
       "blender",
       "diffusers",
-      "wan-video",
-      "ltx-video",
       "google-colab",
       "ffmpeg",
       "motion-graphics",
@@ -25,20 +23,22 @@
       "quality-assurance",
       "local-llm",
       "agent-skills",
-      "python"
+      "python",
+      "youtube-shorts",
+      "social-media"
     ]
   },
   "release": {
-    "tag": "v1.0.1",
+    "tag": "v1.1.0",
     "target": "main",
-    "title": "FrameCraft v1.0.1",
+    "title": "FrameCraft v1.1.0",
     "draft": false,
     "prerelease": false,
     "assets": [
-      "dist/framecraft-v1.0.1.zip",
-      "dist/framecraft-v1.0.1.tar.gz",
+      "dist/framecraft-v1.1.0.zip",
+      "dist/framecraft-v1.1.0.tar.gz",
       "dist/SHA256SUMS.txt"
     ],
-    "notes": "## 繁體中文\n\nv1.0.1 修正字卡跨平台的 H.264 對比餘裕：編碼前目標提高到 5.2，成片維持 4.5 以上。達不到 5.2 的文字顏色會直接報錯。\n\nFrameCraft：跨領域影音製作引擎，雲端、本機、程式化後端共用同一份工作規格，不強制需要本機顯示卡。\n\n- 8 個後端：Flow、Colab、遠端與本機 ComfyUI、Diffusers、Blender、Three.js / GLSL（可載入 GLB）、Manim，另附 Remotion 範本\n- 首尾幀工作流：Wan、LTX-Video、CogVideoX；靜態圖：FLUX.1 schnell\n- 本機 LLM 路由：llama.cpp、Ollama、vLLM\n- 5 組規則預設包、技術檢查、留存結構閘門、A/B 鉤子矩陣\n- 逐幀守恆組裝與成片實測字卡對比\n- 5 組給 AI 代理用的 Skills\n\n觀看數與留存率預估一律標註 `UNVERIFIED`；閘門只量結構。Remotion 與部分模型權重有自己的授權，商用前請看 NOTICE.md。\n\n下載後可用 `SHA256SUMS.txt` 核對。\n\n## English\n\nv1.0.1 fixes the cross-platform H.264 contrast margin for text cards: the target before encoding is now 5.2, so the finished film stays at 4.5 or better. Text colors that cannot reach 5.2 raise an error.\n\nFrameCraft is a video production engine for any genre. Cloud, local and programmatic backends share one job format, and no local GPU is required.\n\n- 8 backends: Flow, Colab, remote and local ComfyUI, Diffusers, Blender, Three.js / GLSL (loads GLB) and Manim, plus a Remotion template\n- First/last-frame workflows for Wan, LTX-Video and CogVideoX; stills with FLUX.1 schnell\n- Local LLM router for llama.cpp, Ollama and vLLM\n- 5 rule presets, technical checks, a retention structure gate and an A/B hook matrix\n- Frame-exact assembly with text contrast measured on the finished film\n- 5 skills for AI agents\n\nView and retention forecasts are always marked `UNVERIFIED`; the gate measures structure only. Remotion and some model weights have their own licenses, so read NOTICE.md before commercial use.\n\nVerify downloads with `SHA256SUMS.txt`.\n"
+    "notes": "## 繁體中文\n\nv1.1.0：從企劃到發布包，一個指令。\n\n- `framecraft autopilot --demo`：離線、純 CPU，產出兩支 9:16 影片、視覺報告與發布包\n- `framecraft publish`：六個平台的規格檢查與發布包；YouTube Shorts、TikTok、Instagram Reels、X 可經官方 API 送出，Bilibili 與小紅書／抖音為手動上傳包。預設不送出，需 `--approve-publish` 與環境變數權杖\n- 凍結背景偵測，容許 4 幀編碼脈衝\n- `edge_band` 與 `clean_shadow` 字卡襯底，成片實測對比 4.5 以上\n- `procedural` 後端：純 NumPy 動態圖形\n\n升級注意：凍結背景檢查預設開啟，固定機位鏡頭請用 `--max-frozen-bg 0`。\n\n四個平台的 API 流程以假伺服器測試，尚未用真實帳號發布過。觀看數與留存率預估一律標註 `UNVERIFIED`。\n\n下載後可用 `SHA256SUMS.txt` 核對。\n\n## English\n\nv1.1.0: one command from a brief to an upload package.\n\n- `framecraft autopilot --demo`: offline, CPU only; two 9:16 films, visual reports and a package\n- `framecraft publish`: checks and packages for six platforms. YouTube Shorts, TikTok, Instagram Reels and X can be sent through their official APIs; Bilibili and Xiaohongshu / Douyin get a package for upload by hand. Nothing is sent without `--approve-publish` and a token in the environment\n- Frozen background detection that tolerates encoder pulses of up to 4 frames\n- `edge_band` and `clean_shadow` text backings, contrast 4.5 or better on the finished film\n- `procedural` backend: motion graphics in plain NumPy\n\nWhen you upgrade: the frozen background check is on by default. For a locked-off shot use `--max-frozen-bg 0`.\n\nThe four API flows are tested against fake servers and have not been used with a live account yet. View and retention forecasts are always marked `UNVERIFIED`.\n\nVerify downloads with `SHA256SUMS.txt`.\n"
   }
 }

@@ -13,6 +13,9 @@
 - `comfy_local` 只連本機，也不會把遠端權杖送給本機伺服器。
 - 伺服器回傳的檔名不會當成路徑；工作 id 限制為安全字元。
 - Three.js 算圖時封鎖網路。
+- 發佈預設只做檢查與打包。要同時有 `--approve-publish`、環境變數中的權杖、全部檢查通過，才會連網。
+- 發佈時權杖與影片只送往程式內列出的官方網域；錯誤訊息會遮蔽權杖；`receipt.json` 防止重複發布。
+- 沒有任何瀏覽器自動化或繞過登入的發佈方式。
 - 模型回答視為不可信資料，必須通過格式檢查，且不能推翻規則。
 
 **你要負責的部分**：ComfyUI 自訂節點、GLB、Blender 檔與模型權重可能含有惡意內容，只用可信來源。不要把 ComfyUI 或本機 LLM 伺服器直接暴露到公開網路。
@@ -32,6 +35,9 @@
 - `comfy_local` talks to this machine only and never sends it the remote token.
 - File names from a server are never used as paths, and job ids are limited to safe characters.
 - The network is blocked while Three.js renders.
+- Publishing checks and packages by default. It contacts a platform only with `--approve-publish`, a token in the environment and all checks passed.
+- When publishing, the token and the film go only to official hosts listed in the code, error messages mask the token, and `receipt.json` stops a second post.
+- Nothing publishes through browser automation or around a login.
 - Model answers are untrusted data. They must pass a format check and cannot overrule a rule.
 
 **Your part**: ComfyUI custom nodes, GLB files, Blender files and model weights can be malicious, so use sources you trust. Do not expose ComfyUI or a local LLM server to the public internet.

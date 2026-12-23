@@ -74,14 +74,36 @@ def test_skill_is_short_and_every_command_exists(path):
 
 
 def test_docs_are_bilingual_and_links_resolve():
-    assert len(list((ROOT / "skills").glob("*/SKILL.md"))) == 5
-    for name in ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md"):
+    assert len(list((ROOT / "skills").glob("*/SKILL.md"))) == 6
+    for name in ("README.md", "README.zh-TW.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "docs/SKILLS_SHOWCASE.md", "docs/COMPARISON.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
-        assert "## 繁體中文" in text and "## English" in text, name
+        if not name.startswith("README"):
+            assert "## 繁體中文" in text and "## English" in text, name
         for link in re.findall(r"\]\((?!https?:|#)([^)#]+)", text):
-            assert (ROOT / link).exists(), (name, link)
+            assert ((ROOT / name).parent / link).exists(), (name, link)
 
 
 def test_job_examples_validate():
     for p in (ROOT / "examples").glob("job_*.json"):
         JobSpec.model_validate_json(p.read_bytes())
+
+
+def test_readme_languages_match():
+    en, zh = ((ROOT / n).read_text(encoding="utf-8") for n in ("README.md", "README.zh-TW.md"))
+    assert "README.zh-TW.md" in en and "README.md" in zh
+    assert re.findall(r"^#+ ", en, re.M) == re.findall(r"^#+ ", zh, re.M) and re.findall(r"^framecraft .*?(?=  |$)", en, re.M) == re.findall(r"^framecraft .*?(?=  |$)", zh, re.M)
+    assert re.findall(r"!\[.*?\]\((.*?)\)", en) == re.findall(r"!\[.*?\]\((.*?)\)", zh)
+
+
+def test_demo_pictures_are_small_and_used():
+    pictures = sorted((ROOT / "docs/demos").iterdir())
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert len(pictures) == 5 and sum(p.stat().st_size for p in pictures) < 3 * 1024**2
+    assert all(p.name in text for p in pictures)
+
+
+def test_brief_and_meta_examples_validate():
+    from framecraft.pipeline.autopilot import Brief
+    from framecraft.publish import Meta
+    Brief.model_validate_json((ROOT / "examples/brief.json").read_bytes())
+    Meta.model_validate_json((ROOT / "examples/publish_meta.json").read_bytes())

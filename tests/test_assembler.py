@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from framecraft.media import contrast, decode, luminance, probe, sha256_file
 from framecraft.post.master_assembler import TARGET_CONTRAST, Card, CardLayer, Cut, Timeline, assemble, find_font, wrap
+from framecraft.qa.viral_retention_gate import text_contrast
 
 W, H = 360, 640
 try:
@@ -128,3 +129,90 @@ def test_card_survives_encoding(make_video, tmp_path):
     for i in range(2, 8):
         assert np.percentile(contrast(1.0, luminance(got[i][y0:y1, x0:x1, ::-1][far])), 5) >= 4.5
     assert np.abs(got[1].astype(int) - src[1]).mean() < 4 and np.abs(got[8].astype(int) - src[8]).mean() < 4
+
+
+STYLES = ("edge_band", "clean_shadow", "box")
+
+
+@needs_font
+@pytest.mark.parametrize("position", ["top", "center", "bottom"])
+def test_edge_band_is_a_smooth_gradient_to_the_frame_edge(position):
+    layer = CardLayer(Card(text="雲端影像", first=0, last=0, position=position, backing="edge_band"), tl([cut("a", 0, 0)], 1), FONT)
+    column = layer.backing[:, 0]
+    assert (layer.backing == column[:, None]).all()  # full width, so there is no box
+    assert np.abs(np.diff(column)).max() < 0.05 and column.min() == 0
+    _, y0, _, y1 = layer.lines[0]
+    assert (column[y0 - layer.rim:y1 + layer.rim] == 1).all()
+    assert (column[0], column[-1]) == {"top": (1, 0), "center": (0, 0), "bottom": (0, 1)}[position]
+
+
+@needs_font
+def test_clean_shadow_follows_the_letters():
+    shadow, box = (CardLayer(Card(text="I          I", first=0, last=0, backing=b), tl([cut("a", 0, 0)], 1), FONT) for b in ("clean_shadow", "box"))
+    x0, y0, x1, y1 = shadow.lines[0]
+    at = ((y0 + y1) // 2, (x0 + x1) // 2)
+    assert shadow.backing[at] < 0.05 and box.backing[at] == 1 and (shadow.backing[shadow.zone] == 1).all()
+
+
+@needs_ffmpeg
+@needs_font
+@pytest.mark.parametrize("style", STYLES)
+@pytest.mark.parametrize("color", ["#FFFFFF", "#F2C14E", "#1A1C1E"])
+def test_three_layers_keep_wcag_after_yuv420p(style, color, make_video, tmp_path):
+    """The encoder and the platform font cost contrast, so the finished H.264 file is measured, not the drawing."""
+    shade = 60 if color != "#1A1C1E" else -40
+    v = make_video([np.clip(f.astype(int) + shade, 0, 255).astype(np.uint8) for f in moving(16, W, H)])
+    cards = [Card(text="雲端 STUDIO", first=0, last=15, position=p, backing=style, color=color, motion="rise", motion_frames=6) for p in ("top", "center", "bottom")]
+    t, out = tl([cut("a", 0, 15, v)], 16, cards=cards), tmp_path / "m.mp4"
+    assert all(c["contrast"] >= TARGET_CONTRAST for c in assemble(t, out, FONT)["cards"])
+    assert probe(out)["pix_fmt"] == "yuv420p"
+    got = text_contrast(out, t, FONT)
+    assert min(got.values()) >= 4.5, got
+
+
+@needs_ffmpeg
+@needs_font
+def test_small_bright_spots_do_not_split_solver_and_gate(make_video, tmp_path):
+    """Regression: the solver once measured pixels under the letters too, so a small light passed there and failed on the film."""
+    film = []
+    for i in range(12):
+        f = np.full((H, W, 3), 12, np.uint8)
+        for k in range(9):
+            f[470 + 8 * (k % 3):474 + 8 * (k % 3), 60 + 28 * k + i:64 + 28 * k + i] = 250
+        film.append(f)
+    t, out = tl([cut("a", 0, 11, make_video(film))], 12, cards=[Card(text="光點經過文字", first=0, last=11, backing="edge_band")]), tmp_path / "m.mp4"
+    assemble(t, out, FONT)
+    assert text_contrast(out, t, FONT)["bottom"] >= 4.5
+
+
+@needs_font
+def test_rise_moves_then_settles():
+    card = Card(text="上升", first=0, last=20, motion="rise", motion_frames=8, backing="edge_band")
+    layer = CardLayer(card, tl([cut("a", 0, 20)], 21), FONT)
+
+    def drawn(i):
+        f = np.zeros((H, W, 3), np.uint8)
+        layer.draw(f, i)
+        return f
+
+    def middle(f):
+        y = np.nonzero(f.max(axis=(1, 2)) > 20)[0]
+        return y.mean()
+
+    frames = [drawn(i) for i in range(12)]
+    assert middle(frames[1]) > middle(frames[4]) > middle(frames[8]) and frames[1].max() < frames[8].max() == 255
+    assert (frames[8] == frames[11]).all() and (frames[8] == drawn(None)).all()
+    with pytest.raises(ValidationError, match="before its motion"):
+        tl([cut("a", 0, 9)], 10, cards=[Card(text="x", first=0, last=5, motion="rise")])
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("enter", ["punch", "dip"])
+def test_transitions_change_own_frames_only(enter, make_video, tmp_path):
+    a, b = make_video(moving(12, W, H)), make_video(moving(12, W, H, start=30))
+    films = []
+    for i, kind in enumerate(("cut", enter)):
+        assemble(tl([cut("a", 0, 9, a), cut("b", 10, 19, b, enter=kind)], 20), tmp_path / f"{i}.mp4")
+        films.append(list(decode(tmp_path / f"{i}.mp4", W, H)))
+    gap = [np.abs(x.astype(int) - y).mean() for x, y in zip(*films)]
+    assert len(films[1]) == 20 and max(gap[:10]) < 3 and gap[10] > 8 and gap[10] > gap[13] and max(gap[17:]) < 3

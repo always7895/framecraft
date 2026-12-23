@@ -65,14 +65,15 @@ def write_image(path, bgr: np.ndarray) -> None:
 def probe(video) -> dict:
     """Stream facts. Frame count comes from decoding, never from container metadata."""
     out = run([tool("ffprobe"), "-v", "error", "-count_frames", "-show_entries",
-               "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_read_frames,channels", "-of", "json", str(video)]).stdout
+               "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,nb_read_frames,channels,sample_rate", "-of", "json", str(video)]).stdout
     streams = json.loads(out)["streams"]
     v = next((s for s in streams if s["codec_type"] == "video"), None)
     if not v:
         raise ValueError(f"no video stream in {video}")
     a = next((s for s in streams if s["codec_type"] == "audio"), None)
     return {"width": v["width"], "height": v["height"], "fps": v["avg_frame_rate"], "cfr": v["avg_frame_rate"] == v["r_frame_rate"],
-            "frames": int(v["nb_read_frames"]), "channels": a["channels"] if a else 0}
+            "frames": int(v["nb_read_frames"]), "channels": a["channels"] if a else 0,
+            "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt", ""), "audio_codec": a["codec_name"] if a else "", "sample_rate": int(a["sample_rate"]) if a else 0}
 
 
 def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0, count: int | None = None,
@@ -142,11 +143,21 @@ class Encoder:
             raise RuntimeError(f"ffmpeg encode failed: {err}")
 
 
+def _linear(c) -> np.ndarray:
+    c = np.asarray(c, np.float64) / 255
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+_WEIGHTS = np.array([0.2126, 0.7152, 0.0722])
+_TABLE = _linear(np.arange(256))[:, None] * _WEIGHTS
+
+
 def luminance(rgb) -> np.ndarray:
-    """WCAG 2.x relative luminance of sRGB values in 0..255, last axis is RGB."""
-    c = np.asarray(rgb, np.float64) / 255
-    c = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-    return c @ np.array([0.2126, 0.7152, 0.0722])
+    """WCAG 2.x relative luminance of sRGB values in 0..255, last axis is RGB. Images (uint8) use a table with the same values."""
+    rgb = np.asarray(rgb)
+    if rgb.dtype == np.uint8:
+        return _TABLE[rgb[..., 0], 0] + _TABLE[rgb[..., 1], 1] + _TABLE[rgb[..., 2], 2]
+    return _linear(rgb) @ _WEIGHTS
 
 
 def contrast(l1, l2):

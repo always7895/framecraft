@@ -1,0 +1,213 @@
+# FrameCraft
+
+[English](README.md) | **繁體中文**
+
+跨領域影音製作引擎，從企劃一路做到發布包。雲端、本機、程式化後端共用同一份工作規格，再排程、逐幀組裝、經品質硬閘量測，最後打包給六個平台。不強制需要本機顯示卡。
+
+![從企劃到發布包的八個階段，以及第三階段可用的引擎](docs/demos/demo_pipeline_architecture.png)
+
+FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得清楚、音量、有沒有凍結畫面，並提供兩組開場供 A/B 測試。**它不保證觀看數。** 流量取決於內容、帳號與受眾，所以所有預估欄位一律寫 `UNVERIFIED`。
+
+## 先跑一次
+
+需要 Python 3.11 以上與 FFmpeg。
+
+```bash
+pip install -e ".[dev,render]"
+framecraft autopilot --demo --out out/demo
+```
+
+示範完全離線、純 CPU：不用金鑰、不用模型、不用瀏覽器。在 16 執行緒桌機上約 8 秒跑完，機器忙碌時最多 14 秒。產出：
+
+| `out/demo` 內的檔案 | 內容 |
+|---|---|
+| `film_A.mp4`、`film_B.mp4` | 兩支可播放的 9:16 影片，主體相同、鉤子不同 |
+| `report_A.png`、`report_B.png` | 閘門實際量到的數值 |
+| `publish/` | 影片、封面、文案與各平台檢核報告 |
+| `report.json`、`storyboard.json` | 每個階段與每個數字 |
+
+## Skill 與實際效果
+
+所有圖都由 `python tools/make_demos.py` 用本庫程式產生。詳細說明：[docs/SKILLS_SHOWCASE.md](docs/SKILLS_SHOWCASE.md)。
+
+### 著色器與光影特效
+
+![四種動態效果：GLSL 打光環結、星雲、水光、光帶](docs/demos/demo_skill_glsl_shader.gif)
+
+```bash
+framecraft fx examples/fx_scene.json --out fx.mp4
+```
+
+第一格是 Three.js 的 GLSL，由無介面 Chromium 以 CPU 算圖（先執行 `playwright install chromium`）。其餘三格來自純 NumPy 的 `procedural` 引擎。
+
+### 動態字卡與乾淨的電影漸層
+
+![字卡在流動光影上升起，旁邊是三層字卡的實測對比](docs/demos/demo_skill_kinetic_typography.gif)
+
+```bash
+framecraft assemble timeline.json --out master.mp4
+```
+
+`edge_band` 從畫面邊緣漸層淡入，`clean_shadow` 沿著字形，`box` 是柔邊底板。引擎會選最淡、但編碼後仍有 WCAG 4.5 的襯底。這個範例每一層的最低值都在 5.0 以上。
+
+### 品質閘門：凍結背景、對比、響度
+
+![閘門報告：第二個鏡頭的背景是靜止圖，因此判定失敗](docs/demos/demo_skill_vqa_frozen_bg.png)
+
+```bash
+framecraft vqa master.mp4
+framecraft retention master.mp4 --timeline timeline.json
+```
+
+主體在動、背景卻是靜止圖時，一般的靜止檢查看不出來。這個閘門改看畫面外框，並容許 4 幀以內的編碼脈衝。
+
+### 一支影片，六個平台
+
+![同一支影片在六個平台的檢核結果，以及發布包檔案](docs/demos/demo_publish_matrix.png)
+
+```bash
+framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta.json
+```
+
+### 給 AI 代理的操作手冊
+
+| Skill | 用途 |
+|---|---|
+| [zero-to-publish](skills/zero-to-publish/SKILL.md) | 從企劃到發布包 |
+| [cloud-video-production](skills/cloud-video-production/SKILL.md) | 選後端、送件、排程、組裝 |
+| [threejs-shader-motion](skills/threejs-shader-motion/SKILL.md) | Three.js、GLB、Manim、Remotion |
+| [image-keyframe-craft](skills/image-keyframe-craft/SKILL.md) | 首尾幀製作與除錯 |
+| [audio-mastering-vqa](skills/audio-mastering-vqa/SKILL.md) | 響度母帶與技術檢查 |
+| [viral-retention-eval](skills/viral-retention-eval/SKILL.md) | 留存結構與 A/B 測試 |
+
+## 從零到發布的 8 個步驟
+
+一個指令跑完八步。以下說明每一步你要做什麼、可以檢查什麼。
+
+```bash
+framecraft autopilot --topic "How rivers bend" --out out/rivers
+framecraft autopilot examples/brief.json --out out/orbit
+```
+
+1. **分鏡與兩組鉤子。** 複製 `examples/brief.json`，為每個鏡頭寫 `picture`（畫面）與 `cause`（動作成因）。兩組鉤子長度必須相同，之間只改一件事。用 `--topic` 會填入中性分鏡，加 `--llm` 由本機模型撰寫鏡頭。產出 `storyboard.json`。
+2. **排程與預算。** 計算關鍵路徑、各通道與點數。超過 `budget_credits` 就停在這裡。時間是規劃值，不是實測。
+3. **引擎與鏡頭。** `kind` 為 `fx`、`scene3d` 或 `video`；`engine: "auto"` 取第一個能接受這份工作的引擎。CPU 引擎直接算，其他引擎要加 `--submit`。缺片段時以 `WAITING` 結束並列出檔名，補上後重跑同一指令即可接續。
+4. **視覺。** 每個鏡頭可設 `card`、`card_position`、`card_style`（`edge_band`、`clean_shadow`、`box`）、`card_motion`（`rise`）、`enter`（`cut`、`punch`、`dip`）。
+5. **聲音。** 在 `audio` 放你的混音；沒有就合成一段佔位配樂，每個切點都有重音。母帶調到 -14 LUFS，並在 AAC 編碼後量測。
+6. **品質硬閘。** 兩支影片都量：格式、黑幀、重複幀、靜止、凍結背景、響度、真峰值、單聲道、鉤子動態、節奏、對拍、三層字卡對比。請看 `report_A.png`。
+7. **規則與紅隊。** 標題、字卡與各平台文案都過你的 YAML 規則，規則檔本身也要通過規避測試。
+8. **打包或發布。** 預設以 `HOLD` 結束：發布包備妥，沒有送出。請先以原尺寸看完影片，確定要發再加 `--approve-publish` 重跑。
+
+結束代碼：HOLD 或 PASS 為 0，WAITING 為 2，FAIL 為 1。任何階段沒過就停。
+
+範例裡沒列出的鏡頭欄位：`engine`、`start` 與 `end`（關鍵幀）、`source`（現成片段）、`job`（其他工作欄位，例如 `width`、`num_frames`）、`estimate_s`。
+
+## 一鍵發佈多平台
+
+```bash
+framecraft publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_reels --meta meta.json --dry-run
+framecraft publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_reels --meta meta.json --approve-publish
+```
+
+| 平台 | 規格 | 核准後 | 環境變數 |
+|---|---|---|---|
+| `youtube_shorts` | 60 秒、9:16 | YouTube Data API v3 | `FRAMECRAFT_YOUTUBE_TOKEN` |
+| `tiktok` | 600 秒、9:16 | Content Posting API v2，草稿匣或直發 | `FRAMECRAFT_TIKTOK_TOKEN` |
+| `instagram_reels` | 3 至 90 秒、9:16 | Instagram Graph API，一律公開 | `FRAMECRAFT_INSTAGRAM_TOKEN`、`FRAMECRAFT_INSTAGRAM_USER_ID` |
+| `x_video` | 140 秒、9:16 | X API v2，一律公開 | `FRAMECRAFT_X_TOKEN` |
+| `bilibili` | 600 秒、9:16 | 手動上傳包 | 無 |
+| `xiaohongshu_douyin` | 300 秒、9:16 | 手動上傳包 | 無 |
+
+`meta.json` 欄位：
+
+| 欄位 | 預設 | 說明 |
+|---|---|---|
+| `title`、`description`、`tags` | title 必填 | 貼文文字，tags 會轉成話題標籤 |
+| `language`、`localizations` | `en` | 其他語言；YouTube 會收到，每份 `post.md` 都會列出 |
+| `overrides` | 無 | 單一平台改用的文字 |
+| `chapters` | 無 | 時間戳，含 `at_s` 與 `text` |
+| `cover_s` | 0 | 封面取第幾秒 |
+| `privacy` | `private` | `private`、`unlisted`、`public`。Instagram 與 X 必須為 `public` |
+| `mode` | `draft` | 僅 TikTok：`draft` 草稿或 `direct` 直發 |
+| `made_with_ai`、`made_for_kids`、`paid_partnership`、`own_brand` | 第一項 true，其餘 false | 揭露聲明，請依影片實情設定 |
+
+- 沒有 `--approve-publish`、沒有權杖或檢核沒過，都不會送出。沒有權杖時仍會產出發布包。
+- OAuth 權杖由你在各平台自己的應用程式取得。FrameCraft 不登入、不保存也不更新權杖，更沒有繞過登入或 CAPTCHA 的方法。
+- 平台可能限制新應用：TikTok 審核前只能發私人貼文，Google 可能把未驗證專案的上傳鎖為私人。
+- 發布包內的 `receipt.json` 防止重複發布。狀態 `unknown` 表示最後一個請求送出後斷線，請先到帳號確認。
+- **四個平台的 API 流程是依官方文件、以假伺服器測試，還沒有用真實帳號發布過。** 請先從私人或草稿開始。
+
+## 後端總表
+
+| 後端 | 在哪裡跑 | 本機顯卡 | `submit()` 做什麼 | 你要準備 |
+|---|---|---|---|---|
+| `flow` | 雲端 | 不需要 | 檢查間隔、互斥、首尾幀雜湊與點數後，經你的 `FlowTransport` 送出一次 | `FlowTransport` 實作；Flow 沒有公開 API |
+| `colab` | 雲端 | 不需要 | 寫出填好參數的 `.ipynb`，放上 Drive 後 Run all | Google 帳號 |
+| `comfy_remote` | 雲端或自有主機 | 不需要 | 上傳首尾幀、送工作流、取回 PNG、編碼 | https 端點 |
+| `comfy_local` | 本機 | 需要 | 同上；佇列有別人的工作時拒絕插隊 | 執行中的 ComfyUI 與模型 |
+| `diffusers_local` | 本機 | 建議；`offload: cpu` 可不用但很慢 | 獨立行程執行 Wan 2.1、LTX-Video、HunyuanVideo、CogVideoX | torch、diffusers |
+| `blender_local` | 本機 | 選用，預設 CPU | 與 Colab 筆記本同一份場景腳本；中斷可續算 | Blender |
+| `threejs` | 本機 CPU | 不需要 | 確定性 Three.js / GLSL，可載入 GLB | Chromium |
+| `procedural` | 本機 CPU | 不需要 | 用 NumPy 畫星雲、水光、光帶、點網絡 | 不用另外準備 |
+| `manim` | 本機 CPU | 不需要 | 長條、折線、步驟、公式動畫，幀數精確 | manim；公式另需 LaTeX |
+| Remotion 範本 | 本機 CPU | 不需要 | 與 Three.js 共用 shader 的 React 專案 | Node.js；授權見 [NOTICE.md](NOTICE.md) |
+| `local_llm_router` | 本機 | 選用 | llama.cpp、Ollama、vLLM 的劇本草稿與文案預檢 | 執行中的伺服器 |
+
+```bash
+framecraft backends                            # 本機目前可用的後端
+framecraft plan blender_local examples/job_scene3d.json
+framecraft copy commercial_brand --text "copy to check"
+framecraft retention --matrix examples/hook_axes.json
+```
+
+- `plan` 完全離線、不花點數，並一次列出所有問題；`submit` 才會真的算圖或花點數。
+- 3D 工作可在 `colab` 與 `blender_local` 之間切換，Wan 或 FLUX 工作可在 `colab`、`comfy_remote`、`comfy_local` 之間切換，同一份 job JSON 不必改。
+- `params.engine` 選 ComfyUI 影片引擎：`wan`（預設）、`ltx`、`cogvideox`（需另裝 `ComfyUI-CogVideoXWrapper`）。模型檔名不同時用 `params.files`。
+- 規則包：`general_creative`、`commercial_brand`、`short_drama`、`documentary`、`tech_explainer`，在 `framecraft/qa/rules/presets/`。複製一份就能改成自己的。
+- Flow 預設值（`FlowPolicy`，可調）來自單一帳號的觀察，不是官方承諾。
+- 選用：`pip install -e ".[manim]"`、`pip install -e ".[diffusers]"`。
+
+## 與其他專案比較
+
+這些專案在各自的領域都很強，FrameCraft 也會呼叫其中幾個。完整表格與來源：[docs/COMPARISON.md](docs/COMPARISON.md)。
+
+| 專案 | 最擅長 | 什麼時候改用或搭配 FrameCraft |
+|---|---|---|
+| ComfyUI | 模型選擇最廣、視覺化節點圖 | 要把雲端、本機、程式化引擎排進同一計畫，並檢查成片 |
+| Remotion | 用 React 元件寫影片、版面精確 | 同片要混用生成畫面，並量測對比與聲音 |
+| MoneyPrinterTurbo | 主題直接變成素材庫旁白短片、網頁介面簡單、自帶發佈選項 | 要自己的鏡頭與 3D、硬閘與核准步驟 |
+| ShortGPT | 腳本化短片與多語配音 | 同上，並需要逐幀精確組裝 |
+| Manim | 數學動畫 | 把 Manim 場景當成長片中的鏡頭 |
+| Three.js | 瀏覽器即時 3D | 要確定性逐幀輸出、聲音與打包 |
+
+FrameCraft 沒有圖形編輯介面、沒有內建旁白，社群也小得多。
+
+## 環境變數
+
+全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`，以及上面的發佈權杖。
+
+## 測試與安全
+
+```bash
+pytest
+ruff check .
+python tools/privacy_scan.py        # 檔案、檔名、git 歷史、dist 壓縮包
+```
+
+- 測試用假伺服器與假程式驗證外部工具與平台的介面，不會下載模型、不花點數，也不會發布任何東西。
+- 遠端端點強制 https，轉址不跟隨，權杖只從環境變數讀取。
+- 規則沒命中不等於合法，閘門通過不等於好看。發布前仍要人工審查。
+- 自己的客戶或專案名稱寫進不入庫的 `.privacy_terms.local`。
+
+## 限制
+
+- 凍結背景檢查分不出「靜止圖」與「真的固定機位」。這類鏡頭請用 `framecraft vqa --max-frozen-bg 0`。外框沒有紋理時不判定。
+- 對比在字卡停穩後才量，進場動態期間不量。
+- Three.js 只支援自含的 GLB，不支援 Draco、KTX2 與模型動畫。
+- 切點自動偵測抓不到溶接；請提供 timeline。
+- 排程是啟發式，不保證最短。
+- 同規格同幀像素相同只在同一台機器上保證；字型或 Chromium 版本不同可能有差異。
+
+## 授權
+
+MIT。第三方條款見 [NOTICE.md](NOTICE.md)，版本紀錄見 [CHANGELOG.md](CHANGELOG.md)。

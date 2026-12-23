@@ -4,7 +4,7 @@ import pytest
 from conftest import moving, needs_ffmpeg
 
 from framecraft.media import decode, probe, read_image, write_image
-from framecraft.qa.vqa_gate import Thresholds, compare, duplicate_frames, main, psnr, run_gate, ssim, static_runs
+from framecraft.qa.vqa_gate import Thresholds, compare, detect_frozen_background, duplicate_frames, main, psnr, run_gate, ssim, static_runs
 
 W, H = 180, 320
 T = Thresholds(width=W, height=H)
@@ -101,3 +101,52 @@ def test_decode_ranges_and_broken_file(make_video, tmp_path):
     for fn in (probe, lambda p: list(decode(p, W, H))):
         with pytest.raises(RuntimeError):
             fn(bad)
+
+
+# ---------- frozen background ----------
+def scene(n, *, still=True, flat=False, pulses=(), size=(H, W)):
+    """A moving subject in front of a wall. pulses: frames where the whole wall jumps by 3 gray levels, as after a re-encoded block."""
+    h, w = size
+    rng = np.random.default_rng(4)
+    wall = np.kron(rng.integers(50, 190, (h // 16 + 1, (w + 4 * n) // 16 + 1), np.uint8), np.ones((16, 16), np.uint8))[:h, :w + 4 * n]
+    wall = np.full_like(wall, 90) if flat else wall
+    out = []
+    for i in range(n):
+        f = wall[:, 0 if still else 3 * i:][:, :w].astype(np.int16) + (3 if i in pulses else 0)
+        x = w // 3 + (2 * i) % (w // 4)
+        f[h // 3:2 * h // 3, x:x + w // 6] = 235
+        out.append(np.clip(f, 0, 255).astype(np.uint8))
+    return np.stack(out)
+
+
+def test_frozen_background_behind_a_moving_subject():
+    g = scene(40)
+    assert static_runs(g, 24, 0.6) == []  # the old check is blind to it
+    assert detect_frozen_background(g, 24) == [(0, 39)] and detect_frozen_background(g, 40) == []
+    assert detect_frozen_background(scene(40, still=False), 24) == []
+    assert detect_frozen_background(scene(40, flat=True), 24) == []  # an empty wall cannot be judged
+
+
+@pytest.mark.parametrize("pulses, runs", [
+    ((8, 16, 24, 32), [(0, 39)]),                  # one frame per small group of pictures
+    ((18, 19, 20, 21), [(0, 39)]),                 # four frames, then back to the same picture: still frozen
+    ((18, 19, 20, 21, 22), []),                    # five frames: two runs, each too short
+    (tuple(range(0, 40, 2)), [(0, 38)])])          # flicker between two pictures is not motion
+def test_encoder_pulses_do_not_hide_a_frozen_background(pulses, runs):
+    assert detect_frozen_background(scene(40, pulses=pulses), 24) == runs
+
+
+def test_frozen_background_after_a_live_start():
+    g = np.concatenate([scene(20, still=False), scene(40)])
+    (a, b), = detect_frozen_background(g, 24)
+    assert abs(a - 20) <= 5 and b == 59
+
+
+@needs_ffmpeg
+def test_gate_reports_a_frozen_background_on_the_encoded_film(make_video):
+    film = [np.repeat(f[..., None], 3, 2) for f in scene(36, size=(640, 360))]
+    v = make_video(film, audio=LOUD)
+    t = Thresholds(width=360, height=640)
+    r = run_gate(v, t)
+    assert r["frozen_background"] == [(0, 35)] and "background frozen" in " ".join(r["fails"])
+    assert run_gate(v, t.model_copy(update={"max_frozen_bg_s": 0}))["fails"] == []

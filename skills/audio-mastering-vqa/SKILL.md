@@ -1,6 +1,6 @@
 ---
 name: audio-mastering-vqa
-description: Master the sound of a finished video and run the framecraft technical gate for loudness, true peak, mono loss, frozen, black or duplicate frames, size and frame rate. Use before delivering any film, or when a platform or phone makes the sound quiet, distorted or hollow.
+description: Master the sound of a finished video and run the framecraft technical gate for loudness, true peak, mono loss, frozen backgrounds, static, black or duplicate frames, size and frame rate. Use before delivering any film, or when a platform or phone makes the sound quiet, distorted or hollow.
 ---
 
 # Sound master and technical gate
@@ -34,6 +34,7 @@ Fill A to E from the first pass. Pass `out.wav` as `audio` of the timeline. The 
 ## Reading a FAIL
 
 - static: extend real motion or cut earlier. Do not add fake zoom to a dead shot.
+- background frozen: a still picture stands behind a moving subject. Render the background with motion, or add real parallax. For a real locked-off camera use `--max-frozen-bg 0`.
 - duplicate frames: usually a frame-rate conversion. Re-export at the source rate.
 - loudness fine but peak high: use a limiter at -1.5 dBTP, not a lower fader.
 

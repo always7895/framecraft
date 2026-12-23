@@ -1,0 +1,88 @@
+# Comparison / 比較
+
+Checked in December 2026 against each project's public page. Features change fast; read the project's own documents before you decide.
+
+核對時間為 2026 年 12 月，依據各專案公開頁面。功能更新很快，決定前請看原專案文件。
+
+## English
+
+Yes: part of the project. Partly: possible with limits, a plug-in or your own code. No: not found in its public documentation.
+
+| | FrameCraft | ComfyUI | Remotion | MoneyPrinterTurbo | ShortGPT | Manim | Three.js |
+|---|---|---|---|---|---|---|---|
+| Built for | Orchestrating and checking a film | Running generative models as node graphs | Video in React | Narrated shorts from a topic | Automated shorts and dubbing | Mathematical animation | 3D in the browser |
+| License | MIT | GPL-3.0 | Own license, paid for larger companies | MIT | MIT | MIT | MIT |
+| Generative video models | Through ComfyUI, Diffusers, Colab, Flow | **Yes, the widest choice** | No | Partly, through services | No | No | No |
+| Programmatic motion | Yes: Three.js, NumPy, Manim | Partly, custom nodes | **Yes, its core** | No | No | **Yes, its core** | **Yes, its core** |
+| Graphical interface | No | **Yes** | Yes, Studio | **Yes, web UI** | Yes, web UI | No | Editor for scenes |
+| Voice-over and automatic subtitles | No | Partly, by model or node | Partly, your code | **Yes** | **Yes** | Partly, plug-in | No |
+| Stock footage search | No | No | No | **Yes** | Yes | No | No |
+| Schedule and credit budget over several engines | Yes | No, one queue | No | No | No | No | No |
+| Hard gate on the finished film: frozen background, WCAG, loudness, mono | Yes | No | No | No | No | No | No |
+| Copy rules with red-team cases | Yes | No | No | No | No | No | No |
+| Posting to platforms | Yes, 4 APIs and 2 packages, approval needed; not yet used with a live account | No | No | **Yes, one click** | No | No | No |
+| Community and examples | Small, new | **Very large** | **Large** | **Large** | Medium | **Large** | **Very large** |
+
+### Which one to pick
+
+- **ComfyUI**: you explore models and build graphs by eye. FrameCraft sends jobs to it.
+- **Remotion**: your film is layout, data and text, and your team writes React. FrameCraft ships a template for it.
+- **MoneyPrinterTurbo**: you want a narrated stock-footage short today, with a web page and few decisions. It is faster to start than FrameCraft.
+- **ShortGPT**: you want scripted shorts or dubbing with many voices.
+- **Manim**: you explain mathematics. FrameCraft runs it as a backend.
+- **Three.js**: you need interactive 3D. FrameCraft uses it to render fixed frames.
+- **FrameCraft**: a film mixes several of these, must pass the same measured checks every time, and nobody may publish by accident. You accept a command line and JSON.
+
+### What FrameCraft adds
+
+One job format over cloud, local and code engines; one plan with a budget; frame-exact assembly; gates that measure the encoded film; and a publishing step that is off until a person approves. Each part is small and has tests. None of them is a new model, and none of them makes a film popular.
+
+## 繁體中文
+
+是：專案內建。部分：有限制、需外掛或自己寫程式。否：公開文件中沒有找到。
+
+| | FrameCraft | ComfyUI | Remotion | MoneyPrinterTurbo | ShortGPT | Manim | Three.js |
+|---|---|---|---|---|---|---|---|
+| 主要用途 | 編排與檢查整支影片 | 以節點圖執行生成模型 | 用 React 寫影片 | 主題變成旁白短片 | 自動短片與配音 | 數學動畫 | 瀏覽器 3D |
+| 授權 | MIT | GPL-3.0 | 自訂授權，較大公司需付費 | MIT | MIT | MIT | MIT |
+| 生成式影片模型 | 經 ComfyUI、Diffusers、Colab、Flow | **是，選擇最廣** | 否 | 部分，經外部服務 | 否 | 否 | 否 |
+| 程式化動態 | 是：Three.js、NumPy、Manim | 部分，自訂節點 | **是，核心功能** | 否 | 否 | **是，核心功能** | **是，核心功能** |
+| 圖形介面 | 否 | **是** | 是，Studio | **是，網頁介面** | 是，網頁介面 | 否 | 有場景編輯器 |
+| 旁白與自動字幕 | 否 | 部分，視模型或節點 | 部分，自己寫 | **是** | **是** | 部分，外掛 | 否 |
+| 素材庫搜尋 | 否 | 否 | 否 | **是** | 是 | 否 | 否 |
+| 跨引擎排程與點數預算 | 是 | 否，單一佇列 | 否 | 否 | 否 | 否 | 否 |
+| 成片硬閘：凍結背景、WCAG、響度、單聲道 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
+| 文案規則與紅隊案例 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
+| 發佈到平台 | 是，4 個 API 加 2 種上傳包，需核准；尚未用真實帳號發布過 | 否 | 否 | **是，一鍵** | 否 | 否 | 否 |
+| 社群與範例 | 小、剛起步 | **非常大** | **大** | **大** | 中 | **大** | **非常大** |
+
+### 怎麼選
+
+- **ComfyUI**：想試各種模型、用眼睛接節點。FrameCraft 可以把工作送給它。
+- **Remotion**：影片以版面、數據、文字為主，團隊寫 React。FrameCraft 附有它的範本。
+- **MoneyPrinterTurbo**：今天就要一支素材庫旁白短片，想用網頁、少做決定。它比 FrameCraft 更快上手。
+- **ShortGPT**：要腳本化短片或多語配音。
+- **Manim**：講解數學。FrameCraft 把它當後端。
+- **Three.js**：要互動式 3D。FrameCraft 用它算固定幀。
+- **FrameCraft**：一支影片混用上述幾種，每次都要過同一套量測，而且不能有人誤發。你能接受命令列與 JSON。
+
+### FrameCraft 多做了什麼
+
+雲端、本機、程式化引擎共用一份工作格式；一份含預算的計畫；逐幀精確組裝；量測編碼後成片的閘門；以及預設關閉、要人核准的發佈步驟。每一塊都小且有測試。其中沒有新模型，也沒有任何一塊能讓影片爆紅。
+
+## Sources / 來源
+
+- ComfyUI: https://github.com/comfyanonymous/ComfyUI
+- Remotion: https://github.com/remotion-dev/remotion and https://www.remotion.dev/license
+- MoneyPrinterTurbo: https://github.com/harry0703/MoneyPrinterTurbo
+- ShortGPT: https://github.com/RayVentura/ShortGPT
+- Manim Community: https://github.com/ManimCommunity/manim
+- Three.js: https://github.com/mrdoob/three.js
+
+Platform limits used by `framecraft publish` / 發佈器採用的平台規格：
+
+- https://developers.google.com/youtube/v3/docs/videos
+- https://developers.tiktok.com/doc/content-posting-api-reference-direct-post
+- https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media
+- https://docs.x.com/x-api/media/quickstart/media-upload-chunked
+- https://open.bilibili.com and https://open.douyin.com

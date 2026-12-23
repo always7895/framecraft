@@ -1,0 +1,22 @@
+{
+ "id": "quiet-orbit",
+ "meta": {
+  "title": "A quiet orbit",
+  "description": "Points of light find each other. Drawn by code.",
+  "tags": ["motion graphics", "space", "generative art"],
+  "localizations": {"zh-Hant": {"title": "安靜的軌道", "description": "光點彼此靠近。由程式繪製。"}},
+  "cover_s": 0.8,
+  "made_with_ai": false
+ },
+ "hooks": [
+  {"picture": "Points of light swing around an empty center", "cause": "Each point keeps its own orbit", "seconds": 2, "params": {"effect": "network", "speed": 2.0}, "card": "Nothing is in the middle", "card_position": "top"},
+  {"picture": "Points of light swing around an empty center", "cause": "Each point keeps its own orbit", "seconds": 2, "params": {"effect": "network", "speed": 2.0}, "card": "What holds them?", "card_position": "top"}
+ ],
+ "shots": [
+  {"picture": "Gas folds into a bright cloud", "cause": "Slow turbulence", "seconds": 1.5, "params": {"effect": "nebula", "speed": 2.0}, "card": "Only the pull of the others", "card_position": "center", "card_style": "clean_shadow", "enter": "punch"},
+  {"picture": "Curves of light cross and part", "cause": "Each curve follows its own wave", "seconds": 2.5, "params": {"effect": "ribbons"}, "card": "安靜，但從不停下", "enter": "dip"}
+ ],
+ "suite": "general_creative",
+ "budget_credits": 0,
+ "platforms": ["youtube_shorts", "tiktok", "bilibili"]
+}

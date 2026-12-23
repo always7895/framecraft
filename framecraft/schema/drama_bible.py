@@ -37,7 +37,7 @@ class ShotSpec(Strict):
     id: str = Field(pattern=SAFE_ID)
     first: int = Field(ge=0)
     last: int = Field(ge=0)  # inclusive
-    backend: Literal["flow", "colab", "comfy_remote", "threejs", "comfy_local", "diffusers_local", "blender_local", "manim"]
+    backend: Literal["flow", "colab", "comfy_remote", "threejs", "comfy_local", "diffusers_local", "blender_local", "manim", "procedural"]
     scene: str = Field(min_length=1)
     picture: str = Field(min_length=1)
     cause: str = Field(min_length=1)  # what physically drives the motion
