@@ -325,6 +325,10 @@ class ComfyRemoteBackend(RenderBackend):
         """The node that gives the result. Empty: nobody named one."""
         return "save"
 
+    def _outputs(self, job: JobSpec) -> int:
+        """How many nodes of the workflow give something."""
+        return 1
+
     def _rows(self, job: JobSpec) -> list[dict[str, Any]]:
         f = self.out_dir / f"{job.id}.comfy.json"
         if not f.is_file():
@@ -409,8 +413,10 @@ class ComfyRemoteBackend(RenderBackend):
         except RunFailed:
             self._note(job, row, None)
             raise
-        if row.get("partly") and not self._output(job):  # the result may be what was refused, so what is left is no answer
-            raise BackendError(f"ComfyUI refused a part of the workflow of run {row['prompt_id']}, and nobody said which node gives the result. "
+        # the result may be what was refused, so what is left is no answer. "submitting": the answer that would tell was lost
+        if not self._output(job) and (row.get("partly") or row["status"] == "submitting" and self._outputs(job) > 1):
+            raise BackendError(f"ComfyUI {'refused' if row.get('partly') else 'may have refused'} a part of the workflow of run {row['prompt_id']}, "
+                               "and nobody said which node gives the result. "
                                'Set params.output to its node id, such as "output": "9", and run again to fetch it')
         r = self._collect(job, row["prompt_id"], outputs)
         self._note(job, row, "succeeded")

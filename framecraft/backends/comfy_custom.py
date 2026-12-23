@@ -154,11 +154,7 @@ class ComfyCustomBackend(ComfyRemoteBackend):
 
     def preflight(self, graph: dict[str, dict]) -> None:
         """Refuse before anything is uploaded or queued when the server lacks a node."""
-        try:
-            known = json.loads(self._call("/object_info"))
-        except ValueError:
-            known = None
-        if not isinstance(known, dict) or not known:
+        if not (known := self._json("/object_info")):
             raise BackendError("ComfyUI /object_info gave no node list, so the workflow was not sent")
         missing: dict[str, list[str]] = {}
         for k, node in graph.items():
@@ -194,6 +190,10 @@ class ComfyCustomBackend(ComfyRemoteBackend):
 
     def _output(self, job: JobSpec) -> str:
         return CustomParams(**job.params).output
+
+    def _outputs(self, job: JobSpec) -> int:
+        known = self._json("/object_info")
+        return sum(bool((known.get(node["class_type"]) or {}).get("output_node", True)) for node in self._graph(job).values())  # one we know nothing about counts
 
     def _collect(self, job: JobSpec, prompt_id: str, outputs: dict) -> RenderResult:
         """The clip has the size the workflow gave it, and the frame rate and number of frames of the job. Autopilot fits the size."""

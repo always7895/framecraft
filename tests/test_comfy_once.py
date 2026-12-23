@@ -80,7 +80,8 @@ class Handler(BaseHTTPRequestHandler):
             i = path.rpartition("/")[2]
             self.reply({i: s.history[i]} if i in s.history else {})
         elif path == "/object_info":
-            self.reply({n: {} for n in ("KSampler", "CheckpointLoaderSimple", "EmptyLatentImage", "CLIPTextEncode", "VAEDecode", "SaveImage")})
+            self.reply({n: {"output_node": n in ("SaveImage", "PreviewImage")} for n in ("KSampler", "CheckpointLoaderSimple", "EmptyLatentImage", "CLIPTextEncode", "VAEDecode",
+                                                                                       "SaveImage", "PreviewImage")})
         else:
             self.reply(s.png)
 
@@ -178,6 +179,33 @@ def test_after_a_refusal_in_part_no_other_node_is_taken_for_the_result(server, t
             go("")
     assert not list((tmp_path / "o").rglob("*.png"))
     assert go("9").status == "succeeded" and len(server.sent) == 1  # the same run, now that somebody has decided
+
+
+@pytest.mark.parametrize("second", ["SaveImage", "PreviewImage", ""])
+def test_when_the_answer_is_lost_too_the_result_is_not_guessed(server, tmp_path, second):
+    """Node 12 was refused and node 9 ran, but the line was closed before anybody heard of it."""
+    graph = json.loads((ROOT / "examples/comfy_workflows/text_to_image_api.json").read_text(encoding="utf-8"))
+    if second:
+        graph["12"] = {"class_type": second, "inputs": {"images": ["8", 0]}}
+    (tmp_path / "w.json").write_text(json.dumps(graph), encoding="utf-8")
+
+    def go(**kw):
+        return ENGINES["custom"][0](server, tmp_path / "o").submit(job(params={"workflow": str(tmp_path / "w.json"), "bind": BIND, **kw}))
+
+    def only_node_9():
+        server.finish()
+        for run in server.history.values():
+            run["outputs"].pop("save", None)
+
+    server.answer, server.on_prompt = "lost", only_node_9
+    with pytest.raises(BackendError, match="may have arrived all the same"):
+        go()
+    if second:
+        for _ in range(2):
+            with pytest.raises(BackendError, match='may have refused a part.*"output": "9"'):
+                go()
+        assert not list((tmp_path / "o").rglob("*.png"))
+    assert go(**({"output": "9"} if second else {})).status == "succeeded" and len(server.sent) == 1  # with one output there is nothing to confuse
 
 
 @pytest.mark.parametrize("answer", ["lost", "500", "html"])
