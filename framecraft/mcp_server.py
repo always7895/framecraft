@@ -2,6 +2,9 @@
 
   framecraft mcp --root DIR      JSON-RPC 2.0 over stdin and stdout, one message per line; an MCP client starts this command
 
+It speaks two generations of the protocol, chosen per message. A request that names its version in _meta is served by revision 2026-07-28, without a
+handshake. Everything else gets the older revisions, 2024-11-05 to 2025-11-25, which open with initialize.
+
 Every path an agent names, also inside a timeline or a brief, has to lie in DIR after links are followed. Every tool that writes takes a new or
 empty folder in DIR, so nothing is overwritten. Sending a film needs a person: framecraft publish --approve-publish in a terminal.
 """
@@ -23,17 +26,19 @@ from pydantic import Field, ValidationError, model_validator
 from framecraft import __version__
 from framecraft.backends.base import Strict
 
-# Protocol revisions with an initialize handshake. Clients of the later, handshake-free revisions get "method not found" for
-# server/discover, which tells them to fall back to initialize.
-PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-PARSE, INVALID_REQUEST, NO_METHOD, INVALID_PARAMS, OUTSIDE_ROOT = -32700, -32600, -32601, -32602, -32010
+PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # these open with initialize
+MODERN = ("2026-07-28",)  # no handshake: every request carries its version and the capabilities of the client in _meta
+META = "io.modelcontextprotocol/"
+CACHE = {"ttlMs": 300_000, "cacheScope": "public"}  # the same for everybody until the server is replaced by a newer one
+PARSE, INVALID_REQUEST, NO_METHOD, INVALID_PARAMS, OUTSIDE_ROOT, BAD_VERSION = -32700, -32600, -32601, -32602, -32010, -32022
+ME = {"name": "framecraft", "title": "FrameCraft", "version": __version__}
 RULE = "This server prepares and checks films. It cannot publish. A person watches the film and sends it with framecraft publish --approve-publish."
 
 
 class RpcError(Exception):
-    def __init__(self, code: int, error_code: str, message: str):
+    def __init__(self, code: int, error_code: str, message: str, **data):
         super().__init__(message)
-        self.code, self.error_code = code, error_code
+        self.code, self.error_code, self.data = code, error_code, data
 
 
 def explain(e: ValidationError) -> str:
@@ -339,20 +344,49 @@ class Server:
             params = msg.get("params", {})
             if not isinstance(params, dict):
                 raise RpcError(INVALID_PARAMS, "INVALID_ARGUMENT", "params has to be an object")
-            return {"jsonrpc": "2.0", "id": rid, "result": self._result(msg["method"], params)}
+            return {"jsonrpc": "2.0", "id": rid, "result": self._modern(msg["method"], params) if self._is_modern(params) else self._result(msg["method"], params)}
         except RpcError as e:
-            return self._error(rid, e.code, e.error_code, str(e))
+            return self._error(rid, e.code, e.error_code, str(e), **e.data)
 
     @staticmethod
-    def _error(rid, code: int, error_code: str, message: str) -> dict:
-        return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message, "data": {"error_code": error_code}}}
+    def _error(rid, code: int, error_code: str, message: str, **data) -> dict:
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message, "data": {"error_code": error_code, **data}}}
+
+    @staticmethod
+    def _is_modern(params: dict) -> bool:
+        """One of the fields is enough, so that a request that forgot the other is refused and not served by the old rules."""
+        meta = params.get("_meta")
+        return isinstance(meta, dict) and any(META + k in meta for k in ("protocolVersion", "clientCapabilities", "clientInfo"))
+
+    def _modern(self, method: str, params: dict) -> dict:
+        """Revision 2026-07-28. Nothing is remembered between two requests."""
+        meta = params["_meta"]
+        for key, kind in (("protocolVersion", str), ("clientCapabilities", dict)):
+            if not isinstance(meta.get(META + key), kind):
+                raise RpcError(INVALID_PARAMS, "INVALID_ARGUMENT", f"_meta needs {META}{key}")
+        if (asked := meta[META + "protocolVersion"]) not in MODERN:
+            raise RpcError(BAD_VERSION, "UNSUPPORTED_PROTOCOL_VERSION", "Unsupported protocol version", supported=list(MODERN), requested=asked)
+        if method == "server/discover":
+            r = {"supportedVersions": list(MODERN), "capabilities": {"tools": {}}, "instructions": RULE, **CACHE}
+        elif method == "tools/list":
+            r = self._result(method, params) | CACHE
+        elif method == "tools/call":
+            try:
+                r = self._result(method, params)
+            except RpcError as e:
+                if e.error_code == "UNKNOWN_TOOL":
+                    raise
+                r = self._answer({"error_code": e.error_code, "message": str(e)}, True)  # this revision hands bad arguments to the model, to try again
+        else:
+            raise RpcError(NO_METHOD, "METHOD_NOT_FOUND", f"unknown method {method}")
+        return {"resultType": "complete", **r, "_meta": {META + "serverInfo": ME}}
 
     def _result(self, method: str, params: dict) -> dict:
         if method == "initialize":
             if not isinstance(asked := params.get("protocolVersion"), str):
                 raise RpcError(INVALID_PARAMS, "INVALID_ARGUMENT", "protocolVersion is missing")
             return {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0], "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "framecraft", "title": "FrameCraft", "version": __version__}, "instructions": RULE}
+                    "serverInfo": ME, "instructions": RULE}
         if method == "ping":
             return {}
         if method == "tools/list":
@@ -379,6 +413,10 @@ class Server:
         except Exception as e:  # one bad file must not end the server
             text = explain(e) if isinstance(e, ValidationError) else f"{e}" or type(e).__name__
             data, failed = {"error_code": "TOOL_FAILED", "message": text.replace(str(self.work.root), ".")}, True
+        return self._answer(data, failed)
+
+    @staticmethod
+    def _answer(data: dict, failed: bool) -> dict:
         return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, default=str)}], "structuredContent": data, "isError": failed}
 
     # shortcut: one message at a time, so a ping waits until a long assembly is done; use a worker thread if clients give up on that

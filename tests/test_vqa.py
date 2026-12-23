@@ -1,11 +1,13 @@
+import subprocess
+
 import cv2
 import numpy as np
 import pytest
 from conftest import moving, needs_ffmpeg
 
-from framecraft.media import decode, probe, read_image, write_image
+from framecraft.media import decode, probe, read_image, run, tool, write_image
 from framecraft.post.master_assembler import Cut, Timeline
-from framecraft.qa.vqa_gate import Thresholds, compare, detect_frozen_background, duplicate_frames, main, psnr, run_gate, split_by_camera, ssim, static_runs
+from framecraft.qa.vqa_gate import Thresholds, compare, detect_frozen_background, duplicate_frames, main, psnr, run_gate, sound_delay, split_by_camera, ssim, static_runs
 
 W, H = 180, 320
 T = Thresholds(width=W, height=H)
@@ -89,6 +91,92 @@ def test_reference_comparison(make_video):
     assert compare(a, make_video(g), T)["bad_frames"] == [3]
     with pytest.raises(ValueError, match="differ"):
         compare(a, make_video(f[:7]), T)
+
+
+MUSIC = "aevalsrc=0.2*sin(2*PI*(200+90*t)*t)+0.2*sin(2*PI*330*t)*exp(-6*mod(t\\,0.5))|0.2*sin(2*PI*(200+90*t)*t):s=48000"
+
+
+@pytest.fixture(scope="module")
+def original(make_video):
+    return make_video(moving(48, 540, 960), audio=MUSIC)
+
+
+@pytest.fixture
+def variant(original, tmp_path):
+    def make(*options, source=original):
+        out = tmp_path / "variant.mp4"
+        run([tool("ffmpeg"), "-v", "error", "-y", "-i", str(source), *options, str(out)])
+        return out
+
+    return make
+
+
+X264, AAC = ("-c:v", "libx264", "-crf", "16"), ("-c:a", "aac", "-b:a", "192k")
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("options", [("-c", "copy", "-metadata", "title=another"), ("-c:v", "copy", *AAC), (*X264, "-c:a", "copy"), (*X264, *AAC)])
+def test_reference_accepts_a_copy_and_an_encode(original, variant, options):
+    r = compare(original, variant(*options), Thresholds())
+    assert r["fails"] == r["warnings"] == [] and abs(r["audio"]["delay_ms"]) < 1, r
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("options, what", [
+    ((*X264, "-vf", "eq=brightness=0.02", "-c:a", "copy"), "brightness is off"),
+    ((*X264, "-vf", "eq=brightness=0.012:enable='mod(n,2)'", "-c:a", "copy"), "brightness jumps"),
+    ((*X264, "-vf", "drawbox=100:300:16:16:white:fill:enable='between(n,20,22)'", "-c:a", "copy"), "3 frames differ"),
+    (("-c:v", "copy", "-af", "volume=0.98", *AAC), "in level"),
+    (("-c:v", "copy", "-af", "adelay=42:all=1", *AAC, "-t", "2"), "late against the picture"),
+    (("-c:v", "copy", "-af", "volume=0:enable='between(t,1,1.1)'", *AAC), "different sound at 1.0 s"),
+    (("-c:v", "copy", "-ac", "1", *AAC), "1 channels"),
+    (("-c:v", "copy", "-an"), "0 channels")])
+def test_reference_finds_defects(original, variant, options, what):
+    r = compare(original, variant(*options), Thresholds())
+    assert any(what in f for f in r["fails"]), r
+
+
+@needs_ffmpeg
+def test_reference_finds_a_delay_that_only_the_time_stamps_hold(original, variant):
+    late = variant("-itsoffset", "0.042", "-i", str(original), "-map", "0:v", "-map", "1:a", "-c", "copy")
+    assert compare(original, late, Thresholds())["audio"]["delay_ms"] == pytest.approx(42, abs=1)
+    late = variant("-itsoffset", "0.042", "-i", str(original), "-map", "1:v", "-map", "0:a", "-c", "copy")
+    assert compare(original, late, Thresholds())["audio"]["delay_ms"] == pytest.approx(-42, abs=1)
+
+
+@needs_ffmpeg
+def test_reference_without_sound_is_a_warning_and_never_a_silent_pass(original, variant, capsys):
+    mute = variant("-c:v", "copy", "-an")
+    r = compare(mute, original, Thresholds())
+    assert r["fails"] == [] and r["audio"] == "not_compared" and "not compared" in r["warnings"][0]
+    main([str(original), "--ref", str(mute), "--size", "540x960"])
+    assert "the sound was not compared" in capsys.readouterr().out
+
+
+def test_sound_delay():
+    t = np.arange(48000) / 48000
+    noise = np.random.default_rng(3).normal(0, 0.1, (48000, 2))
+    for x in (np.sin(2 * np.pi * 440 * t)[:, None], noise):
+        for late in (0, 2016, -700):
+            y = np.zeros_like(x)
+            y[max(0, late):len(x) + min(0, late)] = 0.5 * x[max(0, -late):len(x) - max(0, late)]
+            assert sound_delay(x, y, 4800) == late
+    assert sound_delay(noise, noise * 0, 4800) == 0
+
+
+@needs_ffmpeg
+def test_bad_input_is_one_line(tmp_path, original, monkeypatch, capsys):
+    (tmp_path / "bad.mp4").write_bytes(b"not a video")
+    (tmp_path / "t.json").write_text("{}")
+    for args in ([str(tmp_path / "bad.mp4")], [str(tmp_path / "none.mp4")], [str(original), "--size", "wide"], [str(original), "--timeline", str(tmp_path / "t.json")]):
+        assert main(args) == 1
+        out = capsys.readouterr()
+        assert out.err.startswith("error:") and out.err.count("\n") == 1 and not out.out
+
+    def slow(*a, **k):
+        raise subprocess.TimeoutExpired("ffmpeg", 1)
+    monkeypatch.setattr("framecraft.qa.vqa_gate.probe", slow)
+    assert main([str(original)]) == 1 and "timed out" in capsys.readouterr().err
 
 
 @needs_ffmpeg

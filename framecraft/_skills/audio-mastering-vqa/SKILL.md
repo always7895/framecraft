@@ -40,6 +40,10 @@ The audio of the timeline steps back while the voice speaks; `ducked_db` in the 
 3. High-pass everything except impacts and bass at about 80 Hz.
 4. Mono loss too high: narrow or replace the widest layer. Do not just raise the level.
 
+## Comparing with a reference
+
+`--ref` is for the same film in another file. It fails when frames differ (SSIM, PSNR), the brightness shifts or flickers, or the sound differs in level, delay, length or content. A reference without sound gives a warning: the sound was not compared. The limits are uncalibrated starting points in `Thresholds`.
+
 ## Reading a FAIL
 
 - static: extend real motion or cut earlier. Do not add fake zoom to a dead shot.
