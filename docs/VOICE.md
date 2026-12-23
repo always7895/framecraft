@@ -66,6 +66,7 @@ framecraft clip talk.mp4 --words talk/words.json --out clips
 
 - 輸出 `words.json` 與 `words.srt`，前者可直接給 `clip`、`trim-silence` 與 `assemble --words`。
 - `words.json` 標示 `"text_source": "recognized"`：這是機器聽到的內容，發布前請校對。v1.5.0 以前的版本不讀這種檔案；一般旁白的檔案格式不變。
+- 資料夾已有 `words.json` 或 `words.srt` 時會拒絕執行，不覆寫你校對過的內容；請換一個資料夾。
 - 靜音或沒有人聲的檔案會報錯，不寫任何檔案。
 - 模型：`small`（Whisper small，MIT，486 MB）、`breeze-asr-25`（Apache-2.0，1.6 GB，第三方轉檔），或你自己的 CTranslate2 模型資料夾。具名模型釘死版本，同意後才下載。`breeze-asr-25` 通常不加標點，字幕只依長度與停頓分行。
 

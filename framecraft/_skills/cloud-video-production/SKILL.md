@@ -39,7 +39,7 @@ framecraft export out/orbit/film_A.timeline.json --out for-editor
 ## Publishing
 
 - Never add `--approve-publish`, `--confirm-rights` or `--force-republish` on your own. A person who watched the film has to ask for it.
-- `--approve-publish` sends the film that is on HOLD and makes nothing. `APPROVAL_STALE`: run again without it and let the person watch the new film first.
+- `--approve-publish` sends the film that is on HOLD and makes nothing. `APPROVAL_STALE`: run again without it and let the person watch the new film first. `PUBLISH_BLOCKED` does not mean that nothing was sent: read the status of each platform.
 - Never ask for a token in chat and never write one to a file. The person sets the environment variable.
 - `processing`: repeat the command later, it only asks. `unknown` or `already_sent`: look at the account first.
 - Bilibili, Xiaohongshu and Douyin: hand over the package. Do not automate a login page.

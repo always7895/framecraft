@@ -701,6 +701,8 @@ class Autopilot:
         if not film.is_file() or sha256_file(film) != watched or not record.film(watched):
             return stale(f"{film.name} is not the file that passed the gates")
         then = report.stages[-1].model_extra
+        if "provenance_sha256" not in then:
+            return stale("an older version of FrameCraft made this film, and its report does not say enough")
         if then.get("provenance_sha256") != hashlib.sha256(rights).hexdigest():
             return stale("provenance.json is not the one of that run")
         if then.get("rules_sha256") != self.rules_sha256():
@@ -716,8 +718,10 @@ class Autopilot:
                            force_republish=self.force, expected_sha256=watched)
         states = {r.status for r in rows}
         rights = record.problems(sha256_file(film))
-        code = (ErrorCode.RIGHTS_BLOCKED if rights else ErrorCode.PUBLISH_BLOCKED) if "blocked" in states else ErrorCode.PUBLISH_FAILED if "failed" in states else \
-            ErrorCode.PUBLISH_UNKNOWN if "unknown" in states else ErrorCode.PUBLISH_PROCESSING if "processing" in states else ErrorCode.NONE
+        # what somebody has to look at or ask about again comes before a refusal, which is known since the run on HOLD
+        code = ErrorCode.RIGHTS_BLOCKED if rights and "blocked" in states else ErrorCode.PUBLISH_FAILED if "failed" in states else \
+            ErrorCode.PUBLISH_UNKNOWN if "unknown" in states else ErrorCode.PUBLISH_PROCESSING if "processing" in states else \
+            ErrorCode.PUBLISH_BLOCKED if "blocked" in states else ErrorCode.NONE
         ready = {"dry_run", "package_only"}
         partly = code == ErrorCode.PUBLISH_BLOCKED and not self.approve and bool(states & ready)  # one platform that refuses the film does not speak for the others
         if partly:

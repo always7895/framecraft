@@ -24,7 +24,7 @@ Your own workflow: open it in ComfyUI, choose "Export (API)", and look up the no
 |---|---|
 | `workflow` | Path of the API export |
 | `bind` | Value to `"<node id>.inputs.<field>"`, or to a list of them. Values: `prompt`, `negative_prompt`, `seed`, `width`, `height`, `frames`, `fps`, `image`, `end_image`. The input has to exist, hold the same type and not be connected to another node. An empty `negative_prompt` keeps the one in the file |
-| `output` | Node id of the result, needed only when several nodes save something |
+| `output` | Node id of the result, needed when several nodes save something, or when ComfyUI refused a part of the workflow |
 | `frame_step` | The model renders `frame_step * n + 1` frames: 4 for Wan and HunyuanVideo, 8 for LTX-Video |
 | `rights` | `nc_restricted: true` blocks a commercial film, `false` says that commercial use is allowed, `null` is unknown and blocks it too |
 
@@ -45,7 +45,7 @@ The workflow may save pictures or a video file. Pictures are played at the frame
 |---|---|
 | `workflow` | API 匯出檔的路徑 |
 | `bind` | 值對應到 `"<節點編號>.inputs.<欄位>"`，或一組清單。可用的值：`prompt`、`negative_prompt`、`seed`、`width`、`height`、`frames`、`fps`、`image`、`end_image`。該欄位必須存在、型別相同，且沒有接到其他節點。`negative_prompt` 為空時保留檔案原本的內容 |
-| `output` | 成品的節點編號，只有多個節點都存檔時才需要 |
+| `output` | 成品的節點編號，多個節點都存檔，或 ComfyUI 拒絕了部分工作流時才需要 |
 | `frame_step` | 模型輸出 `frame_step * n + 1` 幀：Wan 與 HunyuanVideo 為 4，LTX-Video 為 8 |
 | `rights` | `nc_restricted: true` 會擋下商用影片，`false` 表示允許商用，`null` 為未知，同樣擋下 |
 

@@ -344,7 +344,7 @@ def test_audit_finds_defects(server, make_video):
 @needs_ffmpeg
 def test_publish_pack_is_always_a_dry_run(server, film, monkeypatch):
     from framecraft.media import sha256_file
-    from framecraft.publish import base
+    from framecraft.publish import PLATFORMS, base
     monkeypatch.setattr(base, "https", lambda *a, **k: pytest.fail("the network was used"))
     for e in ("FRAMECRAFT_TIKTOK_TOKEN", "FRAMECRAFT_X_TOKEN", "FRAMECRAFT_YOUTUBE_TOKEN"):
         monkeypatch.setenv(e, "a-token")
@@ -353,6 +353,10 @@ def test_publish_pack_is_always_a_dry_run(server, film, monkeypatch):
     r = good(call(server, "framecraft_prepare_publish_pack", video="clip.mp4", meta="meta.json", out="one"))
     assert r["status"] == "HOLD" and r["sent"] is False and r["rights"]["verdict"] == "MISSING"
     assert len(r["platforms"]) == 6 and {p["status"] for p in r["platforms"]} == {"dry_run"} and "one/manifest.json" in r["files"]
+    with monkeypatch.context() as patch:
+        patch.setattr(PLATFORMS["youtube_shorts"], "max_s", 0.1)  # one that refuses the film does not speak for the others
+        mixed = good(call(server, "framecraft_prepare_publish_pack", video="clip.mp4", meta="meta.json", out="mixed"))
+    assert mixed["status"] == r["status"] == "HOLD" and {p["status"] for p in mixed["platforms"]} == {"dry_run", "blocked"}
     asset = {"asset_id": "film-A", "sha256": sha256_file(film), "role": "film", "origin": "assembled", "provider": "framecraft"}
     for use, verdict, status in (("unknown", "BLOCKED", "FAIL"), ("allowed", "CLEARED", "HOLD")):
         put(root / "provenance.json", {"assets": [asset | {"commercial_use": use}]})

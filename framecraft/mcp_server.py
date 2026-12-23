@@ -281,7 +281,7 @@ class Workspace:
                       "commercial_use_problems": p.model_copy(update={"intended_use": "commercial"}).problems(sha), "note": "As declared. FrameCraft does not verify a licence."}
         out = self.folder(a.out)
         rows = publish_all(film, meta, out, names, dry_run=True, approve_publish=False, publishers=known, provenance=p)
-        return {"status": "FAIL" if any(r.status != "dry_run" for r in rows) else "HOLD", "sent": False, "rights": rights, "platforms": [r.model_dump() for r in rows],
+        return {"status": "HOLD" if any(r.status == "dry_run" for r in rows) else "FAIL", "sent": False, "rights": rights, "platforms": [r.model_dump() for r in rows],
                 "files": self.files(out), "note": RULE}
 
 

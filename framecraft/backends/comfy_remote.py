@@ -321,6 +321,10 @@ class ComfyRemoteBackend(RenderBackend):
     def _graph(self, job: JobSpec) -> dict:
         return build_workflow(job)
 
+    def _output(self, job: JobSpec) -> str:
+        """The node that gives the result. Empty: nobody named one."""
+        return "save"
+
     def _rows(self, job: JobSpec) -> list[dict[str, Any]]:
         f = self.out_dir / f"{job.id}.comfy.json"
         if not f.is_file():
@@ -391,10 +395,12 @@ class ComfyRemoteBackend(RenderBackend):
         if not isinstance(r.get("prompt_id"), str):
             raise BackendError(f"ComfyUI answered without a prompt_id; {job.id} may be in its queue all the same")
         row["prompt_id"] = r["prompt_id"]  # an older ComfyUI ignores ours
+        if refused:
+            row["partly"] = True
         self._note(job, row, "submitted")
         if refused:  # ComfyUI runs the outputs that are in order all the same, and a person has to know that some are missing
             raise BackendError(f"ComfyUI refused a part of the workflow and runs the rest as {row['prompt_id']}: {refused}. "
-                               "Correct the workflow, or run the same command again to fetch what the rest gives")
+                               f"Correct the workflow, or {'' if self._output(job) else 'name the node of the result in params.output and '}run the same command again to fetch it")
         return self._finish(job, row)
 
     def _finish(self, job: JobSpec, row: dict) -> RenderResult:
@@ -403,6 +409,9 @@ class ComfyRemoteBackend(RenderBackend):
         except RunFailed:
             self._note(job, row, None)
             raise
+        if row.get("partly") and not self._output(job):  # the result may be what was refused, so what is left is no answer
+            raise BackendError(f"ComfyUI refused a part of the workflow of run {row['prompt_id']}, and nobody said which node gives the result. "
+                               'Set params.output to its node id, such as "output": "9", and run again to fetch it')
         r = self._collect(job, row["prompt_id"], outputs)
         self._note(job, row, "succeeded")
         return r

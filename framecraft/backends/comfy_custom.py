@@ -192,6 +192,9 @@ class ComfyCustomBackend(ComfyRemoteBackend):
     def _graph(self, job: JobSpec) -> dict[str, dict]:
         return build(job, CustomParams(**job.params))[0]
 
+    def _output(self, job: JobSpec) -> str:
+        return CustomParams(**job.params).output
+
     def _collect(self, job: JobSpec, prompt_id: str, outputs: dict) -> RenderResult:
         """The clip has the size the workflow gave it, and the frame rate and number of frames of the job. Autopilot fits the size."""
         files = self._result(outputs, CustomParams(**job.params))

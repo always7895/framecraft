@@ -163,6 +163,23 @@ def test_a_workflow_that_is_refused_in_part_is_in_the_queue_and_not_sent_again(s
     assert make(server, tmp_path / "o").submit(spec()).metadata["prompt_id"] == server.sent[0] and len(server.sent) == 1
 
 
+def test_after_a_refusal_in_part_no_other_node_is_taken_for_the_result(server, tmp_path):
+    def spec(output):
+        return job(params={k: v for k, v in (custom().params | {"output": output}).items() if v})
+
+    def go(output):
+        return ENGINES["custom"][0](server, tmp_path / "o").submit(spec(output))
+
+    server.answer, server.on_prompt = "partly", server.finish
+    with pytest.raises(BackendError, match="name the node of the result in params.output"):
+        go("")
+    for _ in range(2):
+        with pytest.raises(BackendError, match='nobody said which node.*"output": "9"'):
+            go("")
+    assert not list((tmp_path / "o").rglob("*.png"))
+    assert go("9").status == "succeeded" and len(server.sent) == 1  # the same run, now that somebody has decided
+
+
 @pytest.mark.parametrize("answer", ["lost", "500", "html"])
 @pytest.mark.parametrize("old", [False, True])
 def test_a_lost_answer_is_never_a_second_run(server, tmp_path, answer, old):
