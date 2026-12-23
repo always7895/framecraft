@@ -5,6 +5,8 @@
   framecraft plan BACKEND JOB.json                  validate offline; prints workflow, spec or command
   framecraft submit BACKEND JOB.json --out DIR      render, or write the Colab bundle
   framecraft assemble TIMELINE.json --out FILM.mp4  frame-exact master with measured text contrast
+      --voice VOICE.wav --words words.json          narration over the timeline's audio, and karaoke captions
+  framecraft subtitles words.json --out DIR         .srt and .ass files
   framecraft autopilot BRIEF.json --out DIR         brief to publishing package, all gates; --demo runs offline
   framecraft publish --video FILM.mp4 --platforms A,B --meta META.json   checks and package; sends only with --approve-publish
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
@@ -20,7 +22,8 @@ from pathlib import Path
 
 TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers": "backends.diffusers_local", "comfy-queue": "backends.comfy_local",
          "llm": "backends.local_llm_router", "copy": "qa.declarative_eval", "vqa": "qa.vqa_gate", "structure": "qa.structure_gate",
-         "retention": "qa.viral_retention_gate", "doctor": "doctor", "publish": "publish.cli", "autopilot": "pipeline.autopilot"}
+         "retention": "qa.viral_retention_gate", "doctor": "doctor", "publish": "publish.cli", "autopilot": "pipeline.autopilot",
+         "subtitles": "post.subtitles"}
 
 
 def main(argv=None) -> int:
@@ -47,6 +50,8 @@ def main(argv=None) -> int:
     p = sub.add_parser("assemble")
     p.add_argument("timeline", type=Path)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--voice", type=Path, help="narration, at most as long as the film; the audio of the timeline becomes the music under it")
+    p.add_argument("--words", type=Path, help="words.json: burn karaoke captions into the bottom of the picture")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "backends":
@@ -54,8 +59,10 @@ def main(argv=None) -> int:
         elif a.cmd == "lock":
             r = StartEndFrameSpec.lock(a.start, a.end).model_dump(mode="json")
         elif a.cmd == "assemble":
-            from framecraft.post.master_assembler import Timeline, assemble
-            r = assemble(Timeline.model_validate_json(a.timeline.read_bytes()), a.out)
+            from framecraft.post.master_assembler import Timeline, assemble, narrated
+            tl = Timeline.model_validate_json(a.timeline.read_bytes())
+            tl, sound = narrated(tl, a.out, a.voice, a.words) if a.voice or a.words else (tl, {})
+            r = assemble(tl, a.out) | sound
         else:
             r = getattr(backend(a.backend, a.out), a.cmd)(JobSpec.model_validate_json(a.job.read_bytes())).model_dump(mode="json")
     except (BackendError, ValueError, OSError, RuntimeError) as e:

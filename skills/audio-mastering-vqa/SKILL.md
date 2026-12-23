@@ -24,6 +24,15 @@ ffmpeg -i mix.wav -af loudnorm=I=-14:TP=-1.5:LRA=11:measured_I=A:measured_TP=B:m
 
 Fill A to E from the first pass. Pass `out.wav` as `audio` of the timeline. It must be as long as the film, within 0.1 s; otherwise assembly stops with `AudioDurationMismatchError`. Set `audio_loop` to true only for background music without a voice.
 
+## Voice over music
+
+```bash
+framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json
+framecraft subtitles words.json --out subtitles
+```
+
+The audio of the timeline steps back while the voice speaks; `ducked_db` in the output is the measured reduction. 8 to 15 dB is a usual range.
+
 ## Mix order
 
 1. Voice, then the one sound the shot is about, then ambience, then music. Mute any layer you do not miss.

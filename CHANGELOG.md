@@ -2,6 +2,15 @@
 
 ## 繁體中文
 
+### 未發布
+
+- 企劃可加 `voiceover`：每段旁白綁鏡頭或時間，A、B 各有獨立音軌。沒有此欄位時，行為、輸出檔與快取鍵不變。
+- 人聲來源：你的錄音、你的外部指令、隔離環境中的 Kokoro。FrameCraft 不內含語音引擎，也不新增相依套件。
+- `words.json`：以腳本為顯示文字，faster-whisper（選用）只提供時間；未安裝時估算並標明 `script_estimated`。
+- `mode: "karaoke"` 字卡：逐詞高亮，兩種字色在編碼後都必須達到 WCAG 4.5。
+- 人聲出現時以 `sidechaincompress` 壓低底樂，母帶 -14 LUFS、最高 -2 dBTP，並回報實測壓低量。
+- `framecraft subtitles` 匯出 `.srt` 與 `.ass`；`framecraft assemble` 新增 `--voice` 與 `--words`；`doctor` 列出選用的語音程式。
+
 ### v1.1.0
 
 新增
@@ -51,6 +60,15 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### Unreleased
+
+- A brief can have a `voiceover`: segments tied to a shot or a time, with separate tracks for A and B. Without it, behaviour, output files and cache keys stay the same.
+- Voices come from your recording, your own command, or Kokoro in an isolated environment. FrameCraft contains no speech engine and has no new dependency.
+- `words.json`: viewers read the script, faster-whisper (optional) only supplies the times. Without it they are estimated and marked `script_estimated`.
+- Cards with `mode: "karaoke"` highlight the spoken word. Both text colours have to reach WCAG 4.5 after encoding.
+- Music steps back under a voice with `sidechaincompress`; the master is -14 LUFS and at most -2 dBTP, and the measured reduction is reported.
+- `framecraft subtitles` writes `.srt` and `.ass`; `framecraft assemble` has `--voice` and `--words`; `doctor` lists the optional speech programs.
 
 ### v1.1.0
 

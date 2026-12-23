@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from framecraft.media import sha256_file
 
@@ -19,6 +19,16 @@ class BackendError(RuntimeError):
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Quiet(Strict):
+    """Fields named in NEW are written only when they are used, so an older FrameCraft can still read a file that does not need them."""
+    NEW: ClassVar[frozenset[str]] = frozenset()
+
+    @model_serializer(mode="wrap")
+    def _leave_out(self, handler):
+        unused = {k for k in self.NEW if getattr(self, k) == type(self).model_fields[k].default}
+        return {k: v for k, v in handler(self).items() if k not in unused}
 
 
 class Versioned(Strict):

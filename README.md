@@ -40,6 +40,9 @@ The score of the demo is synthesized from its own cuts. Its sync result is there
 | `procedural`, assembly, sound master, gates | Ubuntu, Windows, macOS | Windows 11 | |
 | `threejs` | Ubuntu, headless Chromium | Windows 11 | |
 | Remotion template | Type check only | not recorded | |
+| Voice track, ducking, karaoke captions, `.srt` and `.ass` | Ubuntu, Windows, macOS | Windows 11 | |
+| Voice from `external`, times from faster-whisper | | Windows 11, short English and Chinese lines | Stand-ins |
+| Voice from `kokoro` | | not recorded | Stand-in package |
 | `manim`, `blender_local`, `diffusers_local` | | not recorded | Stand-in programs |
 | `comfy_remote`, `comfy_local`, `local_llm_router` | | not recorded | Fake servers |
 | `colab` | | not recorded | Notebook is written and checked, not executed |
@@ -127,10 +130,34 @@ Exit codes: 0 for HOLD or PASS, 2 for WAITING, 1 for FAIL. Any stage that does n
 
 Fields of a shot that are not in the example: `engine`, `start` and `end` (keyframes), `source` (a finished clip), `camera` (`moving` or `locked`), `job` (other job fields such as `width` or `num_frames`), `estimate_s`. Files are a path, or an object with `path`, `sha256`, `in_s` (start inside a clip) and `asset_id`.
 
-What you know about the rights of your files goes into the brief. The ids are the `asset_id` you gave, or the shot id, `<shot id>-start`, `<shot id>-end` and `audio`. FrameCraft records what you declare; it does not check a licence.
+What you know about the rights of your files goes into the brief. The ids are the `asset_id` you gave, or the shot id, `<shot id>-start`, `<shot id>-end`, `audio` and `voice-<segment id>`. FrameCraft records what you declare; it does not check a licence.
 
 ```json
 "assets": [{"asset_id": "shot-02", "license_id": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/", "creator": "...", "source_url": "...", "commercial_use": "allowed", "attribution": "..."}]
+```
+
+## Narration and karaoke captions
+
+New after v1.1.0. Add `voiceover` to the brief; a brief without it gives the same film as before.
+
+```json
+"voiceover": {"segments": [
+  {"id": "open", "shot_id": "hook-a", "text": "Light bends in water.", "audio_path": "open.wav"},
+  {"id": "body", "start_s": 2, "end_s": 5.5, "text": "And it draws a net.", "provider": "kokoro", "voice": "af_heart"}]}
+```
+
+- **Time.** A segment speaks inside its shot, or between `start_s` and `end_s`. A segment on `hook-a` or `hook-b` belongs to that film only, so A and B have their own `voiceover_A.wav`, `words_A.json` and `master_A.wav`. Speech that does not fit stops the run before any shot is rendered; it is never cut.
+- **Voice.** `provider`: `prerecorded` (your file in `audio_path`), `external` (your command), `kokoro`, `silent` (a placeholder), or `auto`, the first of the first three that is set up. FrameCraft contains no speech engine. `external` runs the JSON list in `FRAMECRAFT_TTS_COMMAND`, for example `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`, without a shell. `kokoro` runs in a Python environment of its own, named in `FRAMECRAFT_KOKORO_PYTHON`. Both can stand in `voice.json` in the state folder instead, as `tts_command` and `kokoro_python`; never in a brief. A configured voice also runs without `--submit`.
+- **Captions.** Viewers always read your script. Speech recognition only supplies the times: `pip install faster-whisper` (optional, on the CPU, downloads a model on first use). Without it the times are estimated and `words.json` says `script_estimated`. To correct times by hand, edit `words_A.json`, set `timing_source` to `manual` and run again.
+- **Look.** The spoken word gets `highlight_color`, the others `color`; both have to reach WCAG 4.5 on the encoded film. `"captions": {"position": "center"}` moves the captions, for example when shots have a `card` at the bottom. `"captions": null` leaves the picture clean. `.srt` and `.ass` files are written in any case.
+- **Sound.** Your `audio`, or the placeholder score, becomes the music under the voice and steps back while somebody speaks (FFmpeg `sidechaincompress`; `ducking` has `bed_db`, `threshold_db`, `ratio`, `attack_ms`, `release_ms`). The master is set to -14 LUFS and at most -2 dBTP. The report gives the measured reduction as `ducked_db`.
+- **Rights.** Every recording is an asset, `voice-<segment id>` or its `asset_id`. An undeclared recording or `external` voice stops a commercial film. The rules of step 7 also read the narration.
+
+Without a brief:
+
+```bash
+framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json
+framecraft subtitles words.json --out subtitles --size 1080x1920
 ```
 
 ## Publishing
@@ -213,11 +240,11 @@ These projects are strong at what they were built for, and FrameCraft runs sever
 | Manim | Mathematical animation | Manim scenes as shots of a larger film |
 | Three.js | Real-time 3D in the browser | Deterministic frames, sound and packaging |
 
-FrameCraft has no graphical editor, no built-in voice-over and a much smaller community.
+FrameCraft has no graphical editor, no built-in speech engine and a much smaller community.
 
 ## Environment variables
 
-All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_STATE_DIR` (receipts), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `FRAMECRAFT_STATE_DIR` (receipts), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
 
 ## Tests and safety
 

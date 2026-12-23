@@ -40,6 +40,9 @@ framecraft autopilot --demo --out out/demo
 | `procedural`、組裝、聲音母帶、閘門 | Ubuntu、Windows、macOS | Windows 11 | |
 | `threejs` | Ubuntu，無介面 Chromium | Windows 11 | |
 | Remotion 範本 | 只做型別檢查 | 無紀錄 | |
+| 旁白音軌、自動壓低、逐詞字幕、`.srt` 與 `.ass` | Ubuntu、Windows、macOS | Windows 11 | |
+| `external` 人聲、faster-whisper 時間 | | Windows 11，中英短句 | 替身 |
+| `kokoro` 人聲 | | 無紀錄 | 替身套件 |
 | `manim`、`blender_local`、`diffusers_local` | | 無紀錄 | 替身程式 |
 | `comfy_remote`、`comfy_local`、`local_llm_router` | | 無紀錄 | 假伺服器 |
 | `colab` | | 無紀錄 | 只產生並檢查筆記本，沒有執行 |
@@ -127,10 +130,34 @@ framecraft autopilot --template "How rivers bend" --out out/rivers
 
 範例裡沒列出的鏡頭欄位：`engine`、`start` 與 `end`（關鍵幀）、`source`（現成片段）、`camera`（`moving` 或 `locked`）、`job`（其他工作欄位，例如 `width`、`num_frames`）、`estimate_s`。檔案欄位可以寫路徑，或寫成含 `path`、`sha256`、`in_s`（片段內起點）、`asset_id` 的物件。
 
-你對檔案權利的了解請寫進企劃。代號是你給的 `asset_id`，或鏡頭 id、`<鏡頭 id>-start`、`<鏡頭 id>-end`、`audio`。FrameCraft 只記錄你的申報，不查證授權。
+你對檔案權利的了解請寫進企劃。代號是你給的 `asset_id`，或鏡頭 id、`<鏡頭 id>-start`、`<鏡頭 id>-end`、`audio`、`voice-<段落 id>`。FrameCraft 只記錄你的申報，不查證授權。
 
 ```json
 "assets": [{"asset_id": "shot-02", "license_id": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/", "creator": "...", "source_url": "...", "commercial_use": "allowed", "attribution": "..."}]
+```
+
+## 旁白與逐詞字幕
+
+v1.1.0 之後新增。在 brief 加上 `voiceover`；沒有這個欄位時，成片與過去相同。
+
+```json
+"voiceover": {"segments": [
+  {"id": "open", "shot_id": "hook-a", "text": "Light bends in water.", "audio_path": "open.wav"},
+  {"id": "body", "start_s": 2, "end_s": 5.5, "text": "And it draws a net.", "provider": "kokoro", "voice": "af_heart"}]}
+```
+
+- **時間。** 每段旁白在自己的鏡頭內，或在 `start_s` 與 `end_s` 之間說完。掛在 `hook-a` 或 `hook-b` 的段落只屬於那支影片，所以 A、B 各有自己的 `voiceover_A.wav`、`words_A.json`、`master_A.wav`。說不完會在算任何鏡頭之前停下，絕不截斷。
+- **人聲。** `provider` 可選 `prerecorded`（`audio_path` 指定的檔案）、`external`（你的指令）、`kokoro`、`silent`（佔位靜音），或 `auto`，取前三種中第一個已設定的。FrameCraft 不內含語音引擎。`external` 執行 `FRAMECRAFT_TTS_COMMAND` 的 JSON 清單，例如 `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`，不經過 shell。`kokoro` 在自己的 Python 環境執行，由 `FRAMECRAFT_KOKORO_PYTHON` 指定。兩者也可寫在狀態資料夾的 `voice.json`，欄位為 `tts_command` 與 `kokoro_python`；絕不從 brief 讀取。已設定的人聲不需要 `--submit` 就會執行。
+- **字幕。** 觀眾看到的一律是你的腳本，語音辨識只提供時間：`pip install faster-whisper`（選用、跑 CPU、首次使用會下載模型）。沒安裝就估算時間，`words.json` 會標明 `script_estimated`。要手動校時，改 `words_A.json`、把 `timing_source` 設為 `manual` 再跑一次。
+- **外觀。** 正在說的字用 `highlight_color`，其他字用 `color`；兩色在編碼後的成片都必須達到 WCAG 4.5。`"captions": {"position": "center"}` 可移動字幕，例如鏡頭底部已有 `card` 時。`"captions": null` 不燒字幕。`.srt` 與 `.ass` 一律會輸出。
+- **聲音。** 你的 `audio` 或佔位配樂會成為人聲下的底樂，有人說話時自動壓低（FFmpeg `sidechaincompress`；`ducking` 可調 `bed_db`、`threshold_db`、`ratio`、`attack_ms`、`release_ms`）。母帶為 -14 LUFS、最高 -2 dBTP。報告的 `ducked_db` 是實測壓低量。
+- **權利。** 每段人聲都是素材，名稱為 `voice-<段落 id>` 或它的 `asset_id`。未申報的錄音或 `external` 人聲會擋下商用影片。第 7 步的規則也會檢查旁白文字。
+
+不用 brief 時：
+
+```bash
+framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json
+framecraft subtitles words.json --out subtitles --size 1080x1920
 ```
 
 ## 一鍵發佈多平台
@@ -213,11 +240,11 @@ framecraft structure --matrix examples/hook_axes.json
 | Manim | 數學動畫 | 把 Manim 場景當成長片中的鏡頭 |
 | Three.js | 瀏覽器即時 3D | 要確定性逐幀輸出、聲音與打包 |
 
-FrameCraft 沒有圖形編輯介面、沒有內建旁白，社群也小得多。
+FrameCraft 沒有圖形編輯介面、沒有內建語音引擎，社群也小得多。
 
 ## 環境變數
 
-全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_STATE_DIR`（收據位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
+全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`FRAMECRAFT_STATE_DIR`（收據位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
 
 ## 測試與安全
 
