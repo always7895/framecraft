@@ -158,6 +158,10 @@ framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 7. **規則與紅隊。** 標題、字卡與各平台文案都過你的 YAML 規則，規則檔本身也要通過規避測試。
 8. **打包或發布。** 先寫出 `provenance.json`。商用企劃（`intended_use`，預設值）只要有任何素材的商用權利是 `forbidden` 或 `unknown`，就以 `RIGHTS_BLOCKED` 停在這裡。預設以 `HOLD` 結束：發布包備妥，沒有送出。請先以原尺寸看完影片，確定要發再加 `--approve-publish` 重跑。
 
+**核准的就是送出的那支。** `--approve-publish` 不製作任何東西，只送出停在 HOLD 的 `film_A.mp4`（另一支用 `--variant B`）。它的 SHA-256 必須等於閘門寫進 `report.json` 的值，`provenance.json` 也要列有這支檔案，企劃必須沒改過。任一不符就什麼都不送，以 `APPROVAL_STALE` 結束：請先不帶這個選項重跑，看過影片再核准。結果寫在 `publish_report_A.json`，`report.json` 維持 HOLD。
+
+**重跑時。** 用到的東西都沒變，聲音母帶與成片就沿用（報告中的 `reused`）。檔案、文字、字型、編碼器選項、FFmpeg 或 FrameCraft 版本有變才重做。閘門每次都會重新檢查。
+
 結束代碼：HOLD 或 PASS 為 0，WAITING 為 2，FAIL 為 1。任何階段沒過就停。`report.json` 以 `status`（`PASS`、`HOLD`、`WAITING`、`FAIL`）與 `error_code` 指明原因。時間軸解析與引擎路由在第 1 步之前完成，列為階段 0。
 
 範例裡沒列出的鏡頭欄位：`engine`、`start` 與 `end`（關鍵幀）、`source`（現成片段）、`camera`（`moving` 或 `locked`）、`job`（其他工作欄位，例如 `width`、`num_frames`）、`estimate_s`。檔案欄位可以寫路徑，或寫成含 `path`、`sha256`、`in_s`（片段內起點）、`asset_id` 的物件。
@@ -285,6 +289,26 @@ framecraft studio --root out
 - **不能發布。** HOLD 的影片只顯示指令，由你在終端機輸入。`brief.json` 在成片之後改過，就不再顯示指令，直到你重跑成片。
 - **不會送出雲端或 GPU 鏡頭，但重跑不一定免費。** 重跑不帶 `--submit`，所以這些引擎的鏡頭會停在等待。不需要 `--submit` 的部分會照常執行，包括你在 `FRAMECRAFT_TTS_COMMAND` 設定的語音指令與素材來源插件；若它們是付費服務，重跑就可能產生費用。
 - **誰連得到。** 只綁 `127.0.0.1`，沒有可更改的選項，並檢查 `Host`、`Origin` 與權杖。權杖每次啟動都不同，而且就在網址裡，請勿轉貼。重新整理頁面後，請再開一次該網址。在容器內執行時連不到。
+
+## 清理舊檔
+
+v1.5.0 之後新增。
+
+```bash
+framecraft clean out                                    # 只列出：類別、大小、路徑
+framecraft clean out --days 7 --category cache --apply  # 真的刪除，無法復原
+```
+
+`out` 是 `autopilot` 的輸出資料夾，或放了好幾個這種資料夾的上層。沒寫 `--days` 時只列 30 天以上的檔案。
+
+| 類別 | 內容 |
+|---|---|
+| `runs` | 草稿與草稿報告；沒走到最後階段那次執行的 `report.json` |
+| `cache` | 免費 CPU 引擎畫的鏡頭、轉檔後的片段、配樂、混音與母帶。下次執行會重做 |
+| `temp` | 被強制中止的執行留下的半成品，一天內的不動 |
+| `downloads` | 狀態資料夾裡的素材庫影片與來源插件片段，所有影片共用。指名才清：下次執行需要網路，也可能抓到不同片段 |
+
+其他一律保留：`film_A.mp4` 與 `film_B.mp4` 永遠不刪，閘門沒過的也一樣；另有 HOLD 成片的報告、`publish_report_*.json`、`provenance.json`、`publish/`、收據、企劃、旁白、你放進去的片段、雲端或 GPU 引擎算的片段，以及與該資料夾內任一份企劃所列檔案同名的檔。放在別處的企劃它不知道。舊的 `film_A.timeline.json` 要匯出時需要片段與聲音，請先重跑企劃。Blender 的工作資料夾與系統暫存區的殘檔不在清理範圍。
 
 ## 草稿與硬體編碼
 

@@ -158,6 +158,10 @@ framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 7. **Rules and red team.** Titles, cards and every platform text go through your YAML rules. The rule file is tested against its own evasion cases.
 8. **Package or publish.** `provenance.json` is written first. In a commercial brief (`intended_use`, the default) any asset whose commercial use is `forbidden` or `unknown` stops here with `RIGHTS_BLOCKED`. The default ends with `HOLD`: package ready, nothing sent. Watch the film at full size, then repeat with `--approve-publish` if you want to send it.
 
+**What you approve is what is sent.** `--approve-publish` makes nothing: it sends the `film_A.mp4` that is on HOLD (`--variant B` for the other one). Its SHA-256 has to be the one that the gates wrote into `report.json`, `provenance.json` has to list it, and the brief has to be the same. Otherwise nothing is sent and the run ends with `APPROVAL_STALE`: run again without the option, watch the film, approve it. The result is in `publish_report_A.json`; `report.json` stays on HOLD.
+
+**Running again.** While nothing that goes into them has changed, the sound master and the film are kept (`reused` in the report). Changed files, texts, font, encoder option, FFmpeg or FrameCraft version make them again. The gates always look again.
+
 Exit codes: 0 for HOLD or PASS, 2 for WAITING, 1 for FAIL. Any stage that does not pass stops the run. `report.json` names it in `status` (`PASS`, `HOLD`, `WAITING`, `FAIL`) and `error_code`. Timing and engine routing are settled before step 1 and are listed as stage 0.
 
 Fields of a shot that are not in the example: `engine`, `start` and `end` (keyframes), `source` (a finished clip), `camera` (`moving` or `locked`), `job` (other job fields such as `width` or `num_frames`), `estimate_s`. Files are a path, or an object with `path`, `sha256`, `in_s` (start inside a clip) and `asset_id`.
@@ -285,6 +289,26 @@ Open the address that the terminal shows. A project is a folder with a `brief.js
 - **It cannot publish.** For a film on HOLD it shows the command, and you type it in a terminal. When `brief.json` has changed since that film was made, the command is gone until you run the film again.
 - **It sends no cloud or GPU shots, but a run is not always free.** Runs leave out `--submit`, so shots of those engines wait. What works without `--submit` does run: your voice command in `FRAMECRAFT_TTS_COMMAND` or a source plugin. If that is a paid service, running again can cost money.
 - **Who can reach it.** Only `127.0.0.1` is served, and there is no option to change that. `Host`, `Origin` and a token are checked. The token is new with every start and is part of the address: do not pass it on. After a reload of the page, open the address again. From a container it cannot be reached.
+
+## Clean up old files
+
+New after v1.5.0.
+
+```bash
+framecraft clean out                                    # only lists: category, size, path
+framecraft clean out --days 7 --category cache --apply  # deletes; there is no way back
+```
+
+`out` is an output folder of `autopilot`, or the folder that holds several. Without `--days` only files of 30 days and more are listed.
+
+| Category | What |
+|---|---|
+| `runs` | Drafts with their report; `report.json` of a run that stopped before the last stage |
+| `cache` | Shots drawn by a free CPU engine, converted clips, score, mix and master. The next run makes them again |
+| `temp` | Unfinished files of runs that were ended by force, never younger than a day |
+| `downloads` | Stock footage and clips of source plugins in the state folder, for all your films. Only when you name it: the next run needs the network and may get other clips |
+
+Everything else stays: `film_A.mp4` and `film_B.mp4` always, also when a gate failed them; the report of a film on HOLD, `publish_report_*.json`, `provenance.json`, `publish/`, receipts, briefs, narration, clips that you put there or that a cloud or GPU engine rendered, and any file with the name of one in a brief in that folder. A brief somewhere else is not known. Exporting an old `film_A.timeline.json` needs its clips and sound, so run the brief again first. Working folders of Blender and leftovers in the temporary folder of the system are not cleaned.
 
 ## Drafts and hardware encoders
 

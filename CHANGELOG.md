@@ -2,6 +2,18 @@
 
 ## 繁體中文
 
+### 未發布
+
+- **行為改變**：`framecraft autopilot --approve-publish` 只送出已停在 HOLD 的成片，不再重做。企劃、`report.json` 記錄的成片 SHA-256、`provenance.json` 任一不符就什麼都不送，新錯誤碼 `APPROVAL_STALE`。以前一個指令可以做完直接送，現在必須先有 HOLD 成片。結果寫在 `publish_report_A.json` 或 `publish_report_B.json`，`report.json` 維持 HOLD。
+- 企劃與用到的檔案沒變時，重跑沿用聲音母帶與成片，不再重新編碼，報告以 `reused` 標示。字型、編碼器選項、FFmpeg 或 FrameCraft 版本改變，或檔案被改動，都會重做。閘門每次仍重新檢查。升級後第一次執行會重做一次。
+- `framecraft clean DIR`：列出舊執行紀錄、快取與殘檔，加 `--apply` 才刪。可用 `--days` 與 `--category` 限定。成片、HOLD 報告、核准紀錄、收據、企劃與你提供的素材不刪。
+
+誠實限制
+
+- `--encoder auto` 的成片若因閘門不過而改用 `libx264`，下次執行會再試一次硬體編碼，不沿用。
+- `clean` 只認得 DIR 內的企劃，別處的企劃若引用這裡的快取檔，它不知道。
+- 發布流程仍只以假平台測試，沒有用真實帳號送過。
+
 ### v1.5.0
 
 - `framecraft studio --root DIR`：本機網頁檢視台，只用標準函式庫，不必建置。可播放成片、A/B 並排、看閘門報告與封面候選、編輯 `brief.json`，並逐一排隊重跑或取消。它是檢視器，沒有時間軸編輯。HOLD 時只顯示要在終端機執行的指令：頁面沒有發布路由，重跑也不帶 `--submit`。企劃在成片後改過就不顯示指令。重跑仍會執行你設定的語音指令與來源插件，可能用到付費服務。
@@ -172,6 +184,18 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### Unreleased
+
+- **Changed behaviour**: `framecraft autopilot --approve-publish` only sends the film that is on HOLD and makes nothing again. If the brief, the SHA-256 of the film in `report.json` or `provenance.json` does not fit, nothing is sent; the new error code is `APPROVAL_STALE`. One command used to make and send a film; now there has to be a film on HOLD first. The result is in `publish_report_A.json` or `publish_report_B.json`, and `report.json` stays on HOLD.
+- Running again keeps the sound master and the film while the brief and the files in it are the same, without encoding; `reused` in the report says so. Another font, encoder option, FFmpeg or FrameCraft version, or a file that was altered, makes them again. The gates still look every time. The first run after an upgrade makes them once more.
+- `framecraft clean DIR`: lists old run records, caches and leftovers, and deletes them only with `--apply`. `--days` and `--category` narrow it down. Films, reports on HOLD, records of approvals, receipts, briefs and your own material are never deleted.
+
+Honest limits
+
+- When a gate fails a film of `--encoder auto` and `libx264` makes it instead, the next run tries the hardware encoder again and does not keep the film.
+- `clean` knows the briefs in DIR only, not one somewhere else that names a cached file in there.
+- Publishing is still tested with fake platforms only, not with a live account.
 
 ### v1.5.0
 

@@ -1,3 +1,4 @@
+import functools
 import json
 import shutil
 
@@ -6,6 +7,7 @@ import pytest
 from conftest import moving, needs_ffmpeg
 from pydantic import ValidationError
 from test_assembler import needs_font
+from test_publish import tiktok
 
 from framecraft import cli, media
 from framecraft.backends import JobSpec
@@ -17,6 +19,7 @@ from framecraft.pipeline.autopilot import DEMO, Autopilot, Brief, cache_key, fro
 from framecraft.pipeline.timing import resolve_timing
 from framecraft.post import master_assembler
 from framecraft.post.audio_master import master, score
+from framecraft.publish import PLATFORMS, publish_all
 
 
 def brief(**kw):
@@ -74,6 +77,128 @@ def test_second_run_reuses_shots_and_a_tampered_clip_is_rendered_again(demo, tmp
     assert pilot.render()["rendered"] == ["shot-02"]
 
 
+# ---------- approval: the very file that was on HOLD ----------
+@pytest.fixture
+def approve(demo, tmp_path, monkeypatch):
+    """approve(*options) runs the command on a copy of the demo on HOLD. TikTok is the only platform with a token, and web records what it gets."""
+    out = tmp_path / "hold"
+    shutil.copytree(demo[1], out)
+    web = tiktok("PROCESSING_UPLOAD")
+    web.answers = list(web.answers)
+    monkeypatch.setenv("FRAMECRAFT_TIKTOK_TOKEN", "t0ken-for-tests")
+    fakes = {n: functools.partial(c, http=web, sleep=lambda s: None) for n, c in PLATFORMS.items()}
+    monkeypatch.setattr(autopilot, "publish_all", functools.partial(publish_all, publishers=fakes))
+    for owner, name in ((autopilot, "assemble"), (autopilot.audio_master, "master"), (autopilot.vqa_gate, "run_gate"), (autopilot.structure_gate, "run_gate"),
+                        (autopilot.hook_gate, "run_gate"), (Autopilot, "render")):
+        monkeypatch.setattr(owner, name, lambda *a, **k: pytest.fail("an approval made something"))
+
+    def go(*options, brief=out / "brief.json"):
+        return cli.main(["autopilot", str(brief), "--out", str(out), "--approve-publish", *options])
+
+    go.out, go.web = out, web
+    return go
+
+
+def uploads(web):
+    return [body for method, _, _, body in web.calls if method == "PUT"]
+
+
+@needs_ffmpeg
+@needs_font
+@pytest.mark.parametrize("options, name", [((), "film_A.mp4"), (("--ab", "--variant", "B"), "film_B.mp4")])
+def test_an_approval_sends_the_film_that_was_on_hold_and_makes_nothing(approve, options, name):
+    hold = (approve.out / "report.json").read_bytes()
+    film, other = ((approve.out / f"film_{v}.mp4").read_bytes() for v in ("AB" if name == "film_A.mp4" else "BA"))
+    assert approve(*options) == 2  # TikTok is still working on it
+    assert uploads(approve.web) == [film] and film != other and (approve.out / name).read_bytes() == film
+    r = json.loads((approve.out / f"publish_report_{name[5]}.json").read_text(encoding="utf-8"))
+    row = r["stages"][0]
+    assert (r["status"], r["error_code"], len(r["stages"]), row["film"]) == ("WAITING", "PUBLISH_PROCESSING", 1, name)
+    assert row["sha256"] == json.loads(hold)["stages"][7]["films"][name[5]]["sha256"] == sha256_file(approve.out / name)
+    assert r["brief_sha256"] == json.loads(hold)["brief_sha256"] == sha256_file(approve.out / "brief.json")
+    assert (approve.out / "report.json").read_bytes() == hold  # so the same command can ask again
+    approve.web.answers[-1] = ("status/fetch", {"error": {"code": "ok"}, "data": {"status": "SEND_TO_USER_INBOX"}})
+    assert approve(*options) == 0 and uploads(approve.web) == [film]
+
+
+def change_brief(out):
+    b = json.loads((out / "brief.json").read_text(encoding="utf-8"))
+    b["meta"]["title"] = "Another title"
+    (out / "brief.json").write_text(json.dumps(b), encoding="utf-8")
+
+
+def change_film(out):
+    with open(out / "film_A.mp4", "r+b") as f:
+        f.seek(-1, 2)
+        last = f.read(1)
+        f.seek(-1, 2)
+        f.write(bytes([last[0] ^ 1]))
+
+
+def change_report(out, **new):
+    r = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    (out / "report.json").write_text(json.dumps(r | new), encoding="utf-8")
+
+
+@needs_ffmpeg
+@needs_font
+@pytest.mark.parametrize("change, why", [
+    (change_brief, "not the one this film was made from"), (change_film, "not the file that passed the gates"), (lambda out: (out / "film_A.mp4").unlink(), "not the file"),
+    (lambda out: (out / "report.json").unlink(), "no finished film on HOLD"), (lambda out: (out / "report.json").write_text("{", encoding="utf-8"), "no finished film on HOLD"),
+    (lambda out: (out / "provenance.json").unlink(), "no finished film on HOLD"), (lambda out: change_report(out, status="FAIL"), "ended with FAIL"),
+    (lambda out: change_report(out, stages=[]), "made no film A")])
+def test_an_approval_without_the_watched_film_is_refused(approve, capsys, change, why):
+    change(approve.out)
+    before = {p: p.stat().st_mtime_ns for p in approve.out.rglob("*")}
+    assert approve() == 1
+    said = capsys.readouterr().out
+    assert "APPROVAL_STALE" in said and why in said and "Run again without --approve-publish" in said
+    assert approve.web.calls == [] and before == {p: p.stat().st_mtime_ns for p in approve.out.rglob("*")}
+
+
+def test_an_approval_before_any_run_is_refused_and_leaves_no_folder(tmp_path):
+    r = Autopilot(brief(), tmp_path / "new", approve_publish=True).run()
+    assert (r["status"], r["error_code"]) == ("FAIL", "APPROVAL_STALE") and not (tmp_path / "new").exists()
+
+
+@needs_ffmpeg
+@needs_font
+def test_a_film_that_changes_while_it_is_copied_is_not_sent(approve, monkeypatch):
+    from framecraft.publish import package
+    monkeypatch.setattr(package.shutil, "copyfile", lambda a, b, real=shutil.copyfile: (change_film(approve.out), real(a, b)))
+    assert approve() == 1 and approve.web.calls == []
+
+
+# ---------- an unchanged brief keeps its master and film ----------
+@needs_ffmpeg
+@needs_font
+def test_an_unchanged_brief_encodes_nothing_again_and_any_change_does(demo, tmp_path, monkeypatch):
+    out, done = tmp_path / "again", []
+    shutil.copytree(demo[1], out)
+    before = sha256_file(out / "film_A.mp4")
+    monkeypatch.setattr(autopilot, "assemble", lambda *a, real=autopilot.assemble, **k: done.append("film") or real(*a, **k))
+    monkeypatch.setattr(autopilot.audio_master, "master", lambda *a, real=master, **k: done.append("master") or real(*a, **k))
+
+    def again(b):
+        done.clear()
+        r = Autopilot(b, out).run()
+        assert r["status"] == "HOLD", r["stages"][-1]
+        return done, r["stages"][6]["films"]["A"]["reused"], r["stages"][7]["films"]["A"]
+
+    b = Brief.model_validate_json((out / "brief.json").read_bytes())
+    made, master_kept, film = again(b)  # in another folder than before
+    assert made == [] and master_kept and film["reused"] and film["sha256"] == before == sha256_file(out / "film_A.mp4") and film["technical"]["fails"] == []
+    monkeypatch.setattr(autopilot, "__version__", "0.0.0")
+    assert again(b)[0] == ["master", "film"]
+    change_film(out)
+    assert again(b)[0] == ["film"]
+    (out / "master_A.made.json").write_text("[]", encoding="utf-8")
+    assert again(b)[0] == ["master"]
+    card = b.model_copy(update={"shots": (b.shots[0].model_copy(update={"card": "Light bends"}), *b.shots[1:])})
+    made, _, film = again(card)
+    assert made == ["film"] and film["sha256"] != before
+
+
 @needs_ffmpeg
 @needs_font
 def test_cloud_shot_waits_then_continues_with_the_delivered_clip(tmp_path, capsys, frame_files, make_video):
@@ -117,7 +242,7 @@ def test_budget_stops_paid_shots(tmp_path, frame_files):
 def test_a_failed_gate_stops_before_the_package(change, stage, word, tmp_path, make_video, monkeypatch):
     if stage == "quality gates":
         change["shots"][0]["source"] = str(make_video(still_background(36, 540, 960)))
-    pilot = Autopilot(brief(width=540, height=960, **change), tmp_path / "o", approve_publish=True)
+    pilot = Autopilot(brief(width=540, height=960, **change), tmp_path / "o")
     monkeypatch.setattr(pilot, "publish", lambda: pytest.fail("publish was reached"))
     r = pilot.run()
     last = r["stages"][-1]
