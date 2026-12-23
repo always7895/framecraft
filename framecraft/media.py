@@ -177,19 +177,19 @@ class Encoder:
     audio must be as long as `frames`, within 0.1 s. loop_audio=True is for plain background music: it repeats and is cut at the end."""
     AUDIO_TOLERANCE_S = 0.1
 
-    def __init__(self, out, width: int, height: int, fps: int, *, images: bool = False, audio=None, frames: int | None = None, loop_audio: bool = False):
+    def __init__(self, out, width: int, height: int, fps: int | Fraction, *, images: bool = False, audio=None, frames: int | None = None, loop_audio: bool = False):
         self.out = Path(out)
         if audio:
             if frames is None:
                 raise ValueError("audio needs the number of frames")
             if not loop_audio and abs((sound := audio_seconds(audio)) - frames / fps) > self.AUDIO_TOLERANCE_S:
-                raise AudioDurationMismatchError(f"the sound lasts {sound:.2f} s, the picture {frames / fps:.2f} s; fix the length, or set audio_loop for background music")
+                raise AudioDurationMismatchError(f"the sound lasts {sound:.2f} s, the picture {float(frames / fps):.2f} s; fix the length, or set audio_loop for background music")
         src = ["-f", "image2pipe", "-framerate", str(fps)] if images else \
             ["-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-framerate", str(fps)]
         cmd = [tool("ffmpeg"), "-v", "error", "-y", *src, "-i", "-"]
         if audio:  # what is left inside the tolerance is padded or cut, never the picture
             cmd += [*(["-stream_loop", "-1"] if loop_audio else []), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-af", "apad",
-                    "-c:a", "aac", "-b:a", "192k", "-t", f"{frames / fps:.6f}"]
+                    "-c:a", "aac", "-b:a", "192k", "-t", f"{float(frames / fps):.6f}"]
         cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "medium", "-vf", f"scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+{EXACT},format=yuv420p",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", str(out)]
         self._log = open(self.out.with_name(self.out.name + ".log"), "w+b")

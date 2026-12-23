@@ -2,6 +2,26 @@
 
 ## 繁體中文
 
+### v1.3.0
+
+- `framecraft clip`：從長片挑出前 N 段不重疊的片段並切檔，依響度、語速、關鍵字與鏡頭切換評分，完全離線。附 `words.json` 時不會切在字中間。`--copy` 不重新編碼。
+- `framecraft reframe`：橫片轉 9:16，跟隨單一人臉（OpenCV 內建 Haar 偵測），沒有人臉時改跟動態與畫面細節；死區加指數移動平均避免晃動，換鏡頭時直接跳位。AAC 音軌原樣保留。
+- `framecraft beatsync`：純 NumPy 找節拍與 BPM，並可把企劃的切點移到拍點上，總片長不變。
+- `framecraft covers`：五張封面候選 PNG，排除黑幀、空白、模糊與相似畫面，可另存壓上標題的預覽。由人挑選。
+- 平台 `postiz`：經自架或雲端的 Postiz 存草稿、排程或發布。同樣受檢核、權利閘門、`--approve-publish` 與收據管制。必須指名，`all` 不包含它，以免同一帳號發兩次。
+- `framecraft analytics`：讀取 YouTube Studio、TikTok、Instagram 的 CSV 與 YouTube Analytics JSON，彙整 3 秒留存與完播，並比較 A、B。樣本不足時不下結論，缺少的數字保持空白。
+- `doctor` 新增人臉偵測與 Postiz 兩列。
+- 相依套件改為 `opencv-python-headless>=4.10,<5`：OpenCV 5 移除了 Haar 偵測。環境若已是 5，其餘功能照常，`reframe` 會改跟動態並在報告註明。
+- 發布器允許以 http 連到本機（自架 Postiz）；其他位址仍強制 https。
+
+誠實限制
+
+- Postiz 只以假伺服器測試，從未使用真實伺服器或帳號。YouTube、TikTok、Instagram、X 以外的網路不檢查其限制。
+- 評分是在單一影片內排序，不是流量預測；它聽不懂內容，請逐段看過。
+- Haar 只認得大致正面的臉，多人對談不會切換說話者。
+- 節拍偵測以合成鼓點驗證；速度飄移或沒有鼓的音樂可能不準。
+- 匯出檔欄位名稱依常見格式撰寫，平台改名時會列在 `unused_columns`。
+
 ### v1.2.0
 
 - 企劃可加 `voiceover`：每段旁白綁鏡頭或時間，A、B 各有獨立音軌。沒有此欄位時，行為、輸出檔與快取鍵不變。
@@ -76,6 +96,26 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v1.3.0
+
+- `framecraft clip`: picks the top N parts of a long film that do not overlap and cuts them out, scored by loudness, rate of speech, keywords and shot changes. Offline. With a `words.json` it never cuts through a word. `--copy` does not encode again.
+- `framecraft reframe`: wide to 9:16, following one face (the Haar detector of OpenCV), or motion and detail when there is none. A dead zone and an exponential moving average keep the picture steady; at a shot change it jumps. An AAC track is kept as it is.
+- `framecraft beatsync`: beats and BPM in NumPy, and the cuts of a brief moved onto them without changing the length of the film.
+- `framecraft covers`: five cover suggestions as PNG, without black, blank, blurred or similar frames, and on request a preview with a title. A person picks.
+- Platform `postiz`: drafts, schedules or posts through a self-hosted or cloud Postiz, behind the same checks, rights gate, `--approve-publish` and receipts. It has to be named and is not part of `all`, so no account gets the film twice by accident.
+- `framecraft analytics`: reads CSV exports of YouTube Studio, TikTok and Instagram and JSON of YouTube Analytics, sums up retention at 3 s and completion, and compares A with B. It draws no conclusion from a small sample and leaves missing numbers empty.
+- `doctor` has two new lines: face detector and Postiz.
+- The dependency is now `opencv-python-headless>=4.10,<5`, because OpenCV 5 dropped the Haar detector. With version 5 everything else still works; `reframe` follows motion instead and says so in its report.
+- The publisher accepts plain http to this machine, for a Postiz of your own. Every other address still needs https.
+
+Known limits
+
+- Postiz is tested with a fake server only, never with a real one or a real account. Limits of networks other than YouTube, TikTok, Instagram and X are not checked.
+- Scores rank the parts of one film. They forecast nothing and do not understand speech; watch every clip.
+- Haar finds faces that look roughly at the camera. It does not switch between speakers.
+- Beat detection was verified with synthesized drums. Music that drifts in tempo or has no drums can be wrong.
+- Column names follow common exports. A column that a platform renamed is listed in `unused_columns`.
 
 ### v1.2.0
 

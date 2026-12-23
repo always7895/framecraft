@@ -88,6 +88,14 @@ def fonts() -> list[dict]:
     return [row("font", "ok", "CJK font found")]
 
 
+def faces() -> list[dict]:
+    from framecraft.clip.faces import haar
+    if haar():
+        return [row("face detector", "ok", "Haar cascade of OpenCV")]
+    return [row("face detector", "info", "this OpenCV has none; reframe follows motion instead, and covers --faces does not work",
+                f'"{sys.executable}" -m pip install "opencv-python-headless<5"')]
+
+
 def extras() -> list[dict]:
     out = []
     for name, module in EXTRAS.items():
@@ -175,6 +183,7 @@ def tokens() -> list[dict]:
         names = [*cls.env, *getattr(cls, "refresh_env", ())]
         ready = not cls().missing_env()
         state = ", ".join(f"{e} {'set' if os.environ.get(e) else 'not set'}" for e in names)
+        state = state if cls.in_all or ready else f"optional: {state}"
         out.append(row(f"publish {name}", "ok" if ready else "info", f"{state}. Automatic token refresh: {cls.refresh}"))
     return out
 
@@ -182,7 +191,8 @@ def tokens() -> list[dict]:
 def report(comfy_url: str | None = None) -> dict:
     rows = [row("python", "ok" if sys.version_info >= (3, 11) else "error", f"{platform.python_version()} on {platform.system()} {platform.machine()}"),
             *conflicts(installed()), *dependencies()]
-    for check, args in ((media_tools, ()), (fonts, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)), (keys, ()), (plugin_list, ()), (tokens, ())):
+    for check, args in ((media_tools, ()), (fonts, ()), (faces, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)),
+                        (keys, ()), (plugin_list, ()), (tokens, ())):
         try:
             rows += check(*args)
         except Exception as e:  # a check that needs a broken package must not hide the others

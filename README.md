@@ -53,6 +53,8 @@ The score of the demo is synthesized from its own cuts. Its sync result is there
 | `flow` | | not recorded | Fake transport; Flow has no public API |
 | `youtube_shorts`, `tiktok`, `instagram_reels`, `x_video` | | never used with a live account | 4 official APIs, mock tests pass |
 | `bilibili`, `xiaohongshu_douyin` | | upload is your own manual step | 2 offline packages for creators |
+| `clip`, `reframe`, `beatsync`, `covers`, `analytics` | Ubuntu, Windows, macOS | Windows 11, generated films and sound | |
+| `postiz` | | Never used with a real server | Fake server |
 
 "Run in CI" describes what `.github/workflows/ci.yml` does on every push. See the Actions tab for the current result.
 
@@ -208,6 +210,26 @@ framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words
 framecraft subtitles words.json --out subtitles --size 1080x1920
 ```
 
+## From one film to many posts
+
+New in v1.3.0. Everything here runs offline on the CPU, except posting.
+
+```bash
+framecraft clip talk.mp4 --out clips --count 3 --seconds 30 --words words.json
+framecraft reframe clips/clip_01.mp4 --out vertical.mp4
+framecraft beatsync music.mp3 --out beats.json --brief brief.json --brief-out brief-synced.json
+framecraft covers vertical.mp4 --out covers --title "How light bends"
+framecraft analytics studio.csv --variant A=VIDEO_ID --variant B=VIDEO_ID --out numbers
+```
+
+- **`clip`** scores every half second by loudness, rate of speech, keywords and shot changes, and cuts out the best parts that do not overlap. `clips_report.json` has `start_s`, `end_s`, `score`, `reason` and `out_path`. Without `--words` only sound and picture count. `--keywords` replaces the built-in list. The score ranks parts of one film; it does not know what is said.
+- **`reframe`** follows one face, or what moves when no face is found. Small movements stay inside a dead zone, larger ones are followed by a moving average, and a shot change is a jump. An AAC track is copied without a change. Films from phones with a changing frame rate or a rotation flag are straightened first.
+- **`beatsync`** writes `bpm`, `confidence` and the beats. With `--brief` every cut moves to the nearest beat within `--max-shift` (0.25 s), and the film keeps its length. The music has to start with the film.
+- **`covers`** writes five PNG files at the size of the film. Black, blank and blurred frames are left out, and no two look alike. `--faces` prefers faces. Put `at_s` of the one you like into `cover_s` of `meta.json`.
+- **`analytics`** reads CSV exports and YouTube Analytics JSON. A versus B is tested only for shares of viewers. Below 1000 views per variant the verdict is `INSUFFICIENT_SAMPLE`. A number that is not in the export stays `null`.
+
+None of these tools predicts views.
+
 ## Publishing
 
 ```bash
@@ -243,6 +265,21 @@ Fields of `meta.json`:
 - Platforms may limit new apps: TikTok allows only private posts before its audit, and Google may lock uploads of unverified projects to private.
 - Receipts in `~/.framecraft/receipts.json` stop a second post from any folder, also of a new encode of the same brief and variant, and when two runs start at once. `--force-republish` goes past them. Name your accounts in `FRAMECRAFT_YOUTUBE_ACCOUNT`, `FRAMECRAFT_TIKTOK_ACCOUNT` or `FRAMECRAFT_X_ACCOUNT` if you use more than one. Status `unknown` means the connection broke after the last request: check the account first.
 - **The four API flows are tested against fake servers built from the official documents. They have not been used with a live account yet.** Start with a private or draft post.
+
+### Postiz
+
+`postiz` hands the film to a [Postiz](https://github.com/gitroomhq/postiz-app) server, your own or the cloud, which posts to more than 20 networks. Set `POSTIZ_API_URL` (`https://api.postiz.com/public/v1`, or `https://YOUR-HOST/api/public/v1`) and `POSTIZ_API_KEY`, and name the channels in `meta.json`:
+
+```json
+"mode": "direct", "privacy": "public",
+"postiz": {"channels": [{"id": "CHANNEL_ID", "type": "youtube"}, {"id": "CHANNEL_ID", "type": "linkedin"}], "schedule_at": "2027-01-15T18:00:00+08:00"}
+```
+
+```bash
+framecraft publish --video film.mp4 --platforms postiz --meta meta.json --approve-publish
+```
+
+`"mode": "draft"` leaves a draft in Postiz. `direct` schedules, or posts at once without `schedule_at`. The status is `processing` until Postiz reports the post; run the same command again to ask. It is not part of `--platforms all`, and a film sent directly to an account is not recognised when Postiz sends it to the same account. Tested with a fake server only.
 
 ## AI agents over MCP
 
@@ -353,7 +390,7 @@ FrameCraft has no graphical editor, no built-in speech engine and a much smaller
 
 ## Environment variables
 
-All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `FRAMECRAFT_STATE_DIR` (receipts and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FRAMECRAFT_STATE_DIR` (receipts and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
 
 ## Tests and safety
 

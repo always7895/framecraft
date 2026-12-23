@@ -53,6 +53,8 @@ framecraft autopilot --demo --out out/demo
 | `flow` | | 無紀錄 | 假傳輸層；Flow 沒有公開 API |
 | `youtube_shorts`、`tiktok`、`instagram_reels`、`x_video` | | 從未用真實帳號發布 | 4 個官方 API mock 測試通過 |
 | `bilibili`、`xiaohongshu_douyin` | | 上傳由你手動完成 | 2 個創作者離線發布包 |
+| `clip`、`reframe`、`beatsync`、`covers`、`analytics` | Ubuntu、Windows、macOS | Windows 11，程式產生的影片與聲音 | |
+| `postiz` | | 從未連過真實伺服器 | 假伺服器 |
 
 「CI 實跑」指 `.github/workflows/ci.yml` 每次推送會做的事，目前結果請看 Actions 分頁。
 
@@ -208,6 +210,26 @@ framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words
 framecraft subtitles words.json --out subtitles --size 1080x1920
 ```
 
+## 從一支片到多篇貼文
+
+v1.3.0 新增。除了發布以外，全部離線、純 CPU。
+
+```bash
+framecraft clip talk.mp4 --out clips --count 3 --seconds 30 --words words.json
+framecraft reframe clips/clip_01.mp4 --out vertical.mp4
+framecraft beatsync music.mp3 --out beats.json --brief brief.json --brief-out brief-synced.json
+framecraft covers vertical.mp4 --out covers --title "How light bends"
+framecraft analytics studio.csv --variant A=VIDEO_ID --variant B=VIDEO_ID --out numbers
+```
+
+- **`clip`** 每半秒依響度、語速、關鍵字、鏡頭切換評分，切出不重疊的最佳片段。`clips_report.json` 含 `start_s`、`end_s`、`score`、`reason`、`out_path`。沒有 `--words` 時只看聲音與畫面。`--keywords` 取代內建清單。分數只在同一支影片內排序，它不懂內容在說什麼。
+- **`reframe`** 跟隨單一人臉，找不到臉時跟隨動態。小幅晃動留在死區內，較大移動以移動平均跟上，換鏡頭則直接跳位。AAC 音軌原樣複製。手機拍攝的變動幀率或旋轉標記會先整理。
+- **`beatsync`** 輸出 `bpm`、`confidence` 與拍點。加 `--brief` 時，每個切點移到 `--max-shift`（0.25 秒）內最近的拍點，總片長不變。音樂必須與影片同時開始。
+- **`covers`** 輸出五張原尺寸 PNG，排除黑幀、空白、模糊，且彼此不相似。`--faces` 優先選有臉的畫面。把選中的 `at_s` 填進 `meta.json` 的 `cover_s`。
+- **`analytics`** 讀取 CSV 匯出檔與 YouTube Analytics JSON。A、B 只檢定觀眾比例類指標；每組低於 1000 次觀看一律判為 `INSUFFICIENT_SAMPLE`。匯出檔沒有的數字保持 `null`。
+
+以上工具都不預測觀看數。
+
 ## 一鍵發佈多平台
 
 ```bash
@@ -243,6 +265,21 @@ framecraft publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_
 - 平台可能限制新應用：TikTok 審核前只能發私人貼文，Google 可能把未驗證專案的上傳鎖為私人。
 - `~/.framecraft/receipts.json` 的收據防止重複發布：換資料夾、同一企劃同一變體重新編碼、兩個程序同時啟動都擋得住。`--force-republish` 可刻意重發。一個平台有多個帳號時，用 `FRAMECRAFT_YOUTUBE_ACCOUNT`、`FRAMECRAFT_TIKTOK_ACCOUNT`、`FRAMECRAFT_X_ACCOUNT` 命名。狀態 `unknown` 表示最後一個請求送出後斷線，請先到帳號確認。
 - **四個平台的 API 流程是依官方文件、以假伺服器測試，還沒有用真實帳號發布過。** 請先從私人或草稿開始。
+
+### Postiz
+
+`postiz` 把影片交給自架或雲端的 [Postiz](https://github.com/gitroomhq/postiz-app)，由它發到 20 多個網路。設定 `POSTIZ_API_URL`（`https://api.postiz.com/public/v1`，或 `https://你的主機/api/public/v1`）與 `POSTIZ_API_KEY`，並在 `meta.json` 指明頻道：
+
+```json
+"mode": "direct", "privacy": "public",
+"postiz": {"channels": [{"id": "頻道ID", "type": "youtube"}, {"id": "頻道ID", "type": "linkedin"}], "schedule_at": "2027-01-15T18:00:00+08:00"}
+```
+
+```bash
+framecraft publish --video film.mp4 --platforms postiz --meta meta.json --approve-publish
+```
+
+`"mode": "draft"` 只在 Postiz 留草稿；`direct` 會排程，沒寫 `schedule_at` 就立即發布。Postiz 回報貼出之前狀態為 `processing`，重跑同一指令即可查詢。`--platforms all` 不包含它；已直接發到某帳號的影片，再由 Postiz 發到同一帳號時不會被認出來。目前只以假伺服器測試。
 
 ## 給 AI 代理的 MCP
 
@@ -353,7 +390,7 @@ FrameCraft 沒有圖形編輯介面、沒有內建語音引擎，社群也小得
 
 ## 環境變數
 
-全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`FRAMECRAFT_STATE_DIR`（收據與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
+全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FRAMECRAFT_STATE_DIR`（收據與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
 
 ## 測試與安全
 

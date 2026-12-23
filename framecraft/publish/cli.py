@@ -1,4 +1,4 @@
-"""Check a film for six platforms, build an upload package, and send it only when you say so.
+"""Check a film for six platforms or Postiz, build an upload package, and send it only when you say so.
 
   framecraft publish --video FILM.mp4 --platforms youtube_shorts,tiktok --meta META.json                    dry run (default)
   framecraft publish --video FILM.mp4 --platforms youtube_shorts,tiktok --meta META.json --approve-publish  send
@@ -27,7 +27,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="framecraft publish", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", type=Path, required=True)
     ap.add_argument("--meta", type=Path, required=True, help="JSON: title, description, tags, language, privacy ...")
-    ap.add_argument("--platforms", default="all", help="all, or a comma list of " + ", ".join(PLATFORMS))
+    ap.add_argument("--platforms", default="all", help="all (without postiz), or a comma list of " + ", ".join(PLATFORMS))
     ap.add_argument("--out", type=Path, default=Path("out/publish"))
     how = ap.add_mutually_exclusive_group()
     how.add_argument("--dry-run", action="store_true", help="the default: check and package, send nothing")

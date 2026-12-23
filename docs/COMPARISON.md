@@ -22,7 +22,9 @@ Yes: part of the project. Partly: possible with limits, a plug-in or your own co
 | Hard gate on the finished film: frozen background, WCAG, loudness, mono | Yes | No | No | No | No | No | No |
 | Asset rights recorded and checked before posting | Yes, as declared by you | No | No | No | No | No | No |
 | Copy rules with red-team cases | Yes | No | No | No | No | No | No |
-| Posting to platforms | Yes, 4 APIs and 2 packages, approval needed; not yet used with a live account | No | No | **Yes, one click** | No | No | No |
+| Posting to platforms | Yes, 4 APIs, 2 packages and an optional Postiz bridge, approval needed; not yet used with a live account | No | No | **Yes, one click** | No | No | No |
+| Clips from a long film, 9:16 with a face kept in view, cuts on the beat | Yes: rules and measurements, no language model | Partly, custom nodes | Partly, your code | No | No | No | No |
+| Reading platform statistics, A against B | Yes, from exported files | No | No | No | No | No | No |
 | Community and examples | Small, new | **Very large** | **Large** | **Large** | Medium | **Large** | **Very large** |
 
 ### Which one to pick
@@ -57,7 +59,9 @@ One job format over cloud, local and code engines; one plan with a budget; frame
 | 成片硬閘：凍結背景、WCAG、響度、單聲道 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
 | 發布前記錄並檢查素材權利 | 是，依你的申報 | 否 | 否 | 否 | 否 | 否 | 否 |
 | 文案規則與紅隊案例 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
-| 發佈到平台 | 是，4 個 API 加 2 種上傳包，需核准；尚未用真實帳號發布過 | 否 | 否 | **是，一鍵** | 否 | 否 | 否 |
+| 發佈到平台 | 是，4 個 API、2 種上傳包，另可選用 Postiz 橋接，需核准；尚未用真實帳號發布過 | 否 | 否 | **是，一鍵** | 否 | 否 | 否 |
+| 長片切條、9:16 保留人臉、切點對拍 | 是：以規則與量測，不用語言模型 | 部分，自訂節點 | 部分，自己寫 | 否 | 否 | 否 | 否 |
+| 讀取平台數據、比較 A 與 B | 是，讀匯出檔 | 否 | 否 | 否 | 否 | 否 | 否 |
 | 社群與範例 | 小、剛起步 | **非常大** | **大** | **大** | 中 | **大** | **非常大** |
 
 ### 怎麼選
@@ -92,4 +96,5 @@ Platform limits used by `framecraft publish` / 發佈器採用的平台規格：
 - https://developers.tiktok.com/doc/content-posting-api-reference-direct-post
 - https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media
 - https://docs.x.com/x-api/media/quickstart/media-upload-chunked
+- https://docs.postiz.com/public-api
 - https://open.bilibili.com and https://open.douyin.com

@@ -18,12 +18,12 @@ import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
-from pydantic import Field, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 
 from framecraft import plugins
-from framecraft.backends.base import Strict
+from framecraft.backends.base import Quiet, Strict
 from framecraft.backends.comfy_remote import _NoRedirect
 from framecraft.media import atomic_write_json, probe, sha256_file
 from framecraft.schema.provenance import Provenance
@@ -50,7 +50,25 @@ class Chapter(Strict):
     text: str = Field(min_length=1)
 
 
-class Meta(Strict):
+class PostizChannel(Strict):
+    id: str = Field(pattern=r"^[\w-]{1,64}$")          # of the channel in Postiz
+    type: str = Field(pattern=r"^[a-z0-9-]{1,40}$")   # its network as Postiz calls it: youtube, tiktok, instagram, x, linkedin, threads ...
+    settings: dict[str, Any] = {}                     # more settings of that network, see the documents of Postiz
+
+
+class PostizTarget(Strict):
+    """Where the platform postiz sends the film."""
+    channels: tuple[PostizChannel, ...] = Field(min_length=1)
+    schedule_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def _once(self):
+        if len({c.id for c in self.channels}) != len(self.channels):
+            raise ValueError("a channel is listed twice")
+        return self
+
+
+class Meta(Quiet):
     """What goes next to the film. Safe defaults: private, draft."""
     title: str = Field(min_length=1)
     description: str = ""
@@ -66,6 +84,8 @@ class Meta(Strict):
     made_for_kids: bool = False
     paid_partnership: bool = False
     own_brand: bool = False
+    postiz: PostizTarget | None = None  # only for the platform postiz
+    NEW: ClassVar[frozenset[str]] = frozenset({"postiz"})
 
     @model_validator(mode="after")
     def _known(self):
@@ -119,8 +139,9 @@ def facts(video) -> dict:
 
 
 def https(method: str, url: str, headers: dict[str, str], body: bytes | None = None) -> tuple[int, dict[str, str], bytes]:
-    """The only function here that touches the network. https only, no redirects."""
-    if not url.startswith("https://"):
+    """The only function here that touches the network. https only, no redirects. Plain http is for a server on this machine, such as a Postiz of your own."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")):
         raise PublishError("only https addresses are allowed")
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
@@ -143,6 +164,7 @@ class SocialPublisher(ABC):
     max_bytes: int = 512 * 1024**2
     fps: tuple[float, float] = (23, 60)
     public_only = False             # the API has no private or draft option
+    in_all = True                   # part of "all"; False for a bridge that reaches the same accounts again
     hosts: tuple[str, ...] = ()     # the token and the film go to these hosts only
     account_env = ""                # variable that names the account in receipts
     refresh = "not supported: replace the token by hand when it expires"
