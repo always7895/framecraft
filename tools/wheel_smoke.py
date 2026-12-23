@@ -53,7 +53,7 @@ def smoke(work: Path) -> dict:
     doctor = json.loads(run("framecraft", "doctor", "--json"))
     run("framecraft-studio", "backends")
     first, second = (json.loads(run("framecraft", "skills", "install", "--dest", "skills")) for _ in range(2))
-    if len(first["installed"]) != 5 or first["skipped"] or second != {"installed": [], "skipped": first["installed"]}:
+    if len(first["installed"]) != 7 or first["skipped"] or second != {"installed": [], "skipped": first["installed"]}:
         raise RuntimeError(f"skills of the wheel: {first}, then {second}")
     run("framecraft", "autopilot", "--demo", "--out", "demo")
     report = json.loads((away / "demo/report.json").read_text(encoding="utf-8"))

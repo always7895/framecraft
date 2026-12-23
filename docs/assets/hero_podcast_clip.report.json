@@ -1,0 +1,444 @@
+{
+ "schema_version": 1,
+ "brief": "podcast-clip",
+ "status": "HOLD",
+ "error_code": "",
+ "variants": "A",
+ "took_s": 61.32,
+ "stages": [
+  {
+   "stage": 0,
+   "name": "timing",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.56,
+   "fps": 24,
+   "frames": 144,
+   "variants": {
+    "A": {
+     "hook-a": [
+      0,
+      41
+     ],
+     "shot-02": [
+      42,
+      101
+     ],
+     "shot-03": [
+      102,
+      143
+     ]
+    }
+   },
+   "voice": {
+    "line-1": {
+     "provider": "prerecorded",
+     "timing_source": "script_estimated",
+     "note": "faster-whisper is not installed"
+    },
+    "line-2": {
+     "provider": "prerecorded",
+     "timing_source": "script_estimated",
+     "note": "faster-whisper is not installed"
+    },
+    "line-3": {
+     "provider": "prerecorded",
+     "timing_source": "script_estimated",
+     "note": "faster-whisper is not installed"
+    }
+   }
+  },
+  {
+   "stage": 0,
+   "name": "routing",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.01,
+   "engines": {
+    "hook-a": "procedural",
+    "shot-02": "procedural",
+    "shot-03": "procedural"
+   }
+  },
+  {
+   "stage": 1,
+   "name": "storyboard",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "shots": 3,
+   "frames": 144,
+   "hooks": {
+    "A": "Rule 1"
+   }
+  },
+  {
+   "stage": 2,
+   "name": "schedule",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "credits": 0,
+   "budget": 0,
+   "estimated_s": 45.0,
+   "critical_path_s": 45.0,
+   "critical_path": [
+    "hook-a",
+    "film.assembly",
+    "film.gates",
+    "film.package"
+   ],
+   "note": "Durations are planning values, not measurements."
+  },
+  {
+   "stage": 3,
+   "name": "shots",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 13.62,
+   "engines": {
+    "hook-a": "procedural",
+    "shot-02": "procedural",
+    "shot-03": "procedural"
+   },
+   "rendered": [
+    "hook-a",
+    "shot-02",
+    "shot-03"
+   ],
+   "waiting": {},
+   "converted": []
+  },
+  {
+   "stage": 4,
+   "name": "look",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "backings": [
+    "outline"
+   ],
+   "text_motion": [
+    "rise"
+   ],
+   "transitions": [
+    "cut",
+    "dissolve",
+    "slide"
+   ]
+  },
+  {
+   "stage": 5,
+   "name": "sound",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 2.03,
+   "source": "synthesized placeholder score",
+   "sync_evidence": "by_construction",
+   "films": {
+    "A": {
+     "file": "master_A.wav",
+     "lufs": -14.1,
+     "true_peak": -2.6,
+     "gain_db": 4.5,
+     "target_lufs": -14.0,
+     "voice": "voiceover_A.wav",
+     "voice_gain_db": -5.57,
+     "voiced_s": 2.85,
+     "ducked_db": 6.91
+    }
+   }
+  },
+  {
+   "stage": 6,
+   "name": "quality gates",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 43.95,
+   "films": {
+    "A": {
+     "film": "film_A.mp4",
+     "sha256": "182ef61ebcedae0aabdb8c01b8d2f1fdc7cd8fa2070d008551f351ff212caad2",
+     "cards": [
+      {
+       "text": "Rule 1",
+       "contrast": 21.0,
+       "backing": 1.0,
+       "style": "outline"
+      },
+      {
+       "text": "Rule 2",
+       "contrast": 21.0,
+       "backing": 1.0,
+       "style": "outline"
+      },
+      {
+       "text": "Rule 3",
+       "contrast": 21.0,
+       "backing": 1.0,
+       "style": "outline"
+      },
+      {
+       "text": "Start in the middle.",
+       "contrast": 14.17,
+       "backing": 1.0,
+       "style": "outline",
+       "mode": "karaoke",
+       "captions": 1
+      },
+      {
+       "text": "Say one thing, and show it.",
+       "contrast": 14.17,
+       "backing": 1.0,
+       "style": "outline",
+       "mode": "karaoke",
+       "captions": 1
+      },
+      {
+       "text": "Then stop.",
+       "contrast": 14.17,
+       "backing": 1.0,
+       "style": "outline",
+       "mode": "karaoke",
+       "captions": 1
+      }
+     ],
+     "technical": {
+      "video": "film_A.mp4",
+      "width": 1080,
+      "height": 1920,
+      "fps": "24/1",
+      "cfr": true,
+      "frames": 144,
+      "channels": 2,
+      "codec": "h264",
+      "pix_fmt": "yuv420p",
+      "audio_codec": "aac",
+      "sample_rate": 48000,
+      "static": [],
+      "frozen_background": [],
+      "black": [],
+      "duplicates": [],
+      "flash": {
+       "most_in_one_second": 2.5,
+       "red": 0.0,
+       "limit": 3,
+       "fails": []
+      },
+      "loudness": {
+       "lufs": -14.1,
+       "true_peak": -2.6
+      },
+      "mono": {
+       "lufs": -17.1,
+       "true_peak": -3.4
+      },
+      "mono_loss_lu": -0.01,
+      "fails": [],
+      "warnings": [],
+      "verdict": "PASS"
+     },
+     "structure": {
+      "video": "film_A.mp4",
+      "frames": 144,
+      "fps": 24.0,
+      "cut_source": "timeline",
+      "hook": {
+       "frames": 48,
+       "density": 1.0,
+       "first_motion_s": 0.0,
+       "mean_motion": 15.41,
+       "cuts": 1
+      },
+      "static": [],
+      "rhythm": {
+       "shots": 3,
+       "lengths_s": [
+        1.75,
+        2.5,
+        1.75
+       ],
+       "cv": 0.177,
+       "curve": [
+        0.57,
+        0.4,
+        0.57
+       ]
+      },
+      "sync": {
+       "cuts": 2,
+       "onsets": 9,
+       "score": 1.0,
+       "chance": 0.299,
+       "lift": 0.701,
+       "missed": [],
+       "sync_evidence": "by_construction"
+      },
+      "contrast": {
+       "top": 20.4,
+       "center": null,
+       "bottom": 13.55,
+       "karaoke_text": 19.48,
+       "karaoke_highlight": 13.55,
+       "karaoke_pop": 13.55
+      },
+      "fails": [],
+      "warnings": [
+       "sync by construction: the sound was synthesized from these cuts, so a good score says nothing about the edit"
+      ],
+      "unmeasured": [],
+      "verdict": "PASS",
+      "forecast": {
+       "status": "UNVERIFIED",
+       "views": null,
+       "retention": null,
+       "note": "Structure only. Views and retention are unknown until measured on a live audience."
+      }
+     },
+     "opening": {
+      "black": [],
+      "text_s": 0.083,
+      "density": [
+       {
+        "text": "Rule 1",
+        "cjk_per_s": 0.0,
+        "latin_per_s": 1.26
+       },
+       {
+        "text": "Rule 2",
+        "cjk_per_s": 0.0,
+        "latin_per_s": 0.86
+       },
+       {
+        "text": "Start in the middle. 從中間開始。",
+        "cjk_per_s": 3.64,
+        "latin_per_s": 2.91
+       },
+       {
+        "text": "Say one thing, and show it. 一次只講一件事，並且拍出來。",
+        "cjk_per_s": 7.38,
+        "latin_per_s": 3.69
+       }
+      ],
+      "opening_db": -8.1,
+      "fails": [],
+      "warnings": [],
+      "unmeasured": [
+       "HOOK_VOICE_LATE: the word times are estimated from the script"
+      ],
+      "verdict": "PASS",
+      "limits": "UNVERIFIED",
+      "forecast": {
+       "status": "UNVERIFIED",
+       "views": null,
+       "retention": null,
+       "note": "Structure only. Views and retention are unknown until measured on a live audience."
+      }
+     },
+     "fails": [],
+     "warnings": [
+      "sync by construction: the sound was synthesized from these cuts, so a good score says nothing about the edit"
+     ]
+    }
+   }
+  },
+  {
+   "stage": 7,
+   "name": "rules",
+   "status": "PASS",
+   "error_code": "",
+   "detail": "",
+   "took_s": 0.0,
+   "suite": "general_creative",
+   "findings": [],
+   "red_team": {
+    "PASS": 23,
+    "FAIL": 0,
+    "KNOWN_GAP": 5
+   },
+   "note": "No match is not legal approval."
+  },
+  {
+   "stage": 8,
+   "name": "publish",
+   "status": "HOLD",
+   "error_code": "",
+   "detail": "",
+   "took_s": 1.14,
+   "variant": "A",
+   "platforms": [
+    {
+     "platform": "youtube_shorts",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "tiktok",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "instagram_reels",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "x_video",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "bilibili",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": []
+    },
+    {
+     "platform": "xiaohongshu_douyin",
+     "status": "dry_run",
+     "detail": "nothing was sent",
+     "post_id": "",
+     "remote_id": "",
+     "errors": [],
+     "warnings": [
+      "title: 28, limit 20 characters"
+     ]
+    }
+   ],
+   "note": "Nothing was sent. Watch the film, then run again with --approve-publish."
+  }
+ ],
+ "forecast": {
+  "status": "UNVERIFIED",
+  "views": null,
+  "retention": null,
+  "note": "Structure only. Views and retention are unknown until measured on a live audience."
+ }
+}

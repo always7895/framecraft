@@ -1,0 +1,121 @@
+{
+ "id": "tech-kinetic",
+ "width": 1080,
+ "height": 1920,
+ "seed": 23,
+ "meta": {
+  "title": "Words that move",
+  "description": "Captions, cuts and light, all drawn by code.",
+  "tags": [
+   "kinetic typography",
+   "motion graphics",
+   "creative coding"
+  ],
+  "language": "en",
+  "cover_s": 0.6,
+  "made_with_ai": false
+ },
+ "hooks": [
+  {
+   "picture": "Ribbons of light drift and cross",
+   "cause": "Each ribbon follows its own wave",
+   "seconds": 1.5,
+   "params": {
+    "effect": "ribbons",
+    "dark": "#071018",
+    "mid": "#2F6FED",
+    "light": "#B8E1FF",
+    "speed": 2.2
+   }
+  }
+ ],
+ "shots": [
+  {
+   "picture": "Bright lines cross a dark pool floor",
+   "cause": "Surface waves focus the light",
+   "seconds": 2.0,
+   "params": {
+    "effect": "caustics",
+    "dark": "#04202B",
+    "mid": "#0E7C86",
+    "light": "#D6FFF2",
+    "speed": 2.0
+   },
+   "transition": {
+    "kind": "zoom",
+    "frames": 7
+   }
+  },
+  {
+   "picture": "Points of light orbit and connect",
+   "cause": "Points link when they come close",
+   "seconds": 1.0,
+   "params": {
+    "effect": "network",
+    "dark": "#071018",
+    "mid": "#2F6FED",
+    "light": "#B8E1FF",
+    "speed": 2.4
+   },
+   "transition": {
+    "kind": "slide",
+    "frames": 6
+   }
+  },
+  {
+   "picture": "Ribbons of warm light cross",
+   "cause": "Each ribbon follows its own wave",
+   "seconds": 1.5,
+   "params": {
+    "effect": "ribbons",
+    "dark": "#140A1F",
+    "mid": "#B0305C",
+    "light": "#FFC58A",
+    "speed": 1.8
+   },
+   "transition": {
+    "kind": "flash",
+    "frames": 6
+   }
+  }
+ ],
+ "voiceover": {
+  "segments": [
+   {
+    "id": "one",
+    "start_s": 0.0,
+    "end_s": 1.45,
+    "text": "Every word lands",
+    "second_line": "每個字都到位",
+    "provider": "silent",
+    "speed": 0.75
+   },
+   {
+    "id": "two",
+    "start_s": 1.5,
+    "end_s": 3.45,
+    "text": "on its own frame",
+    "second_line": "落在自己的那一格",
+    "provider": "silent",
+    "speed": 0.75
+   },
+   {
+    "id": "three",
+    "start_s": 3.5,
+    "end_s": 5.9,
+    "text": "and you can read it",
+    "second_line": "而且看得清楚",
+    "provider": "silent",
+    "speed": 0.65
+   }
+  ],
+  "captions": {
+   "preset": "bold_pop",
+   "position": "center",
+   "size": 0.13
+  }
+ },
+ "look": {
+  "lut": "cool_tech"
+ }
+}

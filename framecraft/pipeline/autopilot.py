@@ -36,11 +36,13 @@ from framecraft.backends.flow import FlowPolicy
 from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, model, native, ready
 from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, sha256_file, sha256_json
 from framecraft.orchestration.cpm_dag import Task, critical_path, index, schedule, verify_schedule
-from framecraft.post import audio_master, subtitles
-from framecraft.post.master_assembler import Card, Cut, Timeline, assemble
+from framecraft.post import audio_master, compose, subtitles
+from framecraft.post.grade import Look
+from framecraft.post.master_assembler import Backing, Card, Cut, Timeline, assemble
+from framecraft.post.transitions import Transition
 from framecraft.publish import Meta, publish_all
 from framecraft.publish.platforms import pick
-from framecraft.qa import declarative_eval, structure_gate, visual_report, vqa_gate
+from framecraft.qa import declarative_eval, hook_gate, structure_gate, visual_report, vqa_gate
 from framecraft.schema.drama_bible import EpisodeSpec, SeriesBible, ShotSpec, check_series
 from framecraft.schema.provenance import Asset, IntendedUse, Provenance, Rights, combined
 from framecraft.sources import stock
@@ -78,11 +80,13 @@ class BriefShot(Quiet):
     camera: Literal["locked", "moving"] = "moving"  # locked: tripod or slide, a still background is only a warning
     card: str = ""
     card_position: Literal["top", "center", "bottom"] = "bottom"
-    card_style: Literal["box", "edge_band", "clean_shadow"] = "edge_band"
+    card_style: Backing = "edge_band"
     card_motion: Literal["none", "rise"] = "rise"
+    card_size: float | None = Field(default=None, ge=0.03, le=0.2)  # share of the short side; 0.085 for a hook and 0.07 for the others when left out
     enter: Literal["cut", "punch", "dip"] = "cut"
+    transition: Transition | None = None  # instead of enter. dissolve and slide ask the shot before for a longer clip
     estimate_s: float | None = Field(default=None, gt=0)
-    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query"})
+    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size"})
 
     @model_validator(mode="after")
     def _engine(self):
@@ -93,6 +97,8 @@ class BriefShot(Quiet):
             raise ValueError("stock_query finds the clip, so source and another engine do not apply")
         if any(x and x.in_s for x in (self.start, self.end)):
             raise ValueError("in_s is for clips, not for keyframes")
+        if self.transition and self.enter != "cut":
+            raise ValueError("give enter or transition, not both")
         return self
 
     def asset_ids(self) -> dict[str, str]:
@@ -119,13 +125,19 @@ class Brief(Quiet, Versioned):
     intended_use: IntendedUse = "commercial"  # commercial films are not published while the rights of any asset are unknown
     assets: tuple[Rights, ...] = ()  # what you declare about clips, keyframes and sound
     voiceover: Voiceover | None = None  # narration; audio, or the placeholder score, then becomes the music under it
-    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover"})
+    look: Look | None = None  # colour table and grain of the whole film
+    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover", "look"})
 
     @model_validator(mode="after")
     def _check(self):
         lengths = {round(h.seconds * self.fps) for h in self.hooks}
         if len(lengths) != 1:
             raise ValueError("both hooks need the same length, or the A/B test compares two things at once")
+        for s in (*self.hooks, *self.shots):
+            if s.transition and s.transition.frames > max(1, round(s.seconds * self.fps)):
+                raise ValueError(f"the {s.transition.kind} into {s.picture!r} is longer than the shot")
+        if any(h.transition and h.transition.handle for h in self.hooks):
+            raise ValueError("a hook opens the film, so there is nothing to dissolve or slide from")
         pick(list(self.platforms))
         if self.audio and self.audio.in_s:
             raise ValueError("in_s is for clips, not for the mix")
@@ -191,6 +203,7 @@ class Autopilot:
         self.stages: list[Stage] = []
         self.engine: dict[str, str] = {}
         self.jobs: dict[str, JobSpec] = {}
+        self.handles: dict[str, int] = {}  # frames that a clip needs behind its cut, for the dissolve or slide of the next shot
         self.twin: dict[str, str] = {}   # hook B when it shows the same picture as hook A: rendered and paid for once
         self.media: dict[str, Path] = {}  # shot: the clip that goes into the film
         self.sources = {k: s.source for k, s in self.shots.items() if s.source}  # finished clips; route() adds the stock footage
@@ -202,6 +215,9 @@ class Autopilot:
         self.timing = resolve_timing(self.b, self.variants)
         self.frames = {s.id: s.frames for t in self.timing.values() for s in t.shots}
         self.total = next(iter(self.timing.values())).total_frames  # hooks have the same length, so all variants do
+        # a dissolve or slide shows the shot before for longer; only those shots get a longer clip
+        after = {a.id: self.shots[b.id].transition for t in self.timing.values() for a, b in zip(t.shots, t.shots[1:])}
+        self.handles = {k: t.handle for k, t in after.items() if t and t.handle}
         row = {"status": Status.PASS, "fps": self.b.fps, "frames": self.total, "variants": {v: {s.id: [s.first, s.last] for s in t.shots} for v, t in self.timing.items()}}
         if any(t.voice for t in self.timing.values()):
             try:
@@ -209,6 +225,10 @@ class Autopilot:
             except BackendError as e:
                 return row | {"status": Status.FAIL, "error_code": ErrorCode.ENGINE_UNAVAILABLE, "detail": str(e)}
         return row
+
+    def need(self, k: str) -> int:
+        """Length of the clip of a shot."""
+        return self.frames[k] + self.handles.get(k, 0)
 
     def speak(self) -> dict:
         """Narration, its words and subtitle files for every film. Done first: a text that is too long shows before a shot is rendered or paid for."""
@@ -263,7 +283,7 @@ class Autopilot:
         """The job of a shot as this engine can deliver it. Its clip is cut and converted to the film afterwards."""
         s = self.shots[k]
         frames = {"frames": StartEndFrameSpec.lock(s.start.path, s.end.path if s.end else None)} if s.start else {}
-        count, fps = native(engine, s.kind, s.params, self.frames[k], self.b.fps)
+        count, fps = native(engine, s.kind, s.params, self.need(k), self.b.fps)
         place = next((i for i, x in enumerate(self.b.shots, 1) if x.id == k), 0)  # all hooks share one seed
         return JobSpec(**{"id": k, "project": self.b.id, "kind": s.kind, "prompt": f"{s.picture}. Motion: {s.cause}. {self.b.scene}", "width": self.b.width,
                           "height": self.b.height, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": s.params, **frames, **s.job})
@@ -277,7 +297,8 @@ class Autopilot:
             if a and a.id in self.stock and s is self.hooks.get("B") and s.stock_query == a.stock_query:
                 self.stock[k] = self.stock[a.id]
             else:
-                self.stock[k] = stock.fetch(s.stock_query, self.frames[k] / self.b.fps, self.b.width, self.b.height, used={c.rights["source_url"] for c in self.stock.values()})
+                self.stock[k] = stock.fetch(s.stock_query, self.need(k) / self.b.fps, self.b.width, self.b.height,
+                                            used={c.rights["source_url"] for c in self.stock.values()})
             self.sources[k] = self.stock[k].source
 
     def route(self) -> dict:
@@ -323,7 +344,7 @@ class Autopilot:
         row = {"status": Status.PASS, "shots": len(self.b.shots) + 1, "frames": self.total, "hooks": {v: h.card or h.picture for v, h in self.hooks.items()}}
         if len(self.hooks) == 2:
             a, b = self.hooks.values()
-            changed = [k for k in ("picture", "card", "card_position", "card_style", "enter") if getattr(a, k) != getattr(b, k)]
+            changed = [k for k in BriefShot.model_fields if k not in ("id", "estimate_s") and getattr(a, k) != getattr(b, k)]
             row |= {"hook_differs_in": changed, "note": "" if len(changed) == 1 else "The hooks differ in more than one way, so a test shows which film wins, not why."}
         return row
 
@@ -410,12 +431,12 @@ class Autopilot:
         if self.engine[k] != SOURCE and BACKENDS[self.engine[k]].free:
             return src
         out, mark = (self.out / "clips" / f"{k}.fit{x}" for x in (".mp4", ".json"))
-        want = {"source": sha256_file(src), "in_s": start, "size": [self.b.width, self.b.height], "fps": self.b.fps, "frames": self.frames[k]}
+        want = {"source": sha256_file(src), "in_s": start, "size": [self.b.width, self.b.height], "fps": self.b.fps, "frames": self.need(k)}
         if color := missing_colors(src):  # only then a key of its own: conversions of labelled clips are kept
             want["assumed_color"] = color
         old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
         if not out.is_file() or old != want | {"clip": sha256_file(out)}:
-            conform(src, out, self.b.width, self.b.height, self.b.fps, self.frames[k], want["in_s"])
+            conform(src, out, self.b.width, self.b.height, self.b.fps, self.need(k), want["in_s"], hold=k not in self.handles)
             atomic_write_json(mark, want | {"clip": sha256_file(out)})
         return out
 
@@ -424,24 +445,26 @@ class Autopilot:
         cuts, cards = [], []
         for t in self.timing[variant].shots:
             s, n = self.shots[t.id], t.frames
-            cuts.append(Cut(id=t.id, first=t.first, last=t.last, source=self.media.get(t.id, self.clip(t.id)), enter=s.enter, camera=s.camera))
+            cuts.append(Cut(id=t.id, first=t.first, last=t.last, source=self.media.get(t.id, self.clip(t.id)), enter=s.enter, transition=s.transition, camera=s.camera))
             if s.card:
                 inset = min(2, n // 8)
                 cards.append(Card(text=s.card, first=t.first + inset, last=t.last - inset, position=s.card_position, backing=s.card_style,
-                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=0.085 if s is self.hooks[variant] else 0.07))
+                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=s.card_size or (0.085 if s is self.hooks[variant] else 0.07)))
         voice = self.timing[variant].voice
         if voice and (look := self.b.voiceover.captions):
             cards += [Card(mode="karaoke", words=self.words(variant), first=round(x.start_s * self.b.fps), last=max(round(x.start_s * self.b.fps), round(x.end_s * self.b.fps) - 1),
-                           **look.model_dump()) for x in voice]
-        return Timeline(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total, cuts=tuple(cuts), cards=tuple(cards), audio=audio,
+                           second_line=self.voices[x.id].second_line, **look.model_dump()) for x in voice]
+        return Timeline(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total, cuts=tuple(cuts), cards=tuple(cards), audio=audio, look=self.b.look,
                         audio_loop=bool(self.b.audio and self.b.audio_loop and not voice), sync_evidence="measured" if self.b.audio else "by_construction")
 
     def look(self) -> dict:
         used = list(self.shots.values())
+        if self.b.look and (errors := self.b.look.errors()):
+            raise ValueError("; ".join(errors))
         for v in self.variants:
             self.timeline(v, None)  # raises when a card does not fit its shot
         return {"status": Status.PASS, "backings": sorted({s.card_style for s in used if s.card}),
-                "text_motion": sorted({s.card_motion for s in used if s.card}), "transitions": sorted({s.enter for s in used})}
+                "text_motion": sorted({s.card_motion for s in used if s.card}), "transitions": sorted({s.transition.kind if s.transition else s.enter for s in used})}
 
     # ---------- 5 ----------
     def wav(self, variant: str) -> Path:
@@ -485,9 +508,10 @@ class Autopilot:
             with ThreadPoolExecutor(at_once) as both:
                 first, second = both.submit(vqa_gate.run_gate, film, limits, None, tl), both.submit(structure_gate.run_gate, film, policy, tl)
                 tech, kept = first.result(), second.result()
+            opening = hook_gate.run_gate(film, tl, self.words(v) if self.timing[v].voice else None)
             visual_report.draw(film, tech, kept, self.out / f"report_{v}.png", title=f"{self.b.meta.title} [{v}]", limits=limits)
-            return v, {"film": film.name, "sha256": made["sha256"], "cards": made["cards"], "technical": tech, "structure": kept,
-                       "fails": [*tech["fails"], *kept["fails"]], "warnings": [*tech["warnings"], *kept["warnings"]]}
+            return v, {"film": film.name, "sha256": made["sha256"], "cards": made["cards"], "technical": tech, "structure": kept, "opening": opening,
+                       "fails": [*tech["fails"], *kept["fails"], *opening["fails"]], "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"]]}
 
         with ThreadPoolExecutor(at_once) as pool:
             films = dict(pool.map(one, self.variants))
@@ -502,7 +526,7 @@ class Autopilot:
             m = self.b.meta.on(name)
             texts = {name: m.caption()} | {f"{name} {k}": m.model_copy(update=x.model_dump(exclude_none=True)).caption() for k, x in m.localizations.items()}
             found += [{"where": w, "rule": r, "detail": hit, "severity": "error"} for w, t in texts.items() for r, hit in self.suite.errors(t).items()]
-        texts = {f"narration {x.id}": self.voices[x.id].text for t in self.timing.values() for x in t.voice}
+        texts = {f"narration {x.id}": f"{self.voices[x.id].text}\n{self.voices[x.id].second_line}".strip() for t in self.timing.values() for x in t.voice}
         found += [{"where": w, "rule": r, "detail": hit, "severity": "error"} for w, t in texts.items() for r, hit in self.suite.errors(t).items()]
         team = declarative_eval.run(self.suite)["counts"]
         errors = [f for f in found if f["severity"] == "error"]
@@ -533,7 +557,7 @@ class Autopilot:
             if c := self.stock.get(k):
                 return add(names["clip"], path, "clip", "provided", rights=c.rights, provider=c.provider, caveat=c.caveat)
             if engine == SOURCE:
-                return add(names["clip"], path, "clip", "provided")
+                return add(names["clip"], path, "clip", "provided", motion_evidence=compose.evidence(path))
             parents = [add(names[x], ref.path, "keyframe", "provided") for x, ref in (("start", s.start), ("end", s.end)) if ref]
             job = self.jobs[k]
             glb = job.params.get("subject", {}).get("glb") if engine == "threejs" else job.params.get("model_glb") and self.out / "clips" / k / job.params["model_glb"]

@@ -6,10 +6,14 @@
   framecraft submit BACKEND JOB.json --out DIR      render, or write the Colab bundle
   framecraft assemble TIMELINE.json --out FILM.mp4  frame-exact master with measured text contrast
       --voice VOICE.wav --words words.json          narration over the timeline's audio, and karaoke captions
+      --caption-style bold_pop                      outlined captions whose spoken word pops up
   framecraft subtitles words.json --out DIR         .srt and .ass files
   framecraft autopilot BRIEF.json --out DIR         brief to publishing package, all gates; --demo runs offline
   framecraft autopilot --topic "SUBJECT" --out DIR  the same from a subject, planned by the language model you set up
   framecraft publish --video FILM.mp4 --platforms A,B --meta META.json   checks and package; sends only with --approve-publish
+  framecraft hooks BRIEF.json --axes AXES.json --out DIR   one brief per hook variant, each against the same control
+  framecraft hook-gate FILM.mp4 --timeline T.json   what the first 3 seconds show and say
+  framecraft compose pip | split A B --out CLIP.mp4   two pictures in one, as a clip for a timeline
   framecraft clip FILM.mp4 --out DIR                the most promising parts of a long film, as files
   framecraft reframe FILM.mp4 --out VERTICAL.mp4    wide to 9:16, following one face
   framecraft beatsync MUSIC [--brief B --brief-out C]  find beats and move cuts onto them
@@ -35,7 +39,8 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "llm": "backends.local_llm_router", "copy": "qa.declarative_eval", "vqa": "qa.vqa_gate", "structure": "qa.structure_gate",
          "retention": "qa.viral_retention_gate", "doctor": "doctor", "publish": "publish.cli", "autopilot": "pipeline.autopilot",
          "subtitles": "post.subtitles", "mcp": "mcp_server", "clip": "clip.clipper", "reframe": "clip.reframe",
-         "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest", "skills": "skills"}
+         "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest", "skills": "skills",
+         "hooks": "planner.hooks", "hook-gate": "qa.hook_gate", "compose": "post.compose"}
 
 
 def main(argv=None) -> int:
@@ -69,6 +74,7 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--voice", type=Path, help="narration, at most as long as the film; the audio of the timeline becomes the music under it")
     p.add_argument("--words", type=Path, help="words.json: burn karaoke captions into the bottom of the picture")
+    p.add_argument("--caption-style", choices=("bold_pop",), help="look of the captions from --words")
     memory.add_option(p)
     a = ap.parse_args(argv)
     try:
@@ -79,8 +85,10 @@ def main(argv=None) -> int:
         elif a.cmd == "assemble":
             from framecraft.post.master_assembler import Timeline, assemble, narrated
             memory.use(a.memory_profile)
+            if a.caption_style and not a.words:
+                raise ValueError("--caption-style needs --words")
             tl = Timeline.model_validate_json(a.timeline.read_bytes())
-            tl, sound = narrated(tl, a.out, a.voice, a.words) if a.voice or a.words else (tl, {})
+            tl, sound = narrated(tl, a.out, a.voice, a.words, a.caption_style and {"preset": a.caption_style}) if a.voice or a.words else (tl, {})
             r = assemble(tl, a.out) | sound
         else:
             r = getattr(backend(a.backend, a.out), a.cmd)(JobSpec.model_validate_json(a.job.read_bytes())).model_dump(mode="json")

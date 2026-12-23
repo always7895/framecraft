@@ -1,0 +1,135 @@
+{
+ "id": "podcast-clip",
+ "width": 1080,
+ "height": 1920,
+ "seed": 5,
+ "meta": {
+  "title": "Three rules for a short clip",
+  "description": "A spoken clip with captions in two languages. The voice is made by a program.",
+  "tags": [
+   "podcast",
+   "captions",
+   "editing"
+  ],
+  "language": "en",
+  "cover_s": 0.6,
+  "made_with_ai": false
+ },
+ "hooks": [
+  {
+   "picture": "Warm ribbons swing like a sound wave",
+   "cause": "Each ribbon follows its own wave",
+   "seconds": 1.75,
+   "params": {
+    "effect": "ribbons",
+    "dark": "#140A1F",
+    "mid": "#B0305C",
+    "light": "#FFC58A",
+    "speed": 1.8
+   },
+   "card": "Rule 1",
+   "card_position": "top",
+   "card_style": "outline"
+  }
+ ],
+ "shots": [
+  {
+   "picture": "Light folds around a bright core",
+   "cause": "Slow turbulence carries the glow",
+   "seconds": 2.5,
+   "params": {
+    "effect": "nebula",
+    "dark": "#12100C",
+    "mid": "#8A6A3F",
+    "light": "#FFE9C2",
+    "speed": 2.2
+   },
+   "card": "Rule 2",
+   "card_position": "top",
+   "card_style": "outline",
+   "transition": {
+    "kind": "slide",
+    "frames": 7
+   }
+  },
+  {
+   "picture": "Warm ribbons cross and part",
+   "cause": "Each ribbon follows its own wave",
+   "seconds": 1.75,
+   "params": {
+    "effect": "ribbons",
+    "dark": "#12100C",
+    "mid": "#8A6A3F",
+    "light": "#FFE9C2",
+    "speed": 1.6
+   },
+   "card": "Rule 3",
+   "card_position": "top",
+   "card_style": "outline",
+   "transition": {
+    "kind": "dissolve",
+    "frames": 6
+   }
+  }
+ ],
+ "voiceover": {
+  "segments": [
+   {
+    "id": "line-1",
+    "start_s": 0.1,
+    "end_s": 1.75,
+    "text": "Start in the middle.",
+    "second_line": "從中間開始。",
+    "audio_path": "examples/templates/podcast_clip/voice_1.flac"
+   },
+   {
+    "id": "line-2",
+    "start_s": 1.9,
+    "end_s": 4.2,
+    "text": "Say one thing, and show it.",
+    "second_line": "一次只講一件事，並且拍出來。",
+    "audio_path": "examples/templates/podcast_clip/voice_2.flac"
+   },
+   {
+    "id": "line-3",
+    "start_s": 4.45,
+    "end_s": 5.9,
+    "text": "Then stop.",
+    "second_line": "然後停。",
+    "audio_path": "examples/templates/podcast_clip/voice_3.flac"
+   }
+  ],
+  "captions": {
+   "preset": "bold_pop",
+   "size": 0.1,
+   "highlight_color": "#6BE4FF"
+  }
+ },
+ "assets": [
+  {
+   "asset_id": "voice-line-1",
+   "creator": "FrameCraft Contributors",
+   "license_id": "CC0-1.0",
+   "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "commercial_use": "allowed"
+  },
+  {
+   "asset_id": "voice-line-2",
+   "creator": "FrameCraft Contributors",
+   "license_id": "CC0-1.0",
+   "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "commercial_use": "allowed"
+  },
+  {
+   "asset_id": "voice-line-3",
+   "creator": "FrameCraft Contributors",
+   "license_id": "CC0-1.0",
+   "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "commercial_use": "allowed"
+  }
+ ],
+ "look": {
+  "lut": "warm_film",
+  "grain": 1.0
+ }
+}

@@ -25,6 +25,9 @@
 | `youtube_shorts`, `tiktok`, `instagram_reels`, `x_video` | | never used with a live account | 4 official APIs, mock tests pass |
 | `bilibili`, `xiaohongshu_douyin` | | upload is your own manual step | 2 offline packages for creators |
 | `clip`, `reframe`, `beatsync`, `covers`, `analytics` | Ubuntu, Windows, macOS | Windows 11, generated films and sound | |
+| `transition`, `look`, `bold_pop`, `FLASH_LIMIT`, `hook-gate`, `hooks`, `compose` | Ubuntu, Windows, macOS; new in v1.4.0, no run on record yet | Windows 11, generated films, FFmpeg 9.0 | |
+| `examples/templates/` and the films of the README | Briefs are checked, not rendered | Windows 11: all three pass every gate, reports in `docs/assets/` | |
+| `.cube` files of other makers | | not recorded | Tables written by the tests |
 | `postiz` | | Never used with a real server | Fake server |
 
 "Run in CI" describes what `.github/workflows/ci.yml` does on every push. See the Actions tab for the current result.
@@ -54,6 +57,9 @@
 | `youtube_shorts`、`tiktok`、`instagram_reels`、`x_video` | | 從未用真實帳號發布 | 4 個官方 API mock 測試通過 |
 | `bilibili`、`xiaohongshu_douyin` | | 上傳由你手動完成 | 2 個創作者離線發布包 |
 | `clip`、`reframe`、`beatsync`、`covers`、`analytics` | Ubuntu、Windows、macOS | Windows 11，程式產生的影片與聲音 | |
+| `transition`、`look`、`bold_pop`、`FLASH_LIMIT`、`hook-gate`、`hooks`、`compose` | Ubuntu、Windows、macOS；v1.4.0 新增，尚無執行紀錄 | Windows 11，程式產生的影片，FFmpeg 9.0 | |
+| `examples/templates/` 與 README 展示片 | 只檢查企劃，不算圖 | Windows 11：三支皆通過全部閘門，報告在 `docs/assets/` | |
+| 第三方 `.cube` 檔 | | 無紀錄 | 測試自行產生的表格 |
 | `postiz` | | 從未連過真實伺服器 | 假伺服器 |
 
 「CI 實跑」指 `.github/workflows/ci.yml` 每次推送會做的事，目前結果請看 Actions 分頁。

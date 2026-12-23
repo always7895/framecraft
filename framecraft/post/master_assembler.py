@@ -3,10 +3,12 @@
 Every master frame comes from exactly one source frame: cuts must cover the timeline without gaps, overlaps, retiming or looping.
 A card gets the weakest backing that keeps every window of every line at 5.2 or better in every frame it covers,
 so that the encoded film stays at WCAG 4.5 or better. Backings: box (soft plate behind each line), edge_band (film gradient from the
-frame edge, no visible box) and clean_shadow (glow that follows the letters).
+frame edge, no visible box), clean_shadow (glow that follows the letters) and outline (a hard line around the letters, always opaque).
 
 A card with mode "karaoke" shows the captions of a words.json, one after the other, and gives the word that is spoken a second colour. Both colours
-have to reach the contrast.
+have to reach the contrast. With word_motion "pop" that word also jumps up in size for a moment.
+
+The order is fixed: decode, transition, look (colour table, then grain), cards, encode. The contrast is solved on graded and grainy frames.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, NamedTuple
 
 import cv2
 import numpy as np
@@ -22,9 +24,12 @@ from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field, model_validator
 
 from framecraft.audio.words import Word, Words, glue, join
-from framecraft.backends.base import SHA256, Quiet, Strict, Versioned
+from framecraft.backends.base import SHA256, Quiet, Versioned
 from framecraft.backends.threejs_fx import HEX, SafeArea, rgb
 from framecraft.media import Encoder, contrast, decode, luminance, probe, sha256_file
+
+from .grade import Look, graded
+from .transitions import Transition, cross, own
 
 MIN_CONTRAST = 4.5  # on the finished film
 TARGET_CONTRAST = 5.2  # before encoding: yuv420p H.264 costs small text about 0.2 to 0.5, thin strokes up to 0.7
@@ -33,8 +38,23 @@ FONTS = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/font
          "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/STHeiti Medium.ttc")
 CJK = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\uff00-\uffef\U00020000-\U0003ffff]")
 
+# One step per 1/24 s from the moment a word is spoken, then size 1. Few steps, so every size is a real font size and nothing is scaled as a picture.
+POP = (1.08, 1.16, 1.16, 1.08)
+THIN = 2  # an outline with fewer solid pixels than this around the letters does not hold after encoding, so the picture behind it is measured too
+Backing = Literal["box", "edge_band", "clean_shadow", "outline"]
+PRESETS = {"bold_pop": {"backing": "outline", "word_motion": "pop", "size": 0.085}}
 
-class Cut(Strict):
+
+def preset(d):
+    """Fields of a named caption style. What stands next to the name wins."""
+    if isinstance(d, dict) and (name := d.get("preset")) is not None:
+        if name not in PRESETS:
+            raise ValueError(f"unknown preset {name!r}, choose {', '.join(PRESETS)}")
+        return PRESETS[name] | {k: v for k, v in d.items() if k != "preset"}
+    return d
+
+
+class Cut(Quiet):
     id: str
     first: int = Field(ge=0)  # master frames, inclusive
     last: int = Field(ge=0)
@@ -42,8 +62,17 @@ class Cut(Strict):
     trim: int = Field(default=0, ge=0)  # first source frame used
     sha256: str | None = Field(default=None, pattern=SHA256)
     enter: Literal["cut", "punch", "dip"] = "cut"  # punch: settles from a 10% push-in. dip: rises from 45% exposure. Both use own frames only
-
+    transition: Transition | None = None  # instead of enter; see transitions.py
     camera: Literal["locked", "moving"] = "moving"  # locked: a tripod or slide shot, where a still background is intended
+    NEW: ClassVar[frozenset[str]] = frozenset({"transition"})
+
+    @model_validator(mode="after")
+    def _start(self):
+        if self.transition and self.enter != "cut":
+            raise ValueError(f"cut {self.id}: give enter or transition, not both")
+        if self.transition and self.transition.frames > self.frames:
+            raise ValueError(f"cut {self.id}: the transition is longer than the shot")
+        return self
 
     @property
     def frames(self) -> int:
@@ -57,13 +86,17 @@ class Card(Quiet):
     position: Literal["top", "center", "bottom"] = "bottom"
     size: float = Field(default=0.06, ge=0.03, le=0.2)  # share of the short side
     color: str = Field(default="#FFFFFF", pattern=HEX)
-    backing: Literal["box", "edge_band", "clean_shadow"] = "box"
+    backing: Backing = "box"
     motion: Literal["none", "rise"] = "none"  # rise: moves up and fades in over the first motion_frames, then stands still
     motion_frames: int = Field(default=8, ge=2, le=48)
     mode: Literal["text", "karaoke"] = "text"
     words: Path | None = None  # karaoke: words.json; the captions whose middle lies between first and last are shown
     highlight_color: str = Field(default="#FFC83D", pattern=HEX)  # karaoke: the word that is spoken; all others have color
-    NEW: ClassVar[frozenset[str]] = frozenset({"mode", "words", "highlight_color"})
+    word_motion: Literal["none", "pop"] = "none"  # karaoke: pop makes the word that is spoken larger for a moment
+    second_line: str = ""  # karaoke: a second language under the captions. It stands still, because nobody timed its words
+    NEW: ClassVar[frozenset[str]] = frozenset({"mode", "words", "highlight_color", "word_motion", "second_line"})
+
+    _preset = model_validator(mode="before")(preset)
 
     @model_validator(mode="after")
     def _mode(self):
@@ -72,6 +105,8 @@ class Card(Quiet):
                 raise ValueError("a karaoke card needs words, and neither text nor motion")
         elif not self.text or self.words:
             raise ValueError("a card needs text; words is for mode karaoke")
+        elif self.word_motion != "none" or self.second_line:
+            raise ValueError("word_motion and second_line are for mode karaoke")
         return self
 
     @property
@@ -80,7 +115,7 @@ class Card(Quiet):
         return self.first + (self.motion_frames if self.motion == "rise" else 0)
 
 
-class Timeline(Versioned):
+class Timeline(Quiet, Versioned):
     width: int = Field(default=1080, ge=16, multiple_of=2)
     height: int = Field(default=1920, ge=16, multiple_of=2)
     fps: int = Field(default=24, ge=1, le=60)
@@ -91,6 +126,8 @@ class Timeline(Versioned):
     audio: Path | None = None      # as long as the film, within 0.1 s
     audio_loop: bool = False       # background music only: repeat it and cut it at the end of the film
     sync_evidence: Literal["measured", "by_construction"] = "measured"  # by_construction: the sound was synthesized from these cuts
+    look: Look | None = None  # colour table and grain of the whole film, under the cards
+    NEW: ClassVar[frozenset[str]] = frozenset({"look"})
 
     @model_validator(mode="after")
     def _conserve(self):
@@ -99,6 +136,8 @@ class Timeline(Versioned):
             if c.first != at or c.last < c.first:
                 raise ValueError(f"cut {c.id} covers {c.first}..{c.last}, expected to start at {at}")
             at = c.last + 1
+        if (t := self.cuts[0].transition) and t.handle:
+            raise ValueError(f"cut {self.cuts[0].id} opens the film, so there is nothing to {t.kind} from")
         if at != self.total_frames:
             raise ValueError(f"cuts cover {at} frames, timeline declares {self.total_frames}")
         for i, a in enumerate(self.cards):
@@ -110,10 +149,16 @@ class Timeline(Versioned):
                 raise ValueError(f"card {a.text!r} overlaps another card at {a.position}")
         return self
 
+    def handle(self, k: int) -> int:
+        """Source frames that cut k needs behind its last one, for the transition of the next."""
+        t = self.cuts[k + 1].transition if k + 1 < len(self.cuts) else None
+        return t.handle if t else 0
+
     def source_errors(self) -> list[str]:
         """Checks that need the files: presence, hash, frame rate, enough frames, no frame used twice."""
         out, used, facts = [], {}, {}
-        for c in self.cuts:
+        for k, c in enumerate(self.cuts):
+            need, why = c.frames + self.handle(k), f", {self.handle(k)} of them for the {self.cuts[k + 1].transition.kind} into {self.cuts[k + 1].id}" if self.handle(k) else ""
             if not c.source.is_file():
                 out.append(f"{c.id}: missing {c.source.name}")
                 continue
@@ -124,11 +169,12 @@ class Timeline(Versioned):
             info = facts[c.source]
             if info["fps"] != f"{self.fps}/1":
                 out.append(f"{c.id}: source runs at {info['fps']}, timeline at {self.fps}")
-            if c.trim + c.frames > info["frames"]:
-                out.append(f"{c.id}: needs source frames {c.trim}..{c.trim + c.frames - 1}, file has {info['frames']}")
-            span = range(c.trim, c.trim + c.frames)
+            if c.trim + need > info["frames"]:
+                out.append(f"{c.id}: needs source frames {c.trim}..{c.trim + need - 1}{why}, file has {info['frames']}")
+            span = range(c.trim, c.trim + need)
             out += [f"{c.id}: replays frames of {i}" for i, s in used.get(c.source, []) if s.start < span.stop and span.start < s.stop]
             used.setdefault(c.source, []).append((c.id, span))
+        out += self.look.errors() if self.look else []
         if self.audio and not self.audio.is_file():
             out.append(f"missing audio {self.audio.name}")
         out += [f"missing words {f.name}" for f in dict.fromkeys(c.words for c in self.cards if c.words) if not f.is_file()]
@@ -194,30 +240,46 @@ def captions(card: Card, fps: int) -> list[tuple[Card, tuple[Word, ...]]]:
     return out
 
 
+class Mask(NamedTuple):
+    """What a card looks like in one master frame. The maps are views that stay valid until the next call of mask_at()."""
+    text: np.ndarray            # 0..1, coverage of the letters
+    zone: np.ndarray            # pixels that count as background of the text
+    backing: np.ndarray         # 0..1
+    lit: int | None             # the word that has the highlight colour
+    popped: bool                # that word is larger than the others right now
+
+
 class CardLayer:
-    """One card, rasterised once. text and backing are 0..1 coverage maps inside the crop box. words: the caption of a karaoke card, from captions()."""
+    """One card. text and backing are 0..1 coverage maps of the whole picture. words: the caption of a karaoke card, from captions().
+
+    mask_at() is the only place that knows how the letters look in a frame. solve(), draw() and the gate on the finished film all ask it."""
 
     def __init__(self, card: Card, tl: Timeline, font_path: str | None = None, words: tuple[Word, ...] = ()):
         if (card.mode == "karaoke") != bool(words):
             raise ValueError("a karaoke card is drawn caption by caption, see captions()")
-        self.words, self.fps = words, tl.fps
+        self.words, self.fps, self.pop = words, tl.fps, card.word_motion == "pop"
         shown = join(w.word for w in words) if words else card.text
         w, h, sa = tl.width, tl.height, tl.safe_area
         x0, x1 = round(sa.left * w), round((1 - sa.right) * w)
         y0, y1 = round(sa.top * h), round((1 - sa.bottom) * h)
         size = round(card.size * min(w, h))
-        font = load_font(shown, size, font_path)
+        font = load_font(shown + card.second_line, size, font_path)
         missing = bytes(font.getmask("\U0010fffe"))
-        if bad := [c for c in shown if not c.isspace() and bytes(font.getmask(c)) == missing]:
+        if bad := [c for c in shown + card.second_line if not c.isspace() and bytes(font.getmask(c)) == missing]:
             raise ValueError(f"font has no glyph for {bad}")
         pad, lh = round(size * 0.4), round(size * 1.6)
+        self._fonts = {s: load_font(shown, round(size * s), font_path) for s in (1.0, *POP)} if self.pop else {1.0: font}
         if words:
             tokens = glue(w.word for w in words)
-            rows = wrap_words(tokens, font, x1 - x0 - 2 * pad)
+            rows, wide = self._slots(tokens, x1 - x0 - 2 * pad) if self.pop else (wrap_words(tokens, font, x1 - x0 - 2 * pad), 0)
             lines = ["".join(tokens[i] for i in row).strip() for row in rows]
         else:
-            lines = wrap(card.text, font, x1 - x0 - 2 * pad)
-        wide, tall = max(font.getlength(x) for x in lines) + 2 * pad, lh * len(lines) + 2 * (pad // 2)
+            lines, wide = wrap(card.text, font, x1 - x0 - 2 * pad), 0
+        small = round(size * 0.62)
+        under = load_font(card.second_line, small, font_path) if card.second_line else None
+        seconds = wrap(card.second_line, under, x1 - x0 - 2 * pad) if under else []
+        wide = max([wide or max(font.getlength(x) for x in lines), *(under.getlength(x) for x in seconds)]) + 2 * pad
+        tall = lh * len(lines) + round(small * 1.6) * len(seconds) + 2 * (pad // 2)
         if wide > x1 - x0 or tall > y1 - y0:
             raise ValueError(f"card {shown!r} does not fit the safe area")
         top = y0 if card.position == "top" else (y0 + y1 - tall) // 2 if card.position == "center" else y1 - tall
@@ -226,44 +288,171 @@ class CardLayer:
         self.spots: list[tuple[slice, slice]] = [(slice(0), slice(0))] * len(words)  # where each word stands
         self.under = 0.0 if luminance(self.color) > 0.18 else 255.0
         self.box = (x0, y0, x1, y1)
-        image = Image.new("L", (w, h))
-        d = ImageDraw.Draw(image)
+        self._image = Image.new("L", (w, h))  # without the words of a pop card, which are drawn one by one
+        d = ImageDraw.Draw(self._image)
         back = np.zeros((h, w), np.float32)
         self.lines: list[tuple[int, int, int, int]] = []
+        self.windows: list[int] = []  # about one character of each line
+        self._at: list[tuple[int, int]] = [(0, 0)] * len(words)  # pop: anchor of each word in whole pixels
         cx = (x0 + x1) / 2
+
+        def line_box(l, t, r, b, window):
+            self.lines.append((max(l, 0), max(t, 0), min(r, w), min(b, h)))
+            self.windows.append(window)
+            back[max(t - pad // 2, 0):b + pad // 2, max(l - pad // 2, 0):r + pad // 2] = 1
+
         for i, line in enumerate(lines):
             cy = top + pad // 2 + (i + 0.5) * lh
+            if self.pop:
+                line_box(*self._place(rows[i], x0 + x1, int(top) + pad // 2 + i * lh + lh // 2, lh), size)
+                continue
             d.text((cx, cy), line, font=font, fill=255, anchor="mm")
-            l, t, r, b = (round(v) for v in d.textbbox((cx, cy), line, font=font, anchor="mm"))
-            self.lines.append((max(l, 0), max(t, 0), min(r, w), min(b, h)))
-            back[max(t - pad // 2, 0):b + pad // 2, max(l - pad // 2, 0):r + pad // 2] = 1
+            line_box(*(round(v) for v in d.textbbox((cx, cy), line, font=font, anchor="mm")), size)
             if words:
                 edges = [round(cx - font.getlength(line) / 2 + font.getlength("".join(tokens[rows[i][0]:k]).lstrip())) for k in rows[i]] + [w]
                 edges[0] = 0
                 for k, a, z in zip(rows[i], edges, edges[1:]):
                     self.spots[k] = (slice(max(round(cy - lh / 2), 0), round(cy + lh / 2)), slice(a, z))
-        self.text = np.asarray(image, np.float32) / 255
-        self.window = size  # about one character
+        for i, line in enumerate(seconds):
+            cy = top + pad // 2 + len(lines) * lh + (i + 0.5) * round(small * 1.6)
+            d.text((cx, cy), line, font=under, fill=255, anchor="mm")
+            line_box(*(round(v) for v in d.textbbox((cx, cy), line, font=under, anchor="mm")), small)
+        self.window = size
         self.rim = max(1, size // 7)  # solid backing around the glyphs that is measured too
-        near = max(1, size // 20)  # the blurred glyph edge belongs to neither text nor background
-        # Pixels that count as text background, for the solver here and for the gate on the finished film alike.
-        self.zone = cv2.dilate((self.text > 0).astype(np.uint8), np.ones((2 * near + 1,) * 2, np.uint8)) == 0
+        self.near = max(1, size // 20)  # the blurred glyph edge belongs to neither text nor background
+        self.stroke = max(2, round(size * 0.12))
+        self.thin = self.stroke - 1 - self.near < THIN
+        self._reach = max(self.near, self.rim, self.stroke) + 1  # how far a letter changes the maps around it
+        whole = (slice(0, h), slice(0, w))
+        self._base = np.asarray(self._image, np.uint8)
+        letters = self._letters(whole, None, 1.0)
+        self.text = letters.astype(np.float32) / 255
         # Every style fades outwards only: the core stays solid, so contrast is the same under every glyph.
         if card.backing == "box":
             self.backing = np.maximum(back, np.clip(cv2.GaussianBlur(back, (0, 0), size * 0.22) * 1.6, 0, 1))
         elif card.backing == "edge_band":
             self.backing = self._band(card.position, min(b[1] for b in self.lines) - pad, max(b[3] for b in self.lines) + pad, size * 3.2, w, h)
+        elif card.backing == "clean_shadow":
+            most = letters.copy()  # of a pop card at every size, so the glow stands still
+            for k in range(len(words) if self.pop else 0):
+                for s in set(POP):
+                    self._paste(most, whole, k, s)
+            wide_, soft = _grown(most, self.rim + 2), _grown(most, 2 * self.rim)
+            self.backing = np.maximum(wide_, np.clip(cv2.GaussianBlur(soft, (0, 0), size * 0.3) * 1.15, 0, 1))
         else:
-            def grown(r):
-                return cv2.dilate((self.text > 0).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2))
-            self.zone &= grown(self.rim) > 0
-            self.backing = np.maximum(grown(self.rim + 2), np.clip(cv2.GaussianBlur(grown(2 * self.rim), (0, 0), size * 0.3) * 1.15, 0, 1))
+            self.backing = _outline(letters, self.stroke)
+        self.zone = self._zone(letters)
         self.shift = round(size * 0.6) if card.motion == "rise" else 0
         ys, xs = np.nonzero((self.backing > 0.004) | (self.text > 0))
-        self.crop = (slice(ys.min(), min(h, ys.max() + 1 + self.shift)), slice(xs.min(), xs.max() + 1))
+        area = [ys.min(), min(h, ys.max() + 1 + self.shift), xs.min(), xs.max() + 1]
+        self._tiles = [self._tile(k) for k in range(len(words))] if self.pop else []  # what changes while a word pops, at any size
+        for y, x in self._tiles:
+            area = [min(area[0], y.start), max(area[1], y.stop), min(area[2], x.start), max(area[3], x.stop)]
+        self.crop = (slice(*area[:2]), slice(*area[2:]))
         self.alpha = 0.0
         self._still: tuple[np.ndarray, np.ndarray] | None = None
         self._lit: int | None = None  # the word that _still highlights
+        self._popped: tuple[int, float] | None = None  # the word and size that the maps show now
+        self._kept: tuple[np.ndarray, ...] = ()  # what they showed there before
+        self._mixed: dict = {}  # pop: tiles of the current word, by size
+
+    # ---------- letters of a pop card ----------
+    def _extent(self, word: str, scale: float) -> tuple[int, int, int, int]:
+        l, t, r, b = self._fonts[scale].getbbox(word, anchor="mm")
+        return math.floor(l) - 1, math.floor(t) - 1, math.ceil(r) + 1, math.ceil(b) + 1
+
+    def _slots(self, tokens: list[str], width: int) -> tuple[list[list[int]], int]:
+        """Lines of words, each with the room of its largest size, so a word that pops never touches its neighbours."""
+        self._tokens = [t.strip() for t in tokens]
+        self._sprites: dict[tuple[int, float], tuple[np.ndarray, int, int]] = {}
+        font = self._fonts[1.0]
+        self._room = []  # (left of the anchor, right of it, gap after the word)
+        for t, token in zip(self._tokens, tokens):
+            boxes, half = [self._extent(t, s) for s in self._fonts], math.ceil(font.getlength(t) / 2)
+            self._room.append((max(half, *(-b[0] for b in boxes)), max(half, *(b[2] for b in boxes)), round(font.getlength(" ")) if token[-1].isspace() else 0))
+        rows, at, widest = [[]], 0, 0
+        for i, (l, r, gap) in enumerate(self._room):
+            if rows[-1] and at + l + r > width:
+                rows.append([])
+                at = 0
+            rows[-1].append(i)
+            widest = max(widest, at + l + r)
+            at += l + r + gap
+        return rows, widest
+
+    def _place(self, row: list[int], twice_center: int, cy: int, lh: int) -> tuple[int, int, int, int]:
+        """Give the words of a line their anchors. Returns the box of the line at the largest size of every word."""
+        x = left = (twice_center - sum(l + r + gap for l, r, gap in (self._room[k] for k in row)) + self._room[row[-1]][2]) // 2
+        for k in row:
+            l, r, gap = self._room[k]
+            self._at[k] = (x + l, cy)
+            self.spots[k] = (slice(max(cy - lh // 2, 0), cy + lh - lh // 2), slice(max(x, 0), x + l + r))
+            x += l + r + gap
+        boxes = [self._extent(self._tokens[k], s) for k in row for s in self._fonts]
+        return left, cy + min(b[1] for b in boxes), x - gap, cy + max(b[3] for b in boxes)
+
+    def _sprite(self, k: int, scale: float) -> tuple[np.ndarray, int, int]:
+        """The letters of a word, drawn at this very font size, and where its corner lies from the anchor."""
+        if (k, scale) not in self._sprites:
+            l, t, r, b = self._extent(self._tokens[k], scale)
+            im = Image.new("L", (r - l, b - t))
+            ImageDraw.Draw(im).text((-l, -t), self._tokens[k], font=self._fonts[scale], fill=255, anchor="mm")
+            self._sprites[k, scale] = np.asarray(im), l, t
+        return self._sprites[k, scale]
+
+    def _paste(self, out: np.ndarray, area: tuple[slice, slice], k: int, scale: float) -> None:
+        ink, dx, dy = self._sprite(k, scale)
+        y, x = self._at[k][1] + dy - area[0].start, self._at[k][0] + dx - area[1].start
+        a, b, c, d = max(y, 0), min(y + ink.shape[0], out.shape[0]), max(x, 0), min(x + ink.shape[1], out.shape[1])
+        if a < b and c < d:
+            np.maximum(out[a:b, c:d], ink[a - y:b - y, c - x:d - x], out=out[a:b, c:d])
+
+    def _letters(self, area: tuple[slice, slice], lit: int | None, scale: float) -> np.ndarray:
+        """Coverage of all letters inside an area, 0..255."""
+        out = self._base[area].copy()
+        for k in range(len(self.words) if self.pop else 0):
+            self._paste(out, area, k, scale if k == lit else 1.0)
+        return out
+
+    def _tile(self, k: int) -> tuple[slice, slice]:
+        """The part of the picture that a word can change at any of its sizes."""
+        boxes, (x, y), (h, w), m = [self._extent(self._tokens[k], s) for s in self._fonts], self._at[k], self.text.shape, self._reach
+        return (slice(max(y + min(b[1] for b in boxes) - m, 0), min(y + max(b[3] for b in boxes) + m, h)),
+                slice(max(x + min(b[0] for b in boxes) - m, 0), min(x + max(b[2] for b in boxes) + m, w)))
+
+    def _zone(self, letters: np.ndarray) -> np.ndarray:
+        """Pixels that count as text background, for the solver here and for the gate on the finished film alike."""
+        zone = cv2.dilate((letters > 0).astype(np.uint8), np.ones((2 * self.near + 1,) * 2, np.uint8)) == 0
+        if self.card.backing == "clean_shadow":
+            zone &= _grown(letters, self.rim) > 0
+        elif self.card.backing == "outline":  # its outermost pixel mixes with the picture when the film is encoded
+            zone &= _grown(letters, self.stroke + self.rim if self.thin else self.stroke - 1) > 0
+        return zone
+
+    def mask_at(self, index: int | None) -> Mask:
+        """The letters in this master frame: which word has the highlight colour, and its size. None: the card at rest."""
+        lit = self.spoken(index) if self.words and index is not None else None
+        scale = 1.0
+        if self.pop and lit is not None:
+            begin = math.ceil(self.words[lit].start_s * self.fps - 0.5)  # the first frame for which spoken() names it
+            step = (index - begin) * 24 // self.fps
+            scale = POP[step] if step < len(POP) else 1.0
+        now = (lit, scale) if scale != 1.0 else None
+        if now != self._popped:
+            if self._popped:
+                area = self._tiles[self._popped[0]]
+                self.text[area], self.zone[area], self.backing[area] = self._kept
+            if now:
+                area, (h, w), m = self._tiles[lit], self.text.shape, self._reach
+                self._kept = tuple(x[area].copy() for x in (self.text, self.zone, self.backing))
+                around = (slice(max(area[0].start - m, 0), min(area[0].stop + m, h)), slice(max(area[1].start - m, 0), min(area[1].stop + m, w)))
+                inside = tuple(slice(a.start - b.start, a.stop - b.start) for a, b in zip(area, around))
+                letters = self._letters(around, lit, scale)
+                self.text[area], self.zone[area] = letters[inside].astype(np.float32) / 255, self._zone(letters)[inside]
+                if self.card.backing == "outline":
+                    self.backing[area] = _outline(letters, self.stroke)[inside]
+            self._popped = now
+        return Mask(self.text, self.zone, self.backing, lit, now is not None)
 
     def spoken(self, index: int) -> int | None:
         """Which word is heard while this master frame is on screen. None in a pause."""
@@ -279,18 +468,19 @@ class CardLayer:
         t = np.minimum(above, below)
         return np.repeat((t * t * (3 - 2 * t))[:, None], w, axis=1).astype(np.float32)
 
-    def worst(self, frame_bgr: np.ndarray, alpha: float) -> float:
+    def worst(self, frame_bgr: np.ndarray, alpha: float, index: int | None = None) -> float:
         """Lowest contrast of any character-wide window of any line. Ignores the 2% of the background closest to the text
         colour; the gate on the film ignores 5%, so a small bright spot cannot pass here and fail there. Karaoke: the worse of both colours."""
-        texts = [luminance(c) for c in self.colors]
+        texts, m = [luminance(c) for c in self.colors], self.mask_at(index)
         low = np.inf
-        for x0, y0, x1, y1 in self.lines:
+        for (x0, y0, x1, y1), window in zip(self.lines, self.windows):
             x0, y0, x1, y1 = max(x0 - self.rim, 0), max(y0 - self.rim, 0), x1 + self.rim, y1 + self.rim
-            bg = np.rint(frame_bgr[y0:y1, x0:x1, ::-1] * (1 - alpha) + self.under * alpha).astype(np.uint8)
+            solid = alpha * m.backing[y0:y1, x0:x1, None] if self.card.backing == "outline" else alpha  # the others are solid wherever they are measured
+            bg = np.rint(frame_bgr[y0:y1, x0:x1, ::-1] * (1 - solid) + self.under * solid).astype(np.uint8)
             lum = luminance(bg)
-            zone = self.zone[y0:y1, x0:x1]
-            for x in range(0, max(1, x1 - x0 - self.window // 2), max(1, self.window // 2)):
-                part = lum[:, x:x + self.window][zone[:, x:x + self.window]]
+            zone = m.zone[y0:y1, x0:x1]
+            for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
+                part = lum[:, x:x + window][zone[:, x:x + window]]
                 if part.size:
                     ground = np.percentile(part, 98 if self.under == 0 else 2)
                     low = min(low, *(float(contrast(t, ground)) for t in texts))
@@ -299,44 +489,81 @@ class CardLayer:
     def solve(self, frames) -> float:
         """Raise alpha until all frames pass. One value for the whole card, so the backing never flickers. Returns the final contrast.
 
-        frames: a list, or a function that starts the frames anew. They are read twice, one at a time, so memory does not grow with the card."""
-        again, step = frames if callable(frames) else lambda: frames, 0
-        for f in again():  # a frame that passes keeps passing with more backing, so each frame starts where the last one ended
-            while self.worst(f, step * 0.05) < TARGET_CONTRAST:
+        frames: from the first frame of the card on, as a list or as a function that starts them anew. They are read twice, one at a time, so memory
+        does not grow with the card. An outline is not solved: it is opaque, and only checked."""
+        again, step = frames if callable(frames) else lambda: frames, 20 if self.card.backing == "outline" else 0
+        for i, f in enumerate(again(), self.card.first):  # a frame that passes keeps passing with more backing, so each frame starts where the last one ended
+            while self.worst(f, step * 0.05, i) < TARGET_CONTRAST:
                 step += 1
                 if step > 20:
                     also = f" and highlight {self.card.highlight_color}" if self.words else ""
-                    raise ValueError(f"card {self.shown!r} cannot reach contrast {TARGET_CONTRAST} with color {self.card.color}{also}")
+                    raise ValueError(f"card {self.shown!r} cannot reach contrast {TARGET_CONTRAST} with color {self.card.color}{also}"
+                                     + ("; the outline is too thin to stand alone, use a larger size or another backing" if self.card.backing == "outline" and self.thin else ""))
         self.alpha, self._still = step * 0.05, None
-        return min(self.worst(f, self.alpha) for f in again())
+        self._mixed.clear()
+        return min(self.worst(f, self.alpha, i) for i, f in enumerate(again(), self.card.first))
 
     def draw(self, frame: np.ndarray, index: int | None = None) -> None:
         """index: master frame, for the entry motion and the spoken word. None draws the settled card."""
-        lit = self.spoken(index) if self.words and index is not None else None
+        if self.pop:
+            return self._draw_pop(frame, index)
+        lit = self.mask_at(index).lit
         if lit != self._lit:
             self._lit, self._still = lit, None
         if index is None or index >= self.card.settled:
-            self._still = self._still or self._mix(1.0)
-            keep, add = self._still
+            self._still = self._still or self._mix(1.0, self.crop, lit)
+            now = self._still
         else:
-            keep, add = self._mix(1 - (1 - (index - self.card.first + 1) / (self.card.motion_frames + 1)) ** 3)
-        frame[self.crop] = np.rint(cv2.add(cv2.multiply(frame[self.crop].astype(np.float32), keep), add))
+            now = self._mix(1 - (1 - (index - self.card.first + 1) / (self.card.motion_frames + 1)) ** 3, self.crop, lit)
+        frame[self.crop] = _over(frame[self.crop], now)
 
-    def _mix(self, ease: float) -> tuple[np.ndarray, np.ndarray]:
-        """Backing and text as one picture * keep + add. ease: 0 before the entry motion, 1 when settled."""
-        t = self.text[self.crop]
+    def _draw_pop(self, frame: np.ndarray, index: int | None) -> None:
+        """The card at rest is mixed once. While a word is spoken only the small tile around it is mixed again."""
+        if self._still is None:
+            self.mask_at(None)
+            self._still = self._mix(1.0, self.crop, None)
+        m = self.mask_at(index)
+        if m.lit != self._lit:
+            self._lit = m.lit
+            self._mixed.clear()
+        if m.lit is not None:
+            tile, key = self._tiles[m.lit], self._popped
+            if key not in self._mixed:
+                self._mixed[key] = self._mix(1.0, tile, m.lit)
+            word = _over(frame[tile], self._mixed[key])
+        frame[self.crop] = _over(frame[self.crop], self._still)
+        if m.lit is not None:
+            frame[tile] = word
+
+    def _mix(self, ease: float, area: tuple[slice, slice], lit: int | None) -> tuple[np.ndarray, np.ndarray]:
+        """Backing and text of an area as one picture * keep + add. ease: 0 before the entry motion, 1 when settled."""
+        t = self.text[area]
         if ease < 1:
             down = round(self.shift * (1 - ease))
             t = np.pad(t, ((down, 0), (0, 0)))[:len(t)] * ease
-        a = (self.backing[self.crop] * self.alpha * ease)[..., None]
+        a = (self.backing[area] * self.alpha * ease)[..., None]
         t = t[..., None]
         keep = np.repeat((1 - a) * (1 - t), 3, axis=2).astype(np.float32)
         ink = self.color[::-1]
-        if self._lit is not None:
-            ink = np.broadcast_to(ink, (*self.text.shape, 3)).copy()
-            ink[self.spots[self._lit]] = self.colors[1][::-1]
-            ink = ink[self.crop]
+        if lit is not None:
+            ink = np.broadcast_to(ink, (*t.shape[:2], 3)).copy()
+            y, x = (slice(max(s.start - o.start, 0), max(s.stop - o.start, 0)) for s, o in zip(self.spots[lit], area))
+            ink[y, x] = self.colors[1][::-1]
         return keep, (self.under * a * (1 - t) + ink * t).astype(np.float32)
+
+
+def _over(picture: np.ndarray, mix: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    return np.rint(cv2.add(cv2.multiply(picture.astype(np.float32), mix[0]), mix[1])).astype(np.uint8)
+
+
+def _grown(letters: np.ndarray, r: int) -> np.ndarray:
+    """1 within r pixels of a letter, else 0."""
+    return cv2.dilate((letters > 0).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2))
+
+
+def _outline(letters: np.ndarray, r: int) -> np.ndarray:
+    """The letters made thicker by r pixels: solid up to the last one, which keeps the smooth edge of the letters."""
+    return np.maximum(_grown(letters, r - 1), cv2.dilate(letters, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2)).astype(np.float32) / 255)
 
 
 def _enter(frame: np.ndarray, kind: str, n: int) -> np.ndarray:
@@ -350,23 +577,39 @@ def _enter(frame: np.ndarray, kind: str, n: int) -> np.ndarray:
     return cv2.warpAffine(frame, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1 + 0.1 * left), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
-def _frames(tl: Timeline, first: int = 0, last: int | None = None):
-    """Yield (master index, BGR frame) for an inclusive range."""
-    last = tl.total_frames - 1 if last is None else last
-    for c in tl.cuts:
+def _joined(tl: Timeline, first: int, last: int):
+    """Decoded frames with their transitions. Each shot keeps its own place on the timeline."""
+    for k, c in enumerate(tl.cuts):
         a, b = max(c.first, first), min(c.last, last)
         if a > b:
             continue
-        n = 0
+        n, t, old = 0, c.transition, None
+        if t and t.handle and a - c.first < t.frames:  # what the clip before shows behind its own end
+            p, skip = tl.cuts[k - 1], a - c.first
+            old = decode(p.source, tl.width, tl.height, start=p.trim + p.frames + skip, count=min(b - a + 1, t.frames - skip), fit="cover")
         for f in decode(c.source, tl.width, tl.height, start=c.trim + a - c.first, count=b - a + 1, fit="cover"):
-            yield a + n, _enter(f, c.enter, a + n - c.first)
+            at = a + n - c.first
+            if t and at < t.frames:
+                if old and (before := next(old, None)) is None:
+                    raise RuntimeError(f"{tl.cuts[k - 1].id}: no frames left for the {t.kind} into {c.id}")
+                yield a + n, cross(before, f, t, at) if old else own(f, t, at)
+            else:
+                yield a + n, _enter(f, c.enter, at)
             n += 1
+        if old:
+            old.close()
         if n != b - a + 1:
             raise RuntimeError(f"{c.id}: decoded {n} frames, expected {b - a + 1}")
 
 
-def narrated(tl: Timeline, out, voice: Path | None = None, words: Path | None = None) -> tuple[Timeline, dict]:
-    """The timeline with a voice over its audio and karaoke captions. The new sound is written next to the film, as <film>.master.wav."""
+def _frames(tl: Timeline, first: int = 0, last: int | None = None):
+    """Yield (master index, BGR frame) for an inclusive range: everything that lies under the cards."""
+    return graded(tl.look, _joined(tl, first, tl.total_frames - 1 if last is None else last), tl.width, tl.height)
+
+
+def narrated(tl: Timeline, out, voice: Path | None = None, words: Path | None = None, style: dict | None = None) -> tuple[Timeline, dict]:
+    """The timeline with a voice over its audio and karaoke captions. The new sound is written next to the film, as <film>.master.wav.
+    style: other fields of the caption card, such as {"preset": "bold_pop"}."""
     from .audio_master import duck, master  # it imports the gates, which import this module
     change, report = tl.model_dump(), {}
     if voice:
@@ -378,7 +621,7 @@ def narrated(tl: Timeline, out, voice: Path | None = None, words: Path | None = 
             mix.unlink(missing_ok=True)
         change |= {"audio": sound, "audio_loop": False}
     if words:
-        change["cards"] = [*change["cards"], {"mode": "karaoke", "words": words, "first": 0, "last": tl.total_frames - 1, "backing": "edge_band"}]
+        change["cards"] = [*change["cards"], {"mode": "karaoke", "words": words, "first": 0, "last": tl.total_frames - 1, **({"backing": "edge_band"} if style is None else style)}]
     return Timeline.model_validate(change), report
 
 

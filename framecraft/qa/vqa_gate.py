@@ -1,4 +1,4 @@
-"""Frame-by-frame technical gate: format, static runs, frozen backgrounds, black and duplicate frames, loudness, mono downmix, SSIM/PSNR.
+"""Frame-by-frame technical gate: format, static runs, frozen backgrounds, black and duplicate frames, flashes, loudness, mono downmix, SSIM/PSNR.
 
   python -m framecraft.qa.vqa_gate VIDEO [--ref REFERENCE] [--timeline TIMELINE.json] [--json]
 
@@ -20,6 +20,8 @@ from pydantic import Field
 
 from framecraft.backends.base import Strict
 from framecraft.media import decode, probe, run, tool
+
+from . import flash_gate
 
 SMALL = (180, 320)  # short side, long side of the analysis size
 
@@ -171,7 +173,8 @@ def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) 
     background, held_background = split_by_camera(detect_frozen_background(gray, frozen, t.frozen_bg_mad, t.pulse_frames) if frozen else [], locked, frozen)
     repeated = duplicate_frames(gray, t.dup_mad, t.dup_ratio)
     duplicates = [i for i in repeated if not any(a <= i <= b for a, b in locked)]  # a slide repeats its own picture
-    r = {"video": Path(video).name, **info, "static": static, "frozen_background": background, "black": black_frames(gray, t.black_mean, t.black_p99), "duplicates": duplicates}
+    r = {"video": Path(video).name, **info, "static": static, "frozen_background": background, "black": black_frames(gray, t.black_mean, t.black_p99), "duplicates": duplicates,
+         "flash": flash_gate.run_gate(video, info)}
     warnings = [f"{what} in a locked shot: {x}" for what, x in ((f"static longer than {t.max_static_s:g} s", held),
                                                               (f"background still longer than {t.max_frozen_bg_s:g} s", held_background),
                                                               ("repeated frames", sorted(set(repeated) - set(duplicates))[:10])) if x]
@@ -183,7 +186,7 @@ def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) 
         (r["frozen_background"], f"background frozen longer than {t.max_frozen_bg_s:g} s: {r['frozen_background']}"),
         (r["black"], f"black frames {r['black'][:10]}"),
         (len(r["duplicates"]) > t.max_duplicates, f"duplicate frames {r['duplicates'][:10]}"),
-        (not info["channels"], "no audio stream")) if bad]
+        (not info["channels"], "no audio stream")) if bad] + r["flash"]["fails"]
     if info["channels"]:
         r["loudness"], r["mono"] = full, mono = loudness(video), loudness(video, mono=True)
         lo, hi = t.lufs

@@ -227,7 +227,7 @@ class Workspace:
     def audit(self, a: AuditArgs) -> dict:
         from framecraft.media import Encoder, audio_seconds, probe
         from framecraft.post.master_assembler import Timeline
-        from framecraft.qa import structure_gate, vqa_gate
+        from framecraft.qa import hook_gate, structure_gate, vqa_gate
         film, tl = self.media(a.video), self.load(Timeline, a.timeline) if a.timeline else None
         info = probe(film)
         num, den = map(int, info["fps"].split("/"))
@@ -235,13 +235,15 @@ class Workspace:
             {"width": info["width"], "height": info["height"], "fps": max(1, round(num / den))}
         tech = vqa_gate.run_gate(film, vqa_gate.Thresholds(**want), None, tl)
         kept = structure_gate.run_gate(film, structure_gate.StructurePolicy(min_shots=a.min_shots), tl)
-        fails, length = [*tech["fails"], *kept["fails"]], {"picture_s": round(info["frames"] * den / num, 3)}
+        opening = hook_gate.run_gate(film, tl)
+        fails, length = [*tech["fails"], *kept["fails"], *opening["fails"]], {"picture_s": round(info["frames"] * den / num, 3)}
         if info["channels"]:
             length["sound_s"] = round(audio_seconds(film), 3)
             if abs(length["sound_s"] - length["picture_s"]) > Encoder.AUDIO_TOLERANCE_S:
                 fails.append(f"the sound lasts {length['sound_s']} s, the picture {length['picture_s']} s")
-        return {"verdict": "FAIL" if fails else kept["verdict"], "fails": fails, "warnings": [*tech["warnings"], *kept["warnings"]], "unmeasured": kept["unmeasured"],
-                "length": length, "technical": tech, "structure": kept, "note": "A PASS covers measurable defects only. A person still has to watch the film."}
+        return {"verdict": "FAIL" if fails else kept["verdict"], "fails": fails, "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"]],
+                "unmeasured": [*kept["unmeasured"], *opening["unmeasured"]],
+                "length": length, "technical": tech, "structure": kept, "opening": opening, "note": "A PASS covers measurable defects only. A person still has to watch the film."}
 
     def subtitles(self, a: SubtitleArgs) -> dict:
         from framecraft.audio.words import Words
@@ -298,8 +300,8 @@ TOOLS = {
                                 "Join finished clips of a timeline.json into film.mp4, with optional narration and karaoke captions, "
                                 "or make the offline demo film. Can take minutes."),
     "framecraft_audit_qa": Tool(AuditArgs, Workspace.audit, False, "Audit a finished film",
-                                "Measure frozen background, static, black and duplicate frames, loudness, length of sound and picture, structure, and with a timeline the "
-                                "WCAG contrast of top, center and bottom text on the encoded film."),
+                                "Measure frozen background, static, black and duplicate frames, flashes (WCAG 2.3.1), the opening, loudness, length of sound and picture, "
+                                "structure, and with a timeline the WCAG contrast of top, center and bottom text on the encoded film."),
     "framecraft_export_subtitles": Tool(SubtitleArgs, Workspace.subtitles, True, "Export subtitle files", "Write .srt and .ass files from a words.json."),
     "framecraft_prepare_publish_pack": Tool(PackArgs, Workspace.pack, True, "Prepare an upload package (dry run)",
                                             "Check a film against platform limits, audit its rights in provenance.json and write an upload package. "

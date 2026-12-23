@@ -1,6 +1,6 @@
 ---
 name: viral-retention-eval
-description: Measure the structure of a short video with framecraft - hook motion in the first 2 seconds, dead frames, cut rhythm, cut-to-sound sync, text contrast - and build A/B hook variants. Use for hook reviews, pacing problems or planning a live test. It never predicts views.
+description: Measure the structure of a short video with framecraft - hook motion in the first 2 seconds, dead frames, cut rhythm, cut-to-sound sync, text contrast - and build A/B hook variants. Use for hook reviews, pacing problems or planning a live test. It never predicts views. To invent or write hooks before rendering use hook-lab.
 ---
 
 # Structure gate

@@ -2,10 +2,27 @@
 
 # FrameCraft
 
+從企劃做到量測過、可上傳的成片。以下三支都由程式在 CPU 上離線算出，並通過全部閘門：
+
+| 數據 | 動態文字 | 口播片段 |
+|---|---|---|
+| ![光點網絡上的數字 144，接著說明它在數什麼](docs/assets/hero_data_shock.gif) | ![外框文字逐詞彈出，下方是中文副行](docs/assets/hero_tech_kinetic.gif) | ![雙語字幕跟著人聲的口播片段](docs/assets/hero_podcast_clip.gif) |
+| [報告](docs/assets/hero_data_shock.report.json) | [報告](docs/assets/hero_tech_kinetic.report.json) | [報告](docs/assets/hero_podcast_clip.report.json)，程式合成語音，[CC0](examples/templates/podcast_clip/README.md) |
+
+```bash
+framecraft autopilot examples/templates/data_shock/brief.json --out out/data_shock
+framecraft autopilot examples/templates/tech_kinetic/brief.json --out out/tech_kinetic
+framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcast_clip
+```
+
+![同一批畫面的兩種剪法。關閉閘門：黑幀開場、看不清的字、頻閃。經 FrameCraft：三項全過](docs/assets/gates_off_vs_on.png)
+
+同一批畫面與文字剪兩次。左邊沒有人檢查，並刻意植入三個瑕疵，閘門會擋下這支片；右邊是 FrameCraft 組裝的成片。重做全部素材：`python tools/render_hero_showcase.py`。
+
 **請從 tag 安裝 `framecraft-studio`，不要從 PyPI 裝 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.3.1"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.4.0"
 ```
 
 `framecraft-studio` 還沒有上架 PyPI，專案名稱待開通。在那之前，本文所有指令都從 GitHub 安裝已標記版本的原始碼，需要 `git`。匯入名稱與指令是 `framecraft`。`framecraft doctor` 會找出混裝並列出修復指令。
@@ -21,7 +38,7 @@ FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.3.1"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.4.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -108,6 +125,8 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 | [image-keyframe-craft](framecraft/_skills/image-keyframe-craft/SKILL.md) | 首尾幀製作與除錯 |
 | [audio-mastering-vqa](framecraft/_skills/audio-mastering-vqa/SKILL.md) | 響度母帶與技術檢查 |
 | [viral-retention-eval](framecraft/_skills/viral-retention-eval/SKILL.md) | 結構閘門與 A/B 測試 |
+| [hook-lab](framecraft/_skills/hook-lab/SKILL.md) | 算圖前設計鉤子與單一變因變體 |
+| [creator-visual-grammar](framecraft/_skills/creator-visual-grammar/SKILL.md) | 字幕風格、轉場、調色、分割畫面 |
 
 這些手冊隨套件安裝。把它們複製到代理會讀取的資料夾；資料夾由你指定，已存在的檔案絕不覆寫：
 
@@ -133,9 +152,9 @@ framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 1. **分鏡與鉤子。** 複製 `examples/brief.json`，為每個鏡頭寫 `picture`（畫面）與 `cause`（動作成因）。預設用第一組鉤子做一支片，加 `--ab` 才做兩支。兩組鉤子長度必須相同，之間只改一件事。沒寫 `id` 的鏡頭會自動編號，完整企劃寫到輸出資料夾的 `brief.json`：之後請改用那一份，調換順序時成品片段才會跟著鏡頭走。用 `--template` 時可加 `--llm`，由本機模型草擬文字。產出 `storyboard.json`。
 2. **排程與預算。** 計算關鍵路徑、各通道與點數。超過 `budget_credits` 就停在這裡。時間是規劃值，不是實測。
 3. **引擎與鏡頭。** `kind` 為 `fx`、`scene3d` 或 `video`；`engine: "auto"` 取第一個能接受這份工作的引擎。CPU 引擎直接算，其他引擎要加 `--submit`。缺片段時以 `WAITING` 結束並列出檔名，補上後重跑同一指令即可接續。外來片段的尺寸與幀率不限，會統一裁切並轉檔成影片規格。
-4. **視覺。** 每個鏡頭可設 `card`、`card_position`、`card_style`（`edge_band`、`clean_shadow`、`box`）、`card_motion`（`rise`）、`enter`（`cut`、`punch`、`dip`）。
+4. **視覺。** 每個鏡頭可設 `card`、`card_position`、`card_style`（`edge_band`、`clean_shadow`、`box`、`outline`）、`card_size`、`card_motion`（`rise`）、`enter`（`cut`、`punch`、`dip`）或 `transition`。整支片可設 `look`。見[創作者風格](#創作者風格)。
 5. **聲音。** 在 `audio` 放你的混音；沒有就合成一段佔位配樂，每個切點都有重音。你的混音必須與影片等長，誤差 0.1 秒以內：旁白絕不會被默默截斷。只有背景音樂才設 `audio_loop`。每個變體各有一份 `master_A.wav`、`master_B.wav`。母帶調到 -14 LUFS，並在 AAC 編碼後量測。
-6. **品質硬閘。** 每支影片都量：格式、黑幀、重複幀、靜止、凍結背景、響度、真峰值、單聲道、鉤子動態、節奏、對拍、三層字卡對比。請看 `report_A.png`。
+6. **品質硬閘。** 每支影片都量：格式、黑幀、重複幀、靜止、凍結背景、閃光、開場、響度、真峰值、單聲道、鉤子動態、節奏、對拍、三層字卡對比。請看 `report_A.png`。
 7. **規則與紅隊。** 標題、字卡與各平台文案都過你的 YAML 規則，規則檔本身也要通過規避測試。
 8. **打包或發布。** 先寫出 `provenance.json`。商用企劃（`intended_use`，預設值）只要有任何素材的商用權利是 `forbidden` 或 `unknown`，就以 `RIGHTS_BLOCKED` 停在這裡。預設以 `HOLD` 結束：發布包備妥，沒有送出。請先以原尺寸看完影片，確定要發再加 `--approve-publish` 重跑。
 
@@ -197,6 +216,24 @@ v1.2.0 新增。在 brief 加上 `voiceover`；沒有這個欄位時，成片與
 framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json
 framecraft subtitles words.json --out subtitles --size 1080x1920
 ```
+
+## 創作者風格
+
+v1.4.0 新增。所有欄位都是選填；沒有用到時，成片與已完成的片段都不變。
+
+```bash
+framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json --caption-style bold_pop
+framecraft hooks examples/brief.json --axes axes.json --out variants
+framecraft hook-gate film.mp4 --timeline film.timeline.json
+framecraft compose split talk.mp4 chart.png --out half.mp4 --seconds 3
+```
+
+- **字幕。** `"captions": {"preset": "bold_pop"}`：硬邊外框（`backing: "outline"`），正在唸的字短暫放大（`word_motion: "pop"`）。旁白段落的 `second_line` 加上靜態的第二語言。編碼後的每一幀都要達到 WCAG 4.5，字放大時也一樣。
+- **轉場。** 在開始的那個鏡頭寫 `"transition": {"kind": "flash", "frames": 6}`：`flash`、`zoom`、`whip`、`dissolve`、`slide`，2 至 12 幀。片長、切點與聲音都不動。`dissolve` 與 `slide` 需要前一段素材多出幾幀；不夠就停止，不會定格補足。
+- **調色。** `"look": {"lut": "warm_film", "grain": 1.0}`：`warm_film`、`cool_tech`、`mono` 或你的 `.cube`，顆粒最高 3。靜止圖加了顆粒，閘門仍抓得到。
+- **兩個畫面合一。** `compose pip` 與 `compose split` 輸出一般素材。其中的圖片會緩慢推近，並在 `provenance.json` 記為 `motion_evidence: "synthetic"`。
+- **鉤子。** `hooks` 為每個變體寫一份企劃：對照組對上單一變因。`hook-gate` 擋下黑幀開場，並對太晚或太密的字、太晚的人聲、無聲的第一秒提出警告。警告門檻一律為 `UNVERIFIED`。
+- **閃光。** 一秒內超過三次即判失敗（`FLASH_LIMIT`，依 WCAG 2.3.1）。
 
 ## 從一支片到多篇貼文
 
