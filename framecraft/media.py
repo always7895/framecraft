@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
+import time
 import uuid
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -19,7 +22,7 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from framecraft import memory, requirement
+from framecraft import memory, processes, requirement
 
 BT709 = "setparams=color_primaries=bt709:color_trc=bt709"  # newer FFmpeg takes these two from the frames and ignores the output options
 EXACT = "accurate_rnd+full_chroma_int"  # swscale's fast path darkens every generation by about 2/255
@@ -63,30 +66,107 @@ def tool(name: str) -> str:
     raise FileNotFoundError(f"{name} not found; install it or set FRAMECRAFT_{name.upper()}{hint}")
 
 
-def run(cmd: list[str], timeout: float = 900) -> subprocess.CompletedProcess:
-    """No shell and byte output, so CJK paths do not depend on the console code page."""
-    p = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
-    if p.returncode:
-        raise RuntimeError(f"{Path(cmd[0]).name} failed: {p.stderr.decode('utf-8', 'replace')[-600:]}")
-    return p
+def _seconds(name: str, default: float) -> float:
+    try:
+        x = float(os.environ.get(name) or default)
+    except ValueError:
+        x = 0
+    if not 0 < x <= 7 * 86400:
+        raise ValueError(f"{name} has to be a number of seconds above 0, at most a week")
+    return x
+
+
+def total_s() -> float:
+    """FRAMECRAFT_TIMEOUT_S: how long one FFmpeg command may take that gives its result in one piece, and how long an encoder may take to finish its file."""
+    return _seconds("FRAMECRAFT_TIMEOUT_S", 900)
+
+
+def stall_s() -> float:
+    """FRAMECRAFT_STALL_S: how long we wait for FFmpeg to take or give the next frame. A film may take as long as it needs while frames move."""
+    return _seconds("FRAMECRAFT_STALL_S", 120)
+
+
+def _remove(path) -> None:
+    """For a file nobody will miss. On Windows a program that was just ended can hold it for a moment longer."""
+    for _ in range(50):
+        with suppress(PermissionError):
+            return Path(path).unlink(missing_ok=True)
+        time.sleep(0.1)
+
+
+def run(cmd: list[str], timeout: float | None = None, *, check: bool = True, out=None) -> subprocess.CompletedProcess:
+    """No shell and byte output, so CJK paths do not depend on the console code page. After timeout, default total_s(), everything the program
+    started is ended, and out, the file it was writing, is removed. check=False: any exit code is fine."""
+    seconds = total_s() if timeout is None else timeout
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        said, log = p.communicate(timeout=seconds)
+    except BaseException as e:  # Ctrl+C as well
+        kill_tree(p)
+        with suppress(subprocess.TimeoutExpired):
+            p.communicate(timeout=10)  # ends when the last one that holds the pipes is gone
+        if out:
+            _remove(out)
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise RuntimeError(f"{Path(cmd[0]).name}: no result after {seconds:g} s") from e
+        raise
+    if check and p.returncode:
+        raise RuntimeError(f"{Path(cmd[0]).name} failed: {_line(log)}")
+    return subprocess.CompletedProcess(cmd, p.returncode, said, log)
+
+
+def _line(log: bytes) -> str:
+    return " ".join(log.decode("utf-8", "replace")[-600:].split())
 
 
 def kill_tree(p: subprocess.Popen) -> None:
-    """On Windows ffmpeg may be a small starter of a package manager, and killing that one alone leaves the real ffmpeg running."""
-    if os.name == "nt" and p.poll() is None:
-        with suppress(OSError, subprocess.SubprocessError):
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
+    """ffmpeg may be a small starter of a package manager, and killing that one alone leaves the real ffmpeg running.
+    Its children are looked for instead of giving ffmpeg a process group of its own: that would hide it from Ctrl+C and from the cancel button of Studio."""
+    children: list[int] = []
+    if p.poll() is None:
+        with suppress(OSError, ValueError, subprocess.SubprocessError):
+            children = processes.below(p.pid)
     with suppress(OSError):
         p.kill()
+    for pid in children:
+        with suppress(OSError):
+            os.kill(pid, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)  # Windows has no SIGKILL, and ends a program just as hard for the other
 
 
-def _limit(p: subprocess.Popen, seconds: float | None) -> threading.Timer:
-    """Ends the process after that time unless cancelled, which also frees a read or write that waits for it. None: no limit."""
-    t = threading.Timer(max(0, seconds or 0), kill_tree, (p,))
-    t.daemon = True
-    if seconds is not None:
-        t.start()
-    return t
+class _Limit:
+    """Ends a program that takes too long, which also frees a read or write that waits for it. total: seconds from now on. None: no limit."""
+
+    def __init__(self, p: subprocess.Popen, total: float | None = None):
+        self.hit: float | None = None  # the limit it was ended for
+        self._p, self._over = p, threading.Event()
+        self._total, self._step = self._from_now(total), self._from_now(None)
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    @staticmethod
+    def _from_now(seconds: float | None) -> tuple[float, float]:
+        return (math.inf, 0) if seconds is None else (time.monotonic() + seconds, seconds)
+
+    def _watch(self) -> None:
+        while not self._over.wait(0.2):
+            at, seconds = min(self._total, self._step)
+            if time.monotonic() >= at:
+                self.hit = seconds
+                return kill_tree(self._p)
+
+    @contextmanager
+    def within(self, seconds: float):
+        """For one wait. What the caller does between two of them does not count."""
+        self._step = self._from_now(seconds)
+        try:
+            yield
+        finally:
+            self._step = self._from_now(None)
+
+    def cause(self) -> subprocess.TimeoutExpired | None:
+        return None if self.hit is None else subprocess.TimeoutExpired("ffmpeg", self.hit)
+
+    def cancel(self) -> None:
+        self._over.set()
 
 
 def sha256_file(path) -> str:
@@ -147,7 +227,7 @@ def is_media(path) -> bool:
             or b[:1] == b"\xff" and b[1:2] >= b"\xe0")
 
 
-def probe(video, timeout: float = 900) -> dict:
+def probe(video, timeout: float | None = None) -> dict:
     """Stream facts. Frame count comes from decoding, never from container metadata. Works with ffmpeg alone when there is no ffprobe."""
     if not (ffprobe := find_tool("ffprobe")):
         return _probe_with_ffmpeg(video, timeout)
@@ -163,7 +243,7 @@ def probe(video, timeout: float = 900) -> dict:
             "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt", ""), "audio_codec": a["codec_name"] if a else "", "sample_rate": int(a["sample_rate"]) if a else 0}
 
 
-def _probe_with_ffmpeg(video, timeout: float) -> dict:
+def _probe_with_ffmpeg(video, timeout: float | None) -> dict:
     """probe() from the log of a full decode. The log rounds frame rates to two decimals, so the NTSC rates are restored by name."""
     log = run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video), "-map", "0:v:0?", "-map", "0:a:0?", "-fps_mode:v", "passthrough",
                "-f", "null", "-"], timeout).stderr.decode("utf-8", "replace")
@@ -199,7 +279,7 @@ def audio_seconds(path) -> float:
 def missing_colors(video) -> dict[str, str]:
     """BT.709 for the colour facts that an HD film in YUV leaves open; players assume the same. Empty when it names its matrix, is smaller or is RGB.
     Without the label FFmpeg reads it as BT.601, which shifts greens and reds."""
-    p = subprocess.run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video)], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    p = run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video)], 60, check=False)
     log = p.stderr.decode("utf-8", "replace")  # the exit code is 1: there is no output file
     m = re.search(r"^\s*Stream #\d+:\d+.*?: Video: .*?\b(?:yuv|nv|p0)\w+(?:\(([^)]*)\))?, (\d+)x(\d+)", log, re.M)
     if not m or (max(int(m[2]), int(m[3])) < 1280 and min(int(m[2]), int(m[3])) < 720):
@@ -220,7 +300,7 @@ def software() -> Codec:
 
 
 def is_draft(video) -> bool:
-    p = subprocess.run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video)], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    p = run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video)], 60, check=False)
     return DRAFT.encode() in p.stderr
 
 
@@ -238,7 +318,7 @@ def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: f
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+{EXACT},"
             f"crop={width}:{height},setsar=1,format=yuv420p")
     run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", str(source), "-map", "0:v:0", "-vf", look, "-frames:v", str(frames), "-an", "-map_metadata", "-1",
-         "-c:v", "libx264", "-crf", "12", "-preset", "fast", *lean(), *(x for k, v in assumed.items() for x in (f"-{k}", v)), "-r", str(fps), str(out)])
+         "-c:v", "libx264", "-crf", "12", "-preset", "fast", *lean(), *(x for k, v in assumed.items() for x in (f"-{k}", v)), "-r", str(fps), str(out)], out=out)
     if (got := probe(out)["frames"]) != frames:
         Path(out).unlink()
         raise ValueError(f"{Path(source).name} gives {got} frames at {fps} fps from {in_s:g} s on, the shot needs {frames}")
@@ -277,7 +357,9 @@ def _seek(video, start: int) -> list[str]:
 
 def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0, count: int | None = None,
            fit: str = "stretch", timeout: float | None = None) -> Iterator[np.ndarray]:
-    """Yield decoded frames as uint8 arrays (BGR or gray). fit="cover" center-crops instead of distorting."""
+    """Yield decoded frames as uint8 arrays (BGR or gray). fit="cover" center-crops instead of distorting.
+    Ends with an error when ffmpeg gives no frame for stall_s(). timeout: also a limit for all of it, for the test of an encoder; a film has none."""
+    step = stall_s()
     if seek := _seek(video, start):
         start = 0
     vf = [f"trim=start_frame={start}" + (f":end_frame={start + count}" if count is not None else "")]
@@ -289,19 +371,30 @@ def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     shape = (height, width) if gray else (height, width, 3)
     size = int(np.prod(shape))
-    done, limit = False, _limit(p, timeout)
+    done, limit = False, _Limit(p, timeout)
+    wait = total_s() if start else step  # without an index all frames before the first one are decoded, and nothing shows that it goes on
     try:
-        while buf := p.stdout.read(size):
-            if len(buf) != size:
+        while True:
+            with limit.within(wait):
+                buf = p.stdout.read(size)
+            wait = step
+            if not buf:
+                break
+            if len(buf) != size and not limit.hit:
                 raise RuntimeError(f"truncated frame while decoding {video}")
+            if len(buf) != size:
+                break
             yield np.frombuffer(buf, np.uint8).reshape(shape)
         done = True
     finally:
         p.stdout.close()
         if not done:
-            p.kill()
-        code = p.wait()
+            kill_tree(p)
+        with limit.within(step):
+            code = p.wait()
         limit.cancel()
+    if code and limit.hit:
+        raise RuntimeError(f"ffmpeg gave no more frames of {video} for {limit.hit:g} s") from limit.cause()
     if code:
         raise RuntimeError(f"ffmpeg could not decode {video} (exit {code})")
 
@@ -311,12 +404,13 @@ class Encoder:
 
     audio must be as long as `frames`, within 0.1 s. loop_audio=True is for plain background music: it repeats and is cut at the end.
     codec: only assemble() may give one, see framecraft/hardware.py. Engines leave it out, so a kept shot always has the quality of libx264.
-    timeout: seconds until ffmpeg is ended, for the test of an encoder; a film has none."""
+    ffmpeg is ended when it takes no frame for stall_s(), or needs more than total_s() to finish the file.
+    timeout: also a limit for all of it, for the test of an encoder; a film has none."""
     AUDIO_TOLERANCE_S = 0.1
 
     def __init__(self, out, width: int, height: int, fps: int | Fraction, *, images: bool = False, audio=None, frames: int | None = None, loop_audio: bool = False,
                  codec: Codec | None = None, timeout: float | None = None):
-        self.out = Path(out)
+        self.out, self._step, self._finish = Path(out), stall_s(), total_s()
         if audio:
             if frames is None:
                 raise ValueError("audio needs the number of frames")
@@ -333,40 +427,46 @@ class Encoder:
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", str(out)]
         self._log = open(self.out.with_name(self.out.name + ".log"), "w+b")
         self._p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._log)
-        self._limit = _limit(self._p, timeout)
+        self._limit = _Limit(self._p, timeout)
 
     def write(self, data) -> None:
         """Raises as soon as ffmpeg has ended, so nobody computes frames for a film that cannot be finished."""
         try:
             if self._p.poll() is None:
-                self._p.stdin.write(data)
+                with self._limit.within(self._step):
+                    self._p.stdin.write(data)
                 return
         except OSError:
             pass
         code = self._p.wait()
-        raise EncodeError(f"ffmpeg encode failed: {self._error() or f'it ended early with code {code}'}")
+        raise self._error(code)
 
-    def _error(self) -> str:
+    def _error(self, code: int) -> EncodeError:
+        """What ffmpeg said comes first. Only when it said nothing, the time limit is the whole reason, and then also the cause."""
         self._log.seek(0)
-        return self._log.read().decode("utf-8", "replace")[-600:]
+        said, late = _line(self._log.read()), self._limit.hit and f"it did not go on for {self._limit.hit:g} s"
+        e = EncodeError(f"ffmpeg encode failed: {f'{said} ({late})' if said and late else said or late or f'it ended early with code {code}'}")
+        e.__cause__ = None if said else self._limit.cause()
+        return e
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc, *_):
-        try:
-            self._p.stdin.close()
-        except OSError:
-            pass
-        code = self._p.wait()
+        if exc:
+            kill_tree(self._p)
+        with self._limit.within(self._finish):
+            with suppress(OSError):
+                self._p.stdin.close()
+            code = self._p.wait()
         self._limit.cancel()
-        err = self._error()
+        err = self._error(code)
         self._log.close()
-        Path(self._log.name).unlink()
+        _remove(self._log.name)
         if exc or code:
-            self.out.unlink(missing_ok=True)  # never leave a half-written video that looks finished
+            _remove(self.out)  # never leave a half-written video that looks finished
         if code and not exc:
-            raise EncodeError(f"ffmpeg encode failed: {err}")
+            raise err
 
 
 def _linear(c) -> np.ndarray:

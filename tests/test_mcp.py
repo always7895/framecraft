@@ -108,6 +108,122 @@ def test_real_process_over_stdio(tmp_path):
     assert (tmp_path / "plan/brief.json").is_file()
 
 
+# ---------- revision 2026-07-28 ----------
+MCP = "io.modelcontextprotocol/"
+META = {MCP + "protocolVersion": "2026-07-28", MCP + "clientInfo": {"name": "t", "version": "1"}, MCP + "clientCapabilities": {}}
+SCHEMA = json.loads((ROOT / "tests/fixtures/mcp_2026_07_28.schema.json").read_text(encoding="utf-8"))["$defs"]
+KINDS = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float), "null": type(None)}
+
+
+def flaws(x, s, at="$"):
+    """What is wrong with x by a JSON Schema, for the keywords the official file uses here. An unknown keyword is an error, never ignored."""
+    assert not s.keys() - {"$ref", "type", "const", "enum", "required", "properties", "additionalProperties", "items", "anyOf", "allOf", "minimum", "maximum", "format"}
+    if "$ref" in s:
+        yield from flaws(x, SCHEMA[s["$ref"].rsplit("/", 1)[1]], at)
+    kinds = [s["type"]] if isinstance(s.get("type"), str) else s.get("type", [])
+    if kinds and not any(isinstance(x, KINDS[k]) and (k == "boolean" or not isinstance(x, bool)) for k in kinds):
+        yield f"{at} is no {kinds}"
+        return
+    if "const" in s and x != s["const"] or "enum" in s and x not in s["enum"]:
+        yield f"{at} is {x!r}"
+    if "minimum" in s and x < s["minimum"] or "maximum" in s and x > s["maximum"]:
+        yield f"{at} is out of range"
+    if isinstance(x, dict):
+        yield from (f"{at}.{k} is missing" for k in s.get("required", ()) if k not in x)
+        for k, v in x.items():
+            if isinstance(rule := s.get("properties", {}).get(k, s.get("additionalProperties", {})), dict):
+                yield from flaws(v, rule, f"{at}.{k}")
+            elif not rule:
+                yield f"{at}.{k} is not allowed"
+    if isinstance(x, list) and "items" in s:
+        for i, v in enumerate(x):
+            yield from flaws(v, s["items"], f"{at}[{i}]")
+    for one in s.get("allOf", ()):
+        yield from flaws(x, one, at)
+    if "anyOf" in s and all(any(flaws(x, one, at)) for one in s["anyOf"]):
+        yield f"{at} matches none of the choices"
+
+
+def modern(server, method, meta=META, **params):
+    return ask(server, method, params | {"_meta": meta})
+
+
+def fits(answer, name):
+    answer = json.loads(json.dumps(answer, allow_nan=False))
+    assert not list(flaws(answer, SCHEMA[name])), list(flaws(answer, SCHEMA[name]))
+    return answer
+
+
+def test_the_schema_check_finds_flaws(server):
+    good_one = modern(server, "server/discover")
+    assert not list(flaws(good_one, SCHEMA["DiscoverResultResponse"])) and not list(flaws(META, SCHEMA["RequestMetaObject"]))
+    for change in ({"ttlMs": -1}, {"ttlMs": "1"}, {"ttlMs": True}, {"cacheScope": "all"}, {"supportedVersions": [1]}, {"capabilities": []},
+                   {"_meta": {MCP + "serverInfo": {"name": "x"}}}):
+        assert list(flaws(good_one | {"result": good_one["result"] | change}, SCHEMA["DiscoverResultResponse"])), change
+    for gone in ("resultType", "ttlMs", "supportedVersions"):
+        assert list(flaws(good_one | {"result": {k: v for k, v in good_one["result"].items() if k != gone}}, SCHEMA["DiscoverResultResponse"])), gone
+    assert list(flaws(ask(server, "tools/list"), SCHEMA["ListToolsResultResponse"]))  # an answer by the old rules is not one by the new rules
+
+
+def test_modern_discover_and_list_need_no_handshake(server):
+    r = fits(modern(server, "server/discover"), "DiscoverResultResponse")["result"]
+    assert r["supportedVersions"] == ["2026-07-28"] and r["capabilities"] == {"tools": {}} and "cannot publish" in r["instructions"]
+    assert r["_meta"][MCP + "serverInfo"]["version"] == framecraft.__version__
+    r = fits(modern(server, "tools/list"), "ListToolsResultResponse")["result"]
+    assert r["resultType"] == "complete" and r["ttlMs"] > 0 and r["_meta"][MCP + "serverInfo"]["name"] == "framecraft"
+    assert r["tools"] == modern(server, "tools/list")["result"]["tools"] == ask(server, "tools/list")["result"]["tools"]
+    assert {t["name"] for t in r["tools"]} == NAMES and len(r["tools"]) == 6
+
+
+def test_modern_call_and_its_errors(server, tmp_path):
+    r = modern(server, "tools/call", name="framecraft_doctor", arguments={})
+    fits(r["result"], "CallToolResult")
+    assert good(r)["checks"] and r["result"]["resultType"] == "complete" and r["result"]["_meta"]
+    secret = put(tmp_path / "secret.json", {})
+    for name, args, code in (("framecraft_audit_qa", {"video": str(secret)}, "PATH_OUTSIDE_ROOT"), ("framecraft_audit_qa", {"video": 3}, "INVALID_ARGUMENT"),
+                             ("framecraft_audit_qa", {"video": "none.mp4"}, "TOOL_FAILED"),
+                             ("framecraft_prepare_publish_pack", {"video": "a", "meta": "b", "out": "c", "approve_publish": True}, "INVALID_ARGUMENT")):
+        r = fits(modern(server, "tools/call", name=name, arguments=args)["result"], "CallToolResult")
+        assert r["isError"] and r["structuredContent"]["error_code"] == code, r
+    refused(modern(server, "tools/call", name="framecraft_publish", arguments={}), -32602, "UNKNOWN_TOOL")
+    assert not list(server.work.root.iterdir())
+
+
+@pytest.mark.parametrize("asked", ["1900-01-01", "2025-11-25", "2099-01-01"])
+def test_modern_version_that_is_not_supported(server, asked):
+    for method in ("server/discover", "tools/list", "initialize"):
+        a = fits(modern(server, method, META | {MCP + "protocolVersion": asked}), "UnsupportedProtocolVersionError")
+        assert a["error"]["code"] == -32022 and a["error"]["data"]["supported"] == ["2026-07-28"] and a["error"]["data"]["requested"] == asked
+
+
+def test_modern_requests_that_are_incomplete_or_removed(server):
+    for meta in ({k: v for k, v in META.items() if not k.endswith("clientCapabilities")}, {k: v for k, v in META.items() if not k.endswith("protocolVersion")},
+                 META | {MCP + "clientCapabilities": []}, META | {MCP + "protocolVersion": 20260728}):
+        assert list(flaws(meta, SCHEMA["RequestMetaObject"]))
+        a = modern(server, "tools/list", meta)
+        refused(a, -32602, "INVALID_ARGUMENT")
+        fits(a["error"], "InvalidParamsError")
+    for method in ("ping", "initialize", "logging/setLevel", "subscriptions/listen"):
+        a = modern(server, method, protocolVersion="2025-11-25")
+        refused(a, -32601, "METHOD_NOT_FOUND")
+        fits(a["error"], "MethodNotFoundError")
+    assert server.handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1, "_meta": META}}) is None
+
+
+def test_both_generations_in_one_process_do_not_touch_each_other(tmp_path):
+    old = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
+    asked = [("server/discover", {"_meta": META}), ("initialize", old), ("tools/list", {"_meta": META}), ("ping", {}), ("tools/list", {"_meta": {"progressToken": 1}}),
+             ("ping", {"_meta": META}), ("tools/list", {}), ("tools/call", {"name": "framecraft_plan_brief", "arguments": {}, "_meta": META}),
+             ("tools/call", {"name": "framecraft_plan_brief", "arguments": {}})]
+    p = subprocess.run([sys.executable, "-m", "framecraft", "mcp", "--root", str(tmp_path)], capture_output=True, timeout=120, env={**os.environ, "PYTHONPATH": str(ROOT)},
+                       input="".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": x}) + "\n" for i, (m, x) in enumerate(asked)).encode())
+    got = [json.loads(x) for x in p.stdout.decode("utf-8").splitlines()]
+    assert p.returncode == 0 and [g["id"] for g in got] == list(range(len(asked)))
+    assert [g.get("result", {}).get("resultType") for g in got] == ["complete", None, "complete", None, None, None, None, "complete", None]
+    assert got[1]["result"]["protocolVersion"] == "2025-06-18" and got[3]["result"] == {} and got[4]["result"] == got[6]["result"]
+    assert got[5]["error"]["code"] == -32601 and got[7]["result"]["isError"] and got[8]["error"]["code"] == -32602
+
+
 # ---------- sandbox ----------
 @pytest.mark.parametrize("name", ["../secret.json", "a/../../secret.json", "ABSOLUTE"])
 def test_paths_outside_the_root_are_refused(server, tmp_path, name):
@@ -228,7 +344,7 @@ def test_audit_finds_defects(server, make_video):
 @needs_ffmpeg
 def test_publish_pack_is_always_a_dry_run(server, film, monkeypatch):
     from framecraft.media import sha256_file
-    from framecraft.publish import base
+    from framecraft.publish import PLATFORMS, base
     monkeypatch.setattr(base, "https", lambda *a, **k: pytest.fail("the network was used"))
     for e in ("FRAMECRAFT_TIKTOK_TOKEN", "FRAMECRAFT_X_TOKEN", "FRAMECRAFT_YOUTUBE_TOKEN"):
         monkeypatch.setenv(e, "a-token")
@@ -237,6 +353,10 @@ def test_publish_pack_is_always_a_dry_run(server, film, monkeypatch):
     r = good(call(server, "framecraft_prepare_publish_pack", video="clip.mp4", meta="meta.json", out="one"))
     assert r["status"] == "HOLD" and r["sent"] is False and r["rights"]["verdict"] == "MISSING"
     assert len(r["platforms"]) == 6 and {p["status"] for p in r["platforms"]} == {"dry_run"} and "one/manifest.json" in r["files"]
+    with monkeypatch.context() as patch:
+        patch.setattr(PLATFORMS["youtube_shorts"], "max_s", 0.1)  # one that refuses the film does not speak for the others
+        mixed = good(call(server, "framecraft_prepare_publish_pack", video="clip.mp4", meta="meta.json", out="mixed"))
+    assert mixed["status"] == r["status"] == "HOLD" and {p["status"] for p in mixed["platforms"]} == {"dry_run", "blocked"}
     asset = {"asset_id": "film-A", "sha256": sha256_file(film), "role": "film", "origin": "assembled", "provider": "framecraft"}
     for use, verdict, status in (("unknown", "BLOCKED", "FAIL"), ("allowed", "CLEARED", "HOLD")):
         put(root / "provenance.json", {"assets": [asset | {"commercial_use": use}]})

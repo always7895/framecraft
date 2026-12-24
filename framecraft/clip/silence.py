@@ -79,7 +79,7 @@ def retime(words: Words, runs: list[Run], fps: Fraction) -> Words:
         r = next(r for r in runs if r.first <= frame < r.first + r.count)
         by = float((r.at - r.first) / fps)
         out.append(w.model_copy(update={"start_s": round(max(0.0, w.start_s + by), 6), "end_s": round(min(w.end_s + by, end), 6)}))
-    return Words(timing_source=words.timing_source, words=tuple(out))
+    return Words(timing_source=words.timing_source, text_source=words.text_source, words=tuple(out))
 
 
 def _cut_sound(source: Path, runs: list[Run], fps: Fraction, out: Path) -> None:

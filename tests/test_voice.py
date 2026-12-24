@@ -218,7 +218,7 @@ def test_no_speech_engine_is_a_dependency_or_an_import():
 
 def test_doctor_lists_voices_as_optional(tmp_path, monkeypatch):
     rows = {r["check"]: r for r in doctor.voice()}
-    assert set(rows) == {"voice external", "voice kokoro", "voice faster-whisper"}
+    assert set(rows) == {"voice external", "voice kokoro", "voice breezyvoice", "voice faster-whisper"}
     assert all(r["status"] == "info" and "optional, skipped" in r["detail"] and r["fix"] for r in rows.values())
     monkeypatch.setenv("FRAMECRAFT_KOKORO_PYTHON", str(tmp_path / "private-name"))
     monkeypatch.setenv("FRAMECRAFT_TTS_COMMAND", json.dumps([sys.executable, "{text}", "{out_wav}"]))

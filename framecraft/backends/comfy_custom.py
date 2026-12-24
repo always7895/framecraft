@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -119,10 +120,11 @@ def build(job: JobSpec, p: CustomParams) -> tuple[dict[str, dict], list[str]]:
 class ComfyCustomBackend(ComfyRemoteBackend):
     name = "custom"
 
-    def __init__(self, out_dir: Path, url: str | None = None, token: str | None = None, *, max_pending: int = 0, timeout_s: float = 7200, poll_s: float = 2):
+    def __init__(self, out_dir: Path, url: str | None = None, token: str | None = None, *, max_pending: int = 0, timeout_s: float = 7200, poll_s: float = 2,
+                 force_resend: Collection[str] = ()):
         """max_pending: how many jobs of other programs may already be queued on this machine."""
         url = url or os.environ.get("FRAMECRAFT_COMFY_URL") or os.environ.get("FRAMECRAFT_COMFY_LOCAL_URL") or DEFAULT_URL
-        super().__init__(out_dir, url, token, allow_loopback=True, timeout_s=timeout_s, poll_s=poll_s)
+        super().__init__(out_dir, url, token, allow_loopback=True, timeout_s=timeout_s, poll_s=poll_s, force_resend=force_resend)
         self.local, self.max_pending = is_local(url), max_pending
         if self.local:
             self._token = None  # the remote token is never sent to a local server
@@ -152,11 +154,7 @@ class ComfyCustomBackend(ComfyRemoteBackend):
 
     def preflight(self, graph: dict[str, dict]) -> None:
         """Refuse before anything is uploaded or queued when the server lacks a node."""
-        try:
-            known = json.loads(self._call("/object_info"))
-        except ValueError:
-            known = None
-        if not isinstance(known, dict) or not known:
+        if not (known := self._json("/object_info")):
             raise BackendError("ComfyUI /object_info gave no node list, so the workflow was not sent")
         missing: dict[str, list[str]] = {}
         for k, node in graph.items():
@@ -177,15 +175,29 @@ class ComfyCustomBackend(ComfyRemoteBackend):
         return next(iter(saved.values()))
 
     def submit(self, job: JobSpec) -> RenderResult:
-        """The clip has the size the workflow gave it, and the frame rate and number of frames of the job. Autopilot fits the size."""
         self.check(job)
+        if done := self.resume(job):  # before the questions about the queue and the nodes, which are for new runs
+            return done
         p = CustomParams(**job.params)
         graph = build(job, p)[0]
         if self.local:
             self.refuse_busy(self.max_pending)
         self.preflight(graph)
-        prompt_id, outputs = self._run(job, graph, [slot for key, slot in (("image", "start"), ("end_image", "end")) if key in p.bind])
-        files = self._result(outputs, p)
+        return self._send(job, graph, [slot for key, slot in (("image", "start"), ("end_image", "end")) if key in p.bind])
+
+    def _graph(self, job: JobSpec) -> dict[str, dict]:
+        return build(job, CustomParams(**job.params))[0]
+
+    def _output(self, job: JobSpec) -> str:
+        return CustomParams(**job.params).output
+
+    def _outputs(self, job: JobSpec) -> int:
+        known = self._json("/object_info")
+        return sum(bool((known.get(node["class_type"]) or {}).get("output_node", True)) for node in self._graph(job).values())  # one we know nothing about counts
+
+    def _collect(self, job: JobSpec, prompt_id: str, outputs: dict) -> RenderResult:
+        """The clip has the size the workflow gave it, and the frame rate and number of frames of the job. Autopilot fits the size."""
+        files = self._result(outputs, CustomParams(**job.params))
         folder = self.out_dir / job.id
         folder.mkdir(parents=True, exist_ok=True)
         out, assumed = self.out_dir / f"{job.id}.mp4", {}

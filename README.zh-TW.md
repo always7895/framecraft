@@ -22,7 +22,7 @@ framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcas
 **請從 tag 安裝 `framecraft-studio`，不要從 PyPI 裝 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.5.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.6.0"
 ```
 
 `framecraft-studio` 還沒有上架 PyPI，專案名稱待開通。在那之前，本文所有指令都從 GitHub 安裝已標記版本的原始碼，需要 `git`。匯入名稱與指令是 `framecraft`。`framecraft doctor` 會找出混裝並列出修復指令。
@@ -38,7 +38,7 @@ FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.5.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.6.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -158,6 +158,12 @@ framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 7. **規則與紅隊。** 標題、字卡與各平台文案都過你的 YAML 規則，規則檔本身也要通過規避測試。
 8. **打包或發布。** 先寫出 `provenance.json`。商用企劃（`intended_use`，預設值）只要有任何素材的商用權利是 `forbidden` 或 `unknown`，就以 `RIGHTS_BLOCKED` 停在這裡。預設以 `HOLD` 結束：發布包備妥，沒有送出。請先以原尺寸看完影片，確定要發再加 `--approve-publish` 重跑。
 
+**核准的就是送出的那支。** `--approve-publish` 不製作任何東西，只送出停在 HOLD 的 `film_A.mp4`（另一支用 `--variant B`）。它的 SHA-256 必須等於閘門寫進 `report.json` 的值，`provenance.json`、企劃與規則也必須和那次執行相同。任一不符就什麼都不送，以 `APPROVAL_STALE` 結束：請先不帶這個選項重跑，看過影片再核准。結果寫在 `publish_report_A.json`，`report.json` 維持 HOLD。
+
+**重跑時。** 用到的東西都沒變，聲音母帶與成片就沿用（報告中的 `reused`）。檔案、文字、字型、編碼器選項、FFmpeg 或 FrameCraft 版本有變才重做。閘門每次都會重新檢查。
+
+**一個平台不收，不影響其他平台。** 例如 75 秒的影片超過 YouTube Shorts 上限：執行仍以 HOLD 結束，並寫明是哪個平台、什麼原因，`--approve-publish` 會送往其他平台。其他平台都處理完後，因為有平台沒收到，會以 `PUBLISH_BLOCKED`、結束代碼 1 收尾；從 `platforms` 移除該平台即可避免。所有平台都不收時沒有東西可核准；權利未釐清一律全部擋下。
+
 結束代碼：HOLD 或 PASS 為 0，WAITING 為 2，FAIL 為 1。任何階段沒過就停。`report.json` 以 `status`（`PASS`、`HOLD`、`WAITING`、`FAIL`）與 `error_code` 指明原因。時間軸解析與引擎路由在第 1 步之前完成，列為階段 0。
 
 範例裡沒列出的鏡頭欄位：`engine`、`start` 與 `end`（關鍵幀）、`source`（現成片段）、`camera`（`moving` 或 `locked`）、`job`（其他工作欄位，例如 `width`、`num_frames`）、`estimate_s`。檔案欄位可以寫路徑，或寫成含 `path`、`sha256`、`in_s`（片段內起點）、`asset_id` 的物件。
@@ -204,7 +210,9 @@ v1.2.0 新增。在 brief 加上 `voiceover`；沒有這個欄位時，成片與
 ```
 
 - **時間。** 每段旁白在自己的鏡頭內，或在 `start_s` 與 `end_s` 之間說完。掛在 `hook-a` 或 `hook-b` 的段落只屬於那支影片，所以 A、B 各有自己的 `voiceover_A.wav`、`words_A.json`、`master_A.wav`。說不完會在算任何鏡頭之前停下，絕不截斷。
-- **人聲。** `provider` 可選 `prerecorded`（`audio_path` 指定的檔案）、`external`（你的指令）、`kokoro`、`silent`（佔位靜音），或 `auto`，取前三種中第一個已設定的。FrameCraft 不內含語音引擎。`external` 執行 `FRAMECRAFT_TTS_COMMAND` 的 JSON 清單，例如 `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`，不經過 shell。`kokoro` 在自己的 Python 環境執行，由 `FRAMECRAFT_KOKORO_PYTHON` 指定。兩者也可寫在狀態資料夾的 `voice.json`，欄位為 `tts_command` 與 `kokoro_python`；絕不從 brief 讀取。已設定的人聲不需要 `--submit` 就會執行。
+- **人聲。** `provider` 可選 `prerecorded`（`audio_path` 指定的檔案）、`external`（你的指令）、`kokoro`、`silent`（佔位靜音），`breezyvoice`，或 `auto`：依序取你的檔案、你的指令、`kokoro`、`breezyvoice` 中第一個已設定的。套件不內含語音模型。`external` 執行 `FRAMECRAFT_TTS_COMMAND` 的 JSON 清單，例如 `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`，不經過 shell。`kokoro` 在自己的 Python 環境執行，由 `FRAMECRAFT_KOKORO_PYTHON` 指定。兩者也可寫在狀態資料夾的 `voice.json`，欄位為 `tts_command` 與 `kokoro_python`；絕不從 brief 讀取。已設定的人聲不需要 `--submit` 就會執行。
+- **免設定的旁白。** v1.6.0 新增。`framecraft voice install` 先列出來源、大小與授權，同意後下載約 570 MB，之後由 BreezyVoice 在 CPU 上唸華語與英文。預設音色 `female_tw` 是合成音色，由字錯率與口音分類器兩項量測選出。**尚未經真人試聽**；分類器與調音都用到 Common Voice，並非完全獨立。在滿載的電腦上，合成時間是音長的 6.2 到 7.8 倍；閒置時沒有量過。數字與樣本見 [docs/VOICE.md](docs/VOICE.md)。
+- **沒有腳本？** v1.6.0 新增。`framecraft transcribe talk.mp4 --out talk` 以 faster-whisper 把錄音轉成 `words.json` 與 `.srt`。內容是機器聽到的，發布前請校對。資料夾已有 `words.json` 或 `words.srt` 時會拒絕執行。以 100 段台灣華語實測，字錯率 `small` 為 11.9%，`breeze-asr-25` 為 6.6%。
 - **字幕。** 觀眾看到的一律是你的腳本，語音辨識只提供時間：`pip install faster-whisper`（選用、跑 CPU、首次使用會下載模型）。沒安裝就估算時間，`words.json` 會標明 `script_estimated`。要手動校時，改 `words_A.json`、把 `timing_source` 設為 `manual` 再跑一次。
 - **外觀。** 正在說的字用 `highlight_color`，其他字用 `color`；兩色在編碼後的成片都必須達到 WCAG 4.5。`"captions": {"position": "center"}` 可移動字幕，例如鏡頭底部已有 `card` 時。`"captions": null` 不燒字幕。`.srt` 與 `.ass` 一律會輸出。
 - **聲音。** 你的 `audio` 或佔位配樂會成為人聲下的底樂，有人說話時自動壓低（FFmpeg `sidechaincompress`；`ducking` 可調 `bed_db`、`threshold_db`、`ratio`、`attack_ms`、`release_ms`）。母帶為 -14 LUFS、最高 -2 dBTP。報告的 `ducked_db` 是實測壓低量。
@@ -285,6 +293,26 @@ framecraft studio --root out
 - **不能發布。** HOLD 的影片只顯示指令，由你在終端機輸入。`brief.json` 在成片之後改過，就不再顯示指令，直到你重跑成片。
 - **不會送出雲端或 GPU 鏡頭，但重跑不一定免費。** 重跑不帶 `--submit`，所以這些引擎的鏡頭會停在等待。不需要 `--submit` 的部分會照常執行，包括你在 `FRAMECRAFT_TTS_COMMAND` 設定的語音指令與素材來源插件；若它們是付費服務，重跑就可能產生費用。
 - **誰連得到。** 只綁 `127.0.0.1`，沒有可更改的選項，並檢查 `Host`、`Origin` 與權杖。權杖每次啟動都不同，而且就在網址裡，請勿轉貼。重新整理頁面後，請再開一次該網址。在容器內執行時連不到。
+
+## 清理舊檔
+
+v1.6.0 新增。
+
+```bash
+framecraft clean out                                    # 只列出：類別、大小、路徑
+framecraft clean out --days 7 --category cache --apply  # 真的刪除，無法復原
+```
+
+`out` 是 `autopilot` 的輸出資料夾，或放了好幾個這種資料夾的上層。沒寫 `--days` 時只列 30 天以上的檔案。
+
+| 類別 | 內容 |
+|---|---|
+| `runs` | 草稿與草稿報告；沒走到最後階段那次執行的 `report.json` |
+| `cache` | 免費 CPU 引擎畫的鏡頭、轉檔後的片段、配樂、混音與母帶。下次執行會重做 |
+| `temp` | 被強制中止的執行留下的半成品，一天內的不動 |
+| `downloads` | 狀態資料夾裡的素材庫影片與來源插件片段，所有影片共用。指名才清：下次執行需要網路，也可能抓到不同片段 |
+
+其他一律保留：`film_A.mp4` 與 `film_B.mp4` 永遠不刪，閘門沒過的也一樣；另有 HOLD 成片的報告、`publish_report_*.json`、`provenance.json`、`publish/`、收據、企劃、旁白、你放進去的片段、雲端或 GPU 引擎算的片段，以及與該資料夾內任一份企劃所列檔案同名的檔。放在別處的企劃它不知道。舊的 `film_A.timeline.json` 要匯出時需要片段與聲音，請先重跑企劃。Blender 的工作資料夾與系統暫存區的殘檔不在清理範圍。
 
 ## 草稿與硬體編碼
 
@@ -377,7 +405,7 @@ framecraft mcp --root /path/to/your/films
 
 - **只限一個資料夾。** 所有路徑都必須在 `--root` 內，包括 timeline 與 brief 裡寫的路徑，並以連結解開後的位置為準。其他一律回錯誤 `-32010`、`PATH_OUTSIDE_ROOT`。結果只寫進新的或空的資料夾，不會覆寫任何檔案。
 - **錯誤碼。** `-32700`、`-32600`、`-32601`、`-32602` 依 JSON-RPC。工具做不到時回 `isError` 與 `TOOL_FAILED`。
-- **限制。** 支援 2024-11-05 到 2025-11-25、以 `initialize` 開場的協定版本；只會說更新的無交握版本的客戶端無法連線。呼叫逐一執行，長片要數分鐘。依 brief 算圖仍要在終端機執行。這條界線只涵蓋這些工具：若代理另有執行 shell 的權限，仍能用到命令列。
+- **限制。** 支援 2024-11-05 到 2025-11-25、以 `initialize` 開場的協定版本；v1.6.0 起也支援無交握的 2026-07-28，由每個請求自報版本。後者已對照官方 schema，尚未用該版本的實際客戶端測過。呼叫逐一執行，長片要數分鐘。依 brief 算圖仍要在終端機執行。這條界線只涵蓋這些工具：若代理另有執行 shell 的權限，仍能用到命令列。
 
 ## Docker 與 Colab
 
@@ -429,6 +457,7 @@ framecraft structure --matrix examples/hook_axes.json
 - 3D 工作可在 `colab` 與 `blender_local` 之間切換，Wan 或 FLUX 工作可在 `colab`、`comfy_remote`、`comfy_local` 之間切換，同一份 job JSON 不必改。
 - `params.engine` 選 ComfyUI 影片引擎：`wan`（預設）、`ltx`、`cogvideox`（需另裝 `ComfyUI-CogVideoXWrapper`）。模型檔名不同時用 `params.files`。
 - `custom` 可執行任何 ComfyUI 工作流。`params.workflow` 是「Export (API)」匯出的檔案，`params.bind` 以 `"<節點編號>.inputs.<欄位>"` 指定 `prompt`、`seed`、`width`、`height`、`frames`、`image` 等值要填到哪裡。節點、欄位與型別錯誤在 `plan` 就會列出；缺少的節點類型在送出任何東西之前以 `/object_info` 查出。改了工作流或綁定會重新算圖。`params.rights` 設 `"nc_restricted": true` 會擋下商用影片。欄位說明與兩份範本：[examples/comfy_workflows](examples/comfy_workflows/README.md)。
+- v1.6.0 新增：`comfy_remote`、`comfy_local` 與 `custom` 送出前先把該次執行記在 `clips/<鏡頭>.comfy.json`。逾時或當機後，下次執行會取回那次的結果，不再送一次。無法確認是否送達時會停止，要重送請用 `--force-resend SHOT`。只以假伺服器測過。
 - `fal_video` 的說明見[下方](#falai-文生影片)。
 - 規則包：`general_creative`、`commercial_brand`、`short_drama`、`documentary`、`tech_explainer`，在 `framecraft/qa/rules/presets/`。複製一份就能改成自己的。
 - Flow 預設值（`FlowPolicy`，可調）來自單一帳號的觀察，不是官方承諾。
@@ -488,11 +517,13 @@ my-format = "my_package:MyFormat"    # Exporter 類別，供 framecraft export -
 | Manim | 數學動畫 | 把 Manim 場景當成長片中的鏡頭 |
 | Three.js | 瀏覽器即時 3D | 要確定性逐幀輸出、聲音與打包 |
 
-FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、沒有內建語音引擎，社群也小得多。
+FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、套件不含語音模型，社群也小得多。
 
 ## 環境變數
 
 全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FAL_KEY`、`FRAMECRAFT_VAAPI_DEVICE`、`FRAMECRAFT_STATE_DIR`（收據、fal.ai 帳本、編碼器測試結果與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
+
+FFmpeg 卡住時會被結束：`FRAMECRAFT_STALL_S` 秒沒有新的一幀（預設 120），或單一指令超過 `FRAMECRAFT_TIMEOUT_S` 秒（預設 900）。機器較慢時請調高。
 
 ## 測試與安全
 

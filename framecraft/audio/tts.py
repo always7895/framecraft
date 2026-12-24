@@ -3,6 +3,7 @@
 prerecorded   a sound file you provide
 external      your own command, from FRAMECRAFT_TTS_COMMAND: a JSON list such as ["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]
 kokoro        Kokoro-82M in a separate Python environment, FRAMECRAFT_KOKORO_PYTHON
+breezyvoice   the voice of "framecraft voice install", see voice_setup.py. It needs no setting
 silent        silence of a plausible length, for tests and layout
 
 Other packages add voices through the entry point group framecraft.tts, see framecraft/plugins.py.
@@ -12,23 +13,30 @@ from a brief: a brief may come from somebody else, and a command in it would run
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
+import unicodedata
 import wave
 from abc import ABC, abstractmethod
 from pathlib import Path
 
 from framecraft.backends.base import BackendError, SourceRef
-from framecraft.media import run, tool
+from framecraft.media import run, sha256_file, tool
 
 from .words import speech_seconds
 
 RATE = 48000
 FIELDS = re.compile(r"\{(text|out_wav|voice|speed)\}")
 RUNNER = Path(__file__).with_name("kokoro_runner.py")
+BREEZY_RUNNER = Path(__file__).with_name("breezy_runner.py")
+DEFAULT_VOICE = "female_tw"  # chosen by measurement, see docs/VOICE.md
 
 
 def setting(env: str, key: str) -> str | list[str] | None:
@@ -154,6 +162,105 @@ class KokoroSubprocessTTSProvider(TTSProvider):
         _program([str(self.python), "-I", str(RUNNER)], self.name, json.dumps({"text": text, "voice": voice, "speed": speed, "out": str(out)}).encode())
 
 
+class Engine:
+    """A speech program that loads its model once and answers one JSON line per request until it is closed."""
+
+    def __init__(self, cmd: list[str], name: str):
+        self.name, self.log, self.lines = name, tempfile.TemporaryFile(), queue.Queue()
+        try:
+            self.process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
+        except OSError as e:
+            self.log.close()
+            raise BackendError(f"{name}: cannot start the program: {type(e).__name__}") from e
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        for line in self.process.stdout:
+            self.lines.put(line)
+        self.lines.put(b"")
+
+    def answer(self, timeout: float = 900) -> dict:
+        try:
+            line = self.lines.get(timeout=timeout)
+        except queue.Empty:
+            self.close()
+            raise BackendError(f"{self.name}: no result after {timeout:g} s") from None
+        try:
+            return json.loads(line)
+        except ValueError:  # it ended, or it wrote something else
+            code = self.close()
+            self.log.seek(0)
+            raise BackendError(f"{self.name}: ended with code {code}: {self.log.read().decode('utf-8', 'replace').strip()[-400:]}") from None
+
+    def ask(self, job: dict) -> dict:
+        try:
+            self.process.stdin.write(json.dumps(job).encode() + b"\n")
+            self.process.stdin.flush()
+        except OSError:
+            pass  # it ended; answer() says why
+        r = self.answer()
+        if "error" in r:
+            raise BackendError(f"{self.name}: {r['error']}")
+        return r
+
+    def close(self) -> int:
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        try:
+            return self.process.wait(5)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            return self.process.wait()
+
+
+_engine: Engine | None = None
+_engine_lock = threading.RLock()
+
+
+def close_engine() -> None:
+    """Frees the memory of the voice. The next text loads the model again."""
+    global _engine
+    with _engine_lock:
+        if _engine:
+            _engine.close()
+        _engine = None
+
+
+atexit.register(close_engine)
+
+
+class BreezyVoiceTTSProvider(TTSProvider):
+    name = "breezyvoice"
+    rights = {"license_id": "Apache-2.0", "license_url": "https://huggingface.co/gnehs/BreezyVoice-ONNX", "commercial_use": "allowed"}
+
+    def key(self) -> object:
+        from . import voice_setup
+        return [voice_setup.version(), sha256_file(BREEZY_RUNNER), sha256_file(voice_setup.OWN_VOICE), DEFAULT_VOICE]
+
+    def errors(self, voice: str = "", speed: float = 1.0) -> list[str]:
+        from . import voice_setup
+        out = [] if voice_setup.installed() else ["the voice is not installed; run framecraft voice install"]
+        return out + ([f"no voice {voice}; choose {' or '.join(voice_setup.VOICES)}"] if voice and voice not in voice_setup.VOICES else [])
+
+    def _make(self, text: str, out: Path, voice: str, speed: float) -> None:
+        global _engine
+        from . import voice_setup
+        if other := foreign(text):
+            raise BackendError(f"{self.name}: speaks Mandarin and English, and the text has {other!r}; use another provider for this language")
+        with _engine_lock:
+            if _engine is None or _engine.process.poll() is not None:
+                _engine = Engine([str(voice_setup.python()), "-I", str(BREEZY_RUNNER), str(voice_setup.root() / "model")], self.name)
+                _engine.answer()  # it is ready
+            _engine.ask({"text": text, "voice": voice or DEFAULT_VOICE, "speed": speed, "out": str(out)})
+
+
+def foreign(text: str) -> str:
+    """The first letter that is neither Chinese nor English, or "". Bopomofo counts as foreign: the voice does not read it."""
+    return next((c for c in text if c.isalpha() and not c.isascii() and not unicodedata.name(c, "").startswith(("CJK", "FULLWIDTH LATIN"))), "")
+
+
 class PrerecordedAudioProvider(TTSProvider):
     name = "prerecorded"
 
@@ -179,4 +286,4 @@ class SilentStubTTSProvider(TTSProvider):
             f.writeframes(bytes(2 * round(speech_seconds(text, speed) * RATE)))
 
 
-PROVIDERS: dict[str, type[TTSProvider]] = {c.name: c for c in (ExternalCLITTSProvider, KokoroSubprocessTTSProvider, SilentStubTTSProvider)}
+PROVIDERS: dict[str, type[TTSProvider]] = {c.name: c for c in (ExternalCLITTSProvider, KokoroSubprocessTTSProvider, BreezyVoiceTTSProvider, SilentStubTTSProvider)}

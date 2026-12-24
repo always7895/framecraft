@@ -12,7 +12,8 @@
 Timing, narration and engine routing are settled before stage 1 and appear in the report as stage 0.
 
 A shot that a cloud engine has to deliver stops the run with status WAITING and says which file is missing. Put it in place and run the
-same command again; finished shots are kept. The last stage is a dry run (HOLD) unless --approve-publish is given and all gates pass.
+same command again; finished shots are kept, and so are the sound master and the film while nothing that goes into them has changed.
+The last stage is a dry run (HOLD). Watch the film, then give the same command with --approve-publish: it makes nothing, it only sends that very file.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import json
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,20 +31,22 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field, model_validator
 
-from framecraft import hardware, memory
+from framecraft import __version__, hardware, memory
+from framecraft.audio.tts import close_engine
 from framecraft.audio.voiceover import Timer, Voiceover, provider, synthesize, track
 from framecraft.audio.words import Words
 from framecraft.backends import fal_video
 from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned, cache_key
 from framecraft.backends.flow import FlowPolicy
 from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, model, native, ready
-from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, sha256_file, sha256_json
+from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, run, sha256_file, sha256_json, tool
 from framecraft.orchestration.cpm_dag import Task, critical_path, index, schedule, verify_schedule
 from framecraft.post import audio_master, compose, subtitles
 from framecraft.post.grade import Look
-from framecraft.post.master_assembler import Backing, Card, Cut, Timeline, assemble
+from framecraft.post.master_assembler import Backing, Card, Cut, Timeline, assemble, find_font
 from framecraft.post.transitions import Transition
 from framecraft.publish import Meta, publish_all
+from framecraft.publish.package import FilmChangedError
 from framecraft.publish.platforms import pick
 from framecraft.qa import declarative_eval, hook_gate, structure_gate, visual_report, vqa_gate
 from framecraft.schema.drama_bible import EpisodeSpec, SeriesBible, ShotSpec, check_series
@@ -246,7 +250,10 @@ class Autopilot:
         if bad:
             raise BackendError("; ".join(bad))
         # shortcut: one after the other, and kokoro loads its model for each; batch them if films get dozens of segments
-        clips = {k: synthesize(self.voices[k], self.out / "voice") for k in rooms}
+        try:
+            clips = {k: synthesize(self.voices[k], self.out / "voice") for k in rooms}
+        finally:
+            close_engine()  # its memory is free again before anything is rendered
         for k, clip in clips.items():
             got, room = audio_seconds(clip), rooms[k].end_s - rooms[k].start_s
             if got > room + Encoder.AUDIO_TOLERANCE_S:
@@ -476,6 +483,21 @@ class Autopilot:
                 "text_motion": sorted({s.card_motion for s in used if s.card}), "transitions": sorted({s.transition.kind if s.transition else s.enter for s in used})}
 
     # ---------- 5 ----------
+    def kept(self, out: Path, inputs: dict, make: Callable[[], dict]) -> dict:
+        """What make() reported about the file out. It only runs when its inputs, FrameCraft or FFmpeg are not those of last time, or the file is not its own."""
+        mark = self.out / f"{out.stem}.made.json"
+        ffmpeg = run([tool("ffmpeg"), "-version"], timeout=30).stdout.decode("utf-8", "replace").splitlines()[0]
+        key = sha256_json(inputs | {"framecraft": __version__, "ffmpeg": ffmpeg})
+        try:
+            old = json.loads(mark.read_text(encoding="utf-8"))
+            if old["key"] == key and old["sha256"] == sha256_file(out):
+                return old["result"] | {"reused": True}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # not there, or damaged
+        result = make()
+        atomic_write_json(mark, {"key": key, "sha256": sha256_file(out), "result": result})
+        return result | {"reused": False}
+
     def wav(self, variant: str) -> Path:
         return self.out / f"master_{variant}.wav"
 
@@ -491,10 +513,16 @@ class Autopilot:
             t = self.timing[v]
             mix = self.b.audio.path if self.b.audio else audio_master.score(t.starts, t.total_frames, self.b.fps, self.out / f"score_{v}.wav", self.b.seed)
             if not t.voice:
-                return v, {"file": self.wav(v).name, **audio_master.master(mix, self.wav(v))}
-            both = self.out / f"mix_{v}.wav"
-            ducked = audio_master.duck(mix, self.out / f"voiceover_{v}.wav", both, self.total / self.b.fps, self.b.voiceover.ducking, bool(self.b.audio and self.b.audio_loop))
-            return v, {"file": self.wav(v).name, **audio_master.master(both, self.wav(v), max_peak=-2.0), "voice": f"voiceover_{v}.wav", **ducked}
+                return v, {"file": self.wav(v).name, **self.kept(self.wav(v), {"mix": sha256_file(mix)}, lambda: audio_master.master(mix, self.wav(v)))}
+            both, voice, loop = self.out / f"mix_{v}.wav", self.out / f"voiceover_{v}.wav", bool(self.b.audio and self.b.audio_loop)
+
+            def make():
+                ducked = audio_master.duck(mix, voice, both, self.total / self.b.fps, self.b.voiceover.ducking, loop)
+                return {**audio_master.master(both, self.wav(v), max_peak=-2.0), "voice": voice.name, **ducked}
+
+            inputs = {"mix": sha256_file(mix), "voice": sha256_file(voice), "seconds": self.total / self.b.fps, "loop": loop,
+                      "ducking": self.b.voiceover.ducking.model_dump(mode="json")}
+            return v, {"file": self.wav(v).name, **self.kept(self.wav(v), inputs, make)}
 
         with ThreadPoolExecutor(1 if memory.low() else 2) as pool:
             films = dict(pool.map(one, self.variants))
@@ -513,6 +541,21 @@ class Autopilot:
             films[v] = {"film": film.name, **size, **{k: made[k] for k in ("sha256", "encoder_used", "fallback_reason")}}
         return {"status": Status.HOLD, "films": films, "note": "Drafts only: no gate has looked at them, and they cannot be published. Run again without --draft for the film."}
 
+    def film(self, v: str, tl: Timeline, encoder: str) -> dict:
+        """assemble(), unless the film of last time was made from the same files, timeline, font and encoder. The gates look at it again either way."""
+        try:
+            font = sha256_file(find_font())
+        except FileNotFoundError:
+            font = ""  # the one built into Pillow
+        lut = tl.look and tl.look.lut
+        used = [*(c.source for c in tl.cuts), *([tl.audio] if tl.audio else []), *(c.words for c in tl.cards if c.words), *([lut] if isinstance(lut, Path) else [])]
+        timeline = json.dumps(tl.model_dump(mode="json"))
+        for p in used:  # what is in a file counts, not where it lies
+            timeline = timeline.replace(json.dumps(str(p)), json.dumps(sha256_file(p) if p.is_file() else ""))
+        inputs = {"timeline": timeline, "font": font, "encoder": encoder}
+        out = self.out / f"film_{v}.mp4"
+        return self.kept(out, inputs, lambda: assemble(tl, out, encoder=encoder))
+
     def gates(self) -> dict:
         limits = vqa_gate.Thresholds(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total)
         at_once = 1 if memory.low() else 2
@@ -528,7 +571,7 @@ class Autopilot:
         def check(v, encoder):
             film, tl = self.out / f"film_{v}.mp4", self.timeline(v, self.wav(v))
             try:
-                made = assemble(tl, film, encoder=encoder)
+                made = self.film(v, tl, encoder)
             except ValueError as e:
                 return {"film": "", "fails": [str(e)]}
             atomic_write_json(self.out / f"film_{v}.timeline.json", tl.model_dump(mode="json"))
@@ -537,7 +580,8 @@ class Autopilot:
                 tech, kept = first.result(), second.result()
             opening = hook_gate.run_gate(film, tl, self.words(v) if self.timing[v].voice else None)
             visual_report.draw(film, tech, kept, self.out / f"report_{v}.png", title=f"{self.b.meta.title} [{v}]", limits=limits)
-            return {"film": film.name, **{k: made[k] for k in ("sha256", "cards", "encoder_used", "fallback_reason")}, "technical": tech, "structure": kept, "opening": opening,
+            return {"film": film.name, **{k: made[k] for k in ("sha256", "cards", "encoder_used", "fallback_reason", "reused")},
+                       "technical": tech, "structure": kept, "opening": opening,
                        "fails": [*tech["fails"], *kept["fails"], *opening["fails"]], "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"]]}
 
         with ThreadPoolExecutor(at_once) as pool:
@@ -622,34 +666,93 @@ class Autopilot:
     def publish(self) -> dict:
         record = self.provenance()
         atomic_write_json(self.out / "provenance.json", record.model_dump(mode="json"))
+        return self.package(record) | {"provenance_sha256": sha256_file(self.out / "provenance.json"), "rules_sha256": self.rules_sha256()}
+
+    def rules_sha256(self) -> str:
+        """Of the rules themselves: the brief only names their file."""
+        return sha256_json(self.suite.model_dump(mode="json"))
+
+    def brief_sha256(self) -> str:
+        """Of brief.json as run() writes it."""
+        return hashlib.sha256(json.dumps(self.b.model_dump(mode="json"), ensure_ascii=False, indent=1).encode()).hexdigest()
+
+    def approved(self) -> dict:
+        """Sends the film that is on HOLD, byte for byte, and makes nothing: what a person approves is the file they could watch."""
+        def stale(why: str) -> dict:
+            return {"status": Status.FAIL, "error_code": ErrorCode.APPROVAL_STALE,
+                    "detail": f"{why}. Nothing was sent. Run again without --approve-publish, watch the film, then approve it"}
+
+        film = self.out / f"film_{self.variant}.mp4"
+        try:
+            report = Report.model_validate_json((self.out / "report.json").read_bytes())
+            rights = (self.out / "provenance.json").read_bytes()
+            record = Provenance.model_validate_json(rights)
+        except (OSError, ValueError):
+            return stale("there is no finished film on HOLD here: report.json or provenance.json is missing or damaged")
+        if report.status != Status.HOLD:
+            why = report.stages[-1].detail if report.stages else ""
+            return stale(f"the last run ended with {report.status}, not with HOLD{f': {why}. Correct that first' if why else ''}")
+        if self.brief_sha256() != report.brief_sha256:
+            return stale("the brief is not the one this film was made from")
+        films = next((s.model_extra.get("films", {}) for s in report.stages if s.name == "quality gates"), {})
+        watched = films.get(self.variant, {}).get("sha256")
+        if not watched:
+            return stale(f"the run on HOLD made no film {self.variant}")
+        if not film.is_file() or sha256_file(film) != watched or not record.film(watched):
+            return stale(f"{film.name} is not the file that passed the gates")
+        then = report.stages[-1].model_extra
+        if "provenance_sha256" not in then:
+            return stale("an older version of FrameCraft made this film, and its report does not say enough")
+        if then.get("provenance_sha256") != hashlib.sha256(rights).hexdigest():
+            return stale("provenance.json is not the one of that run")
+        if then.get("rules_sha256") != self.rules_sha256():
+            return stale(f"the rules of {self.b.suite} are not the ones this film was checked with")
+        try:
+            return self.package(record, watched) | {"film": film.name, "sha256": watched}
+        except FilmChangedError as e:
+            return stale(str(e))
+
+    def package(self, record: Provenance, watched: str = "") -> dict:
         film = self.out / f"film_{self.variant}.mp4"
         rows = publish_all(film, self.b.meta, self.out / "publish", list(self.b.platforms), approve_publish=self.approve, provenance=record, variant=self.variant,
-                           force_republish=self.force)
+                           force_republish=self.force, expected_sha256=watched)
         states = {r.status for r in rows}
         rights = record.problems(sha256_file(film))
-        code = (ErrorCode.RIGHTS_BLOCKED if rights else ErrorCode.PUBLISH_BLOCKED) if "blocked" in states else ErrorCode.PUBLISH_FAILED if "failed" in states else \
-            ErrorCode.PUBLISH_UNKNOWN if "unknown" in states else ErrorCode.PUBLISH_PROCESSING if "processing" in states else ErrorCode.NONE
-        status = Status.WAITING if code == ErrorCode.PUBLISH_PROCESSING else Status.FAIL if code else Status.HOLD if states <= {"dry_run", "package_only"} else Status.PASS
+        # what somebody has to look at or ask about again comes before a refusal, which is known since the run on HOLD
+        code = ErrorCode.RIGHTS_BLOCKED if rights and "blocked" in states else ErrorCode.PUBLISH_FAILED if "failed" in states else \
+            ErrorCode.PUBLISH_UNKNOWN if "unknown" in states else ErrorCode.PUBLISH_PROCESSING if "processing" in states else \
+            ErrorCode.PUBLISH_BLOCKED if "blocked" in states else ErrorCode.NONE
+        ready = {"dry_run", "package_only"}
+        partly = code == ErrorCode.PUBLISH_BLOCKED and not self.approve and bool(states & ready)  # one platform that refuses the film does not speak for the others
+        if partly:
+            code = ErrorCode.NONE
+        status = Status.WAITING if code == ErrorCode.PUBLISH_PROCESSING else Status.FAIL if code else Status.HOLD if partly or states <= ready else Status.PASS
         why = "; ".join(rights) + '. Declare what you know in "assets" of the brief' if code == ErrorCode.RIGHTS_BLOCKED else \
             "; ".join(f"{r.platform}: {'; '.join(r.errors) or r.detail}" for r in rows if r.status in ("blocked", "failed", "unknown", "processing"))
-        after = "See the reason of each platform in report.json." if self.approve else "Watch the film, then run again with --approve-publish."
+        if partly:
+            why = f"These platforms refuse the film and will get nothing: {why}. The others can be approved"
+        after = f"See the reason of each platform in publish_report_{self.variant}.json." if self.approve else "Watch the film, then run again with --approve-publish."
         return {"status": status, "error_code": code, "detail": why, "variant": self.variant, "platforms": [r.model_dump() for r in rows],
                 "note": f"Nothing was sent. {after}" if status == Status.HOLD else ""}
 
     def run(self) -> dict:
         """Stops at the first stage that does not pass, so a film that failed a gate is never packaged or sent. An error inside a stage
-        ends up in report.json too, with the code of that stage."""
-        self.out.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(self.out / "brief.json", self.b.model_dump(mode="json"))
-        brief = sha256_file(self.out / "brief.json")
-        report_file = self.out / ("draft_report.json" if self.draft else "report.json")  # the report of the film stays with the film
+        ends up in report.json too, with the code of that stage. An approval is that last stage alone; it leaves report.json as it is, on HOLD."""
+        if not self.approve:
+            self.out.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(self.out / "brief.json", self.b.model_dump(mode="json"))
+        # the report of the film stays with the film
+        report_file = self.out / (f"publish_report_{self.variant}.json" if self.approve else "draft_report.json" if self.draft else "report.json")
         begin = time.monotonic()
         E = ErrorCode
         six = (6, "draft", self.drafts, E.QUALITY_GATE) if self.draft else (6, "quality gates", self.gates, E.QUALITY_GATE)
-        for n, name, fn, code in ((0, "timing", self.resolve, E.TIMING_INVALID), (0, "routing", self.route, E.ENGINE_UNAVAILABLE),
-                                  (1, "storyboard", self.storyboard, E.STORYBOARD_INVALID), (2, "schedule", self.plan, E.SCHEDULE_INVALID),
-                                  (3, "shots", self.render, E.CLIP_INVALID), (4, "look", self.look, E.LOOK_INVALID), (5, "sound", self.sound, E.AUDIO_INVALID),
-                                  six, (7, "rules", self.rules, E.RULES), (8, "publish", self.publish, E.PUBLISH_FAILED)):
+        stages = [(0, "timing", self.resolve, E.TIMING_INVALID), (0, "routing", self.route, E.ENGINE_UNAVAILABLE),
+                  (1, "storyboard", self.storyboard, E.STORYBOARD_INVALID), (2, "schedule", self.plan, E.SCHEDULE_INVALID),
+                  (3, "shots", self.render, E.CLIP_INVALID), (4, "look", self.look, E.LOOK_INVALID), (5, "sound", self.sound, E.AUDIO_INVALID),
+                  six, (7, "rules", self.rules, E.RULES), (8, "publish", self.publish, E.PUBLISH_FAILED)]
+        if self.approve:
+            stages = [(8, "publish", self.approved, E.PUBLISH_FAILED)]
+        for n, name, fn, code in stages:
             at = time.monotonic()
             try:
                 r = fn()
@@ -661,9 +764,11 @@ class Autopilot:
             if self.stages[-1].status != Status.PASS:
                 break
         last = self.stages[-1]
-        report = Report(brief=self.b.id, brief_sha256=brief, status=last.status, error_code=last.error_code, variants=self.variants, took_s=round(time.monotonic() - begin, 2),
+        report = Report(brief=self.b.id, brief_sha256=self.brief_sha256(), status=last.status, error_code=last.error_code, variants=self.variants,
+                        took_s=round(time.monotonic() - begin, 2),
                         stages=tuple(self.stages), forecast=structure_gate.FORECAST).model_dump(mode="json")
-        atomic_write_json(report_file, report)
+        if last.error_code != E.APPROVAL_STALE:  # the record of an approval that did send stays
+            atomic_write_json(report_file, report)
         return report
 
 
@@ -678,7 +783,7 @@ def main(argv=None) -> int:
     ap.add_argument("--ab", action="store_true", help="make both films, one per hook")
     ap.add_argument("--submit", action="store_true", help="allow engines that use a cloud account, credits or a GPU")
     ap.add_argument("--variant", choices=("A", "B"), default="A", help="the film to make, or with --ab the one that goes into the package")
-    ap.add_argument("--approve-publish", action="store_true", help="send the film to every platform whose token is set")
+    ap.add_argument("--approve-publish", action="store_true", help="after a run that ended with HOLD: send that very film to every platform whose token is set")
     ap.add_argument("--force-republish", action="store_true", help="send again although a receipt says this film was sent")
     ap.add_argument("--draft", action="store_true", help="draft_A.mp4 with a short side of 540, from the finished shots; no gates, no package")
     ap.add_argument("--encoder", choices=(hardware.SOFTWARE, "auto"), help="auto: a hardware encoder that passes its test. Default: libx264 for the film, auto for a draft")
@@ -718,7 +823,8 @@ def main(argv=None) -> int:
         print("\n".join([*notes, f"A language model wrote this plan. Check its facts and texts in {a.out / 'brief.json'}, then run that file."]))
     if a.template:
         print(f"This is sample material with your title. Write your own shots in {a.out / 'brief.json'}, then run that file.")
-    print(f"{r['status']} in {r['took_s']} s, see {a.out / ('draft_report.json' if a.draft else 'report.json')}")
+    report = f"publish_report_{a.variant}.json" if a.approve_publish else "draft_report.json" if a.draft else "report.json"
+    print(f"{r['status']} in {r['took_s']} s{'' if r['error_code'] == ErrorCode.APPROVAL_STALE else f', see {a.out / report}'}")
     return 0 if r["status"] in ("PASS", "HOLD") else 2 if r["status"] == "WAITING" else 1
 
 

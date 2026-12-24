@@ -16,6 +16,10 @@ SHA-256: `5c67c718f2a168c43396e4b74de40eca3cc9cf880472eab3c934d4c3b1651cad`
 GLTFLoader is `examples/jsm/loaders/GLTFLoader.js` of the same package, bundled the same way with `three` external; the import path was
 then changed to `./three.module.min.js`. SHA-256: `7be663bd721b89e8fc0f74e731bcbc7d4d76b8b2a5edd592986fc79600481305`
 
+In the repository only, not in the package: `tests/fixtures/mcp_2026_07_28.schema.json` is a part of the official schema of the Model Context Protocol,
+revision 2026-07-28 (`schema/2026-07-28/schema.json` of `modelcontextprotocol/modelcontextprotocol`, commit `2bbace557bbf2cb5d03d6f9b48905415cd7607b0`).
+Apache-2.0, with older parts under MIT. Changed: only the definitions that the tests use, without descriptions.
+
 ## Remotion: check your license before commercial use
 
 `framecraft/backends/web_renderer/remotion_template/` is our own MIT code, but it runs on Remotion, which is **not** MIT and is not bundled.
@@ -29,6 +33,8 @@ Remotion 不是 MIT 授權，也不隨本庫散布。個人與小型團隊可免
 | Item | Used by | Terms to check |
 |---|---|---|
 | Kokoro-82M, `kokoro` | optional voice, `framecraft/audio/tts.py` | Apache-2.0 weights and library. Its text tools may use espeak-ng, GPL-3.0. Runs as a separate program in its own environment |
+| BreezyVoice, ONNX files of `gnehs/BreezyVoice-ONNX` | optional voice, `framecraft voice install` | See [Voices](#voices-and-speech-models). Downloaded after you agree; runs in its own environment with onnxruntime, MIT |
+| Whisper small and Breeze-ASR-25, CTranslate2 files | optional, `framecraft transcribe` | See [Voices](#voices-and-speech-models). Downloaded after you agree |
 | faster-whisper | optional word times, `framecraft/audio/asr.py` | MIT; the model you load has its own licence |
 | Blender | `blender_3d_studio.ipynb`, `blender_local.py` | GPL. Your renders are yours |
 | ComfyUI | `comfyui_cloud_start_end.ipynb`, `comfy_remote.py`, `comfy_local.py`, `comfy_custom.py` | GPL-3.0. Runs as a separate program |
@@ -45,6 +51,39 @@ Remotion 不是 MIT 授權，也不隨本庫散布。個人與小型團隊可免
 | imageio-ffmpeg | optional extra `ffmpeg` | BSD-2-Clause; its wheel carries an FFmpeg binary under FFmpeg's own licence, GPL for builds with libx264 |
 | YouTube, TikTok, Instagram, X, Bilibili, Xiaohongshu, Douyin | `framecraft/publish/` | The terms, API policies and AI disclosure rules of each platform. Some APIs need an app review or are paid |
 | Google Flow, Google Colab | adapters | Google's terms of service. Unattended automation may be restricted |
+
+## Voices and speech models
+
+No model and no recording of a person is in this repository. These files are; all are output of a program:
+
+| File | Made from | Licence |
+|---|---|---|
+| `framecraft/audio/voices/female_tw.npz`, in the package | A derived synthetic voice. BreezyVoice spoke with its supplied voice `female_zh`, a take of that became the new prompt, and the speaker vector was moved by the difference between the means of about 300 Taiwan and 300 Mainland speakers of Common Voice. It is nobody's voice. Steps: `tools/voice_make.py` | Apache-2.0, `LICENSE.txt` next to it |
+| `docs/voice/female_tw.ogg`, `female_tw_new_sentences.ogg` | BreezyVoice with `female_tw` | Apache-2.0, like the model and the voice |
+| `docs/voice/female_zh.ogg`, `male_zh.ogg` | BreezyVoice with the two voices supplied in `gnehs/BreezyVoice-ONNX` | Apache-2.0, like the model and the voices |
+| `examples/templates/podcast_clip/voice_1.flac` to `voice_3.flac` | Flite, see above | CC0-1.0 |
+
+Where the models and data come from. "Licence file" is the text that was read at the source on 2026-12-24; "card only" means that the source names a licence but holds no such file.
+
+| Item | Source and who converted it | Licence | Read at |
+|---|---|---|---|
+| BreezyVoice | MediaTek Research | Apache-2.0 | Licence file of `mtkresearch/BreezyVoice` |
+| BreezyVoice as ONNX, voices `female_zh` and `male_zh` | Converted by `gnehs` (`gnehs/BreezyVoice-ONNX`), changed and quantized. The voices were made with Qwen3-TTS voice design and are no recordings, says the model card | Apache-2.0 | Card only for the conversion; the licence files of BreezyVoice and Qwen3-TTS, which it comes from, were checked |
+| Qwen3-TTS | Alibaba Cloud. Made the two voices; not used by FrameCraft | Apache-2.0 | Licence file of `QwenLM/Qwen3-TTS` |
+| `framecraft/audio/breezy_runner.py` | Follows the example in `gnehs/BreezyVoice-ONNX`, rewritten for numpy | Apache-2.0 for the example | Card only |
+| Whisper small | OpenAI, converted to CTranslate2 by SYSTRAN (`Systran/faster-whisper-small`) | MIT | Licence file of `openai/whisper`; conversion: card only |
+| Breeze-ASR-25 | MediaTek Research, converted to CTranslate2 int8 by a third party (`phate334/Breeze-ASR-25-int8-CT2`) | Apache-2.0 | Licence files of both |
+
+Used for measuring only; nothing of these is in the repository except numbers in `docs/voice/evaluation.json`:
+
+| Item | Source | Licence | Read at |
+|---|---|---|---|
+| chinese-hubert-base | `TencentGameMate/chinese-hubert-base` | MIT | Card only |
+| Accent Detective | `JacobLinCool/accent-detective` | MIT | Licence file |
+| Kokoro 82M v1.1 Chinese | `hexgrad/Kokoro-82M-v1.1-zh` | Apache-2.0 | Licence file of `hexgrad/kokoro`; weights: card only |
+| MeloTTS Chinese | MyShell.ai, `myshell-ai/MeloTTS-Chinese` | MIT | Licence file of `myshell-ai/MeloTTS`; weights: card only |
+| Common Voice zh-TW 25, zh-CN 22 | Mozilla | CC0-1.0 | Dataset pages of Mozilla Data Collective |
+| LibriSpeech dev-clean | OpenSLR 12 | CC BY 4.0 | Page of the data set |
 
 ## Ideas
 

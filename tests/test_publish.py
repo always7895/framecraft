@@ -449,3 +449,11 @@ def test_one_failing_platform_does_not_stop_the_others(make_video, tmp_path, tok
     fakes = {"x_video": adapter("x_video", FakeWeb(("initialize", pub.PublishError("HTTP 403: no access")))), "tiktok": adapter("tiktok", FakeWeb(*WEB["tiktok"]))}
     r = publish_all(film, META.model_copy(update={"cover_s": 0}), tmp_path / "p", ["x_video", "tiktok"], approve_publish=True, rights_confirmed=True, publishers=fakes)
     assert [x.status for x in r] == ["failed", "published"]
+
+
+@needs_ffmpeg
+def test_only_the_expected_film_is_sent(make_video, tmp_path):
+    film, asked = make_video(moving(30, 540, 960), audio="sine=frequency=300"), []
+    with pytest.raises(ValueError, match="not the film that was approved"):
+        publish_all(film, META, tmp_path / "p", ["tiktok"], approve_publish=True, rights_confirmed=True, publishers={"tiktok": lambda: asked.append(1)}, expected_sha256="0" * 64)
+    assert asked == []

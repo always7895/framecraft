@@ -22,7 +22,7 @@ The same clips and words, edited twice. On the left nobody checks, and three def
 **Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.5.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.6.0"
 ```
 
 `framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
@@ -38,7 +38,7 @@ FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, so
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.5.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.6.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -158,6 +158,12 @@ framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 7. **Rules and red team.** Titles, cards and every platform text go through your YAML rules. The rule file is tested against its own evasion cases.
 8. **Package or publish.** `provenance.json` is written first. In a commercial brief (`intended_use`, the default) any asset whose commercial use is `forbidden` or `unknown` stops here with `RIGHTS_BLOCKED`. The default ends with `HOLD`: package ready, nothing sent. Watch the film at full size, then repeat with `--approve-publish` if you want to send it.
 
+**What you approve is what is sent.** `--approve-publish` makes nothing: it sends the `film_A.mp4` that is on HOLD (`--variant B` for the other one). Its SHA-256 has to be the one that the gates wrote into `report.json`, and `provenance.json`, the brief and the rules have to be the same as in that run. Otherwise nothing is sent and the run ends with `APPROVAL_STALE`: run again without the option, watch the film, approve it. The result is in `publish_report_A.json`; `report.json` stays on HOLD.
+
+**Running again.** While nothing that goes into them has changed, the sound master and the film are kept (`reused` in the report). Changed files, texts, font, encoder option, FFmpeg or FrameCraft version make them again. The gates always look again.
+
+**One platform that refuses the film does not stop the others.** A film of 75 s is too long for YouTube Shorts: the run still ends with HOLD, names that platform and its reason, and `--approve-publish` sends to the others. Once the others are done, the approval ends with `PUBLISH_BLOCKED` and exit code 1, because one platform got nothing; take it out of `platforms` to avoid that. When every platform refuses, there is nothing to approve. Unclear rights always stop all of them.
+
 Exit codes: 0 for HOLD or PASS, 2 for WAITING, 1 for FAIL. Any stage that does not pass stops the run. `report.json` names it in `status` (`PASS`, `HOLD`, `WAITING`, `FAIL`) and `error_code`. Timing and engine routing are settled before step 1 and are listed as stage 0.
 
 Fields of a shot that are not in the example: `engine`, `start` and `end` (keyframes), `source` (a finished clip), `camera` (`moving` or `locked`), `job` (other job fields such as `width` or `num_frames`), `estimate_s`. Files are a path, or an object with `path`, `sha256`, `in_s` (start inside a clip) and `asset_id`.
@@ -204,7 +210,9 @@ New in v1.2.0. Add `voiceover` to the brief; a brief without it gives the same f
 ```
 
 - **Time.** A segment speaks inside its shot, or between `start_s` and `end_s`. A segment on `hook-a` or `hook-b` belongs to that film only, so A and B have their own `voiceover_A.wav`, `words_A.json` and `master_A.wav`. Speech that does not fit stops the run before any shot is rendered; it is never cut.
-- **Voice.** `provider`: `prerecorded` (your file in `audio_path`), `external` (your command), `kokoro`, `silent` (a placeholder), or `auto`, the first of the first three that is set up. FrameCraft contains no speech engine. `external` runs the JSON list in `FRAMECRAFT_TTS_COMMAND`, for example `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`, without a shell. `kokoro` runs in a Python environment of its own, named in `FRAMECRAFT_KOKORO_PYTHON`. Both can stand in `voice.json` in the state folder instead, as `tts_command` and `kokoro_python`; never in a brief. A configured voice also runs without `--submit`.
+- **Voice.** `provider`: `prerecorded` (your file in `audio_path`), `external` (your command), `kokoro`, `silent` (a placeholder), `breezyvoice`, or `auto`: the first of your file, your command, `kokoro` and `breezyvoice` that is set up. The package contains no speech model. `external` runs the JSON list in `FRAMECRAFT_TTS_COMMAND`, for example `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`, without a shell. `kokoro` runs in a Python environment of its own, named in `FRAMECRAFT_KOKORO_PYTHON`. Both can stand in `voice.json` in the state folder instead, as `tts_command` and `kokoro_python`; never in a brief. A configured voice also runs without `--submit`.
+- **A voice without settings.** New in v1.6.0. `framecraft voice install` lists sources, sizes and licences and downloads about 570 MB after you agree. BreezyVoice then speaks Mandarin and English on the processor. The default voice, `female_tw`, is synthetic; it was chosen by two measurements, wrong characters and an accent classifier. **Nobody has listened to it yet**, and the classifier and the tuning of the voice both used Common Voice, so they are not fully independent. Speaking took 6.2 to 7.8 times the length of the sound on a fully loaded computer; an idle one was not measured. Numbers and samples, in Chinese: [docs/VOICE.md](docs/VOICE.md).
+- **No script?** New in v1.6.0. `framecraft transcribe talk.mp4 --out talk` writes `words.json` and `.srt` from a recording, with faster-whisper. It is what the machine heard, so correct it before you publish. It refuses a folder that already holds a `words.json` or `words.srt`. Measured on 100 clips of Taiwan Mandarin: 11.9% wrong characters with `small`, 6.6% with `breeze-asr-25`.
 - **Captions.** Viewers always read your script. Speech recognition only supplies the times: `pip install faster-whisper` (optional, on the CPU, downloads a model on first use). Without it the times are estimated and `words.json` says `script_estimated`. To correct times by hand, edit `words_A.json`, set `timing_source` to `manual` and run again.
 - **Look.** The spoken word gets `highlight_color`, the others `color`; both have to reach WCAG 4.5 on the encoded film. `"captions": {"position": "center"}` moves the captions, for example when shots have a `card` at the bottom. `"captions": null` leaves the picture clean. `.srt` and `.ass` files are written in any case.
 - **Sound.** Your `audio`, or the placeholder score, becomes the music under the voice and steps back while somebody speaks (FFmpeg `sidechaincompress`; `ducking` has `bed_db`, `threshold_db`, `ratio`, `attack_ms`, `release_ms`). The master is set to -14 LUFS and at most -2 dBTP. The report gives the measured reduction as `ducked_db`.
@@ -285,6 +293,26 @@ Open the address that the terminal shows. A project is a folder with a `brief.js
 - **It cannot publish.** For a film on HOLD it shows the command, and you type it in a terminal. When `brief.json` has changed since that film was made, the command is gone until you run the film again.
 - **It sends no cloud or GPU shots, but a run is not always free.** Runs leave out `--submit`, so shots of those engines wait. What works without `--submit` does run: your voice command in `FRAMECRAFT_TTS_COMMAND` or a source plugin. If that is a paid service, running again can cost money.
 - **Who can reach it.** Only `127.0.0.1` is served, and there is no option to change that. `Host`, `Origin` and a token are checked. The token is new with every start and is part of the address: do not pass it on. After a reload of the page, open the address again. From a container it cannot be reached.
+
+## Clean up old files
+
+New in v1.6.0.
+
+```bash
+framecraft clean out                                    # only lists: category, size, path
+framecraft clean out --days 7 --category cache --apply  # deletes; there is no way back
+```
+
+`out` is an output folder of `autopilot`, or the folder that holds several. Without `--days` only files of 30 days and more are listed.
+
+| Category | What |
+|---|---|
+| `runs` | Drafts with their report; `report.json` of a run that stopped before the last stage |
+| `cache` | Shots drawn by a free CPU engine, converted clips, score, mix and master. The next run makes them again |
+| `temp` | Unfinished files of runs that were ended by force, never younger than a day |
+| `downloads` | Stock footage and clips of source plugins in the state folder, for all your films. Only when you name it: the next run needs the network and may get other clips |
+
+Everything else stays: `film_A.mp4` and `film_B.mp4` always, also when a gate failed them; the report of a film on HOLD, `publish_report_*.json`, `provenance.json`, `publish/`, receipts, briefs, narration, clips that you put there or that a cloud or GPU engine rendered, and any file with the name of one in a brief in that folder. A brief somewhere else is not known. Exporting an old `film_A.timeline.json` needs its clips and sound, so run the brief again first. Working folders of Blender and leftovers in the temporary folder of the system are not cleaned.
 
 ## Drafts and hardware encoders
 
@@ -377,7 +405,7 @@ In T3 Code add an MCP server named `framecraft` with the command `framecraft` an
 
 - **One folder.** Every path has to lie inside `--root`, also the paths inside a timeline or brief, after links are followed. Anything else gets error `-32010`, `PATH_OUTSIDE_ROOT`. Results go to a new or empty folder, so nothing is overwritten.
 - **Errors.** `-32700`, `-32600`, `-32601` and `-32602` as in JSON-RPC. A tool that could not do its work answers with `isError` and `TOOL_FAILED`.
-- **Limits.** Protocol revisions 2024-11-05 to 2025-11-25, which open with `initialize`. A client that speaks only the later revisions without a handshake cannot connect. Calls run one after the other, and a long film takes minutes. Rendering a brief stays in the terminal. The rule covers these tools only: an agent that may also run shell commands can reach the command line.
+- **Limits.** Protocol revisions 2024-11-05 to 2025-11-25, which open with `initialize`, and since v1.6.0 also 2026-07-28, which has no handshake: each request names its version. Checked against the official schema, not yet with a client of that revision. Calls run one after the other, and a long film takes minutes. Rendering a brief stays in the terminal. The rule covers these tools only: an agent that may also run shell commands can reach the command line.
 
 ## Docker and Colab
 
@@ -429,6 +457,7 @@ framecraft structure --matrix examples/hook_axes.json
 - 3D jobs move between `colab` and `blender_local`, and Wan or FLUX jobs between `colab`, `comfy_remote` and `comfy_local`, with the same job JSON.
 - `params.engine` selects the ComfyUI video engine: `wan` (default), `ltx`, or `cogvideox` (needs `ComfyUI-CogVideoXWrapper`). `params.files` sets other model file names.
 - `custom` runs any ComfyUI workflow. `params.workflow` names the file from "Export (API)", `params.bind` says which inputs receive `prompt`, `seed`, `width`, `height`, `frames`, `image` and so on, as `"<node id>.inputs.<field>"`. Wrong nodes, fields and types are found by `plan`; missing node types are found with `/object_info` before anything is sent. A changed workflow or binding renders again. `params.rights` with `"nc_restricted": true` blocks a commercial film. Fields and two sample workflows: [examples/comfy_workflows](examples/comfy_workflows/README.md).
+- New in v1.6.0: `comfy_remote`, `comfy_local` and `custom` note each run in `clips/<shot>.comfy.json` before it is sent. After a timeout or a crash the next run fetches that result instead of sending the shot again. When nobody can tell whether it arrived, the run stops, and `--force-resend SHOT` sends it again. Tested with a fake server only.
 - `fal_video` is described [below](#falai-text-to-video).
 - Rule presets: `general_creative`, `commercial_brand`, `short_drama`, `documentary`, `tech_explainer`, in `framecraft/qa/rules/presets/`. Copy one to start your own.
 - Flow defaults (`FlowPolicy`, adjustable) were observed on one account and are not a vendor promise.
@@ -488,11 +517,13 @@ These projects are strong at what they were built for, and FrameCraft runs sever
 | Manim | Mathematical animation | Manim scenes as shots of a larger film |
 | Three.js | Real-time 3D in the browser | Deterministic frames, sound and packaging |
 
-FrameCraft has no graphical editor (`framecraft studio` is a viewer), no built-in speech engine and a much smaller community.
+FrameCraft has no graphical editor (`framecraft studio` is a viewer), no speech model in the package and a much smaller community.
 
 ## Environment variables
 
 All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `FRAMECRAFT_VAAPI_DEVICE`, `FRAMECRAFT_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+
+FFmpeg that hangs is ended after `FRAMECRAFT_STALL_S` seconds without a frame (120) or `FRAMECRAFT_TIMEOUT_S` for one whole command (900). Raise them on a slow machine.
 
 ## Tests and safety
 
