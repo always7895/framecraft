@@ -9,7 +9,7 @@ framecraft voice install --yes
 framecraft voice say "今天天氣很好，我們出門走走。" --out hello.wav
 ```
 
-- `install` 會先列出來源、大小與每個元件的授權，同意後才下載。模型 523 MB，連同獨立的 Python 環境約 650 MB。檔案釘死版本與 SHA-256，不符就刪除並停止；下載中斷可重跑續傳。需要 onnxruntime 有提供輪檔的平台：Windows、Linux、Apple 晶片的 macOS 14 以上，Python 3.11 到 3.14。
+- `install` 會先列出來源、大小與每個元件的授權，同意後才下載。模型 523 MB，連同獨立的 Python 環境約 650 MB。檔案釘死版本與 SHA-256，不符就刪除並停止；下載中斷可重跑續傳。需要 onnxruntime 有提供輪檔的平台：Windows、Linux、Apple 晶片的 macOS 14 以上，Python 3.11 到 3.14。其中只有 Windows 實測過。
 - 安裝後，企劃的旁白段落不寫 `provider` 和 `voice` 就會用它。你自己的錄音、`FRAMECRAFT_TTS_COMMAND` 與 kokoro 設定仍優先。
 - 同一輪不論幾段，模型只載入一次；全部唸完就關閉並釋放記憶體。
 - 支援華語（可夾英文）與英文。其他文字會明確報錯。模型未安裝、程式中斷或沒有聲音時也一律報錯，不會輸出靜音。

@@ -2,6 +2,10 @@
 
 ## 繁體中文
 
+### 未發布
+
+- CI 只在 Ubuntu 與 Windows 執行，不再測 macOS。最後一次 macOS 通過的是 v1.6.0；程式沒有移除 macOS 的部分，但之後的版本不再驗證。
+
 ### v1.6.0
 
 - **行為改變**：`framecraft autopilot --approve-publish` 只送出已停在 HOLD 的成片，不再重做。企劃、成片、`provenance.json` 或規則檔任一與那次執行不符就什麼都不送，新錯誤碼 `APPROVAL_STALE`。以前一個指令可以做完直接送，現在必須先有 HOLD 成片。結果寫在 `publish_report_A.json` 或 `publish_report_B.json`，`report.json` 維持 HOLD。v1.5.0 做的成片要先重跑一次才能核准。
@@ -199,6 +203,10 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### Unreleased
+
+- CI runs on Ubuntu and Windows only and no longer tests macOS. The last pass on macOS is v1.6.0; nothing for macOS was taken out of the code, but later versions are not checked there.
 
 ### v1.6.0
 
