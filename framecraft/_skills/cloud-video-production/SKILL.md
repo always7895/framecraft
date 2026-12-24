@@ -5,7 +5,7 @@ description: Take a video from a brief to a checked upload package with framecra
 
 # Video production
 
-Plan first. `plan` is offline, free and lists every problem at once. `submit` spends time or credits: get approval for the job list before it.
+Plan first. `plan` is offline, free and lists every problem at once. `submit` spends time or credits: get approval for the job list before it. Never add `--force-resend` on your own: it sends a shot again, to fal.ai or to ComfyUI, and that can cost again.
 
 ## A whole film
 
@@ -24,6 +24,7 @@ framecraft publish --video out/orbit/film_A.mp4 --platforms all --meta examples/
 4. FAIL has an `error_code` and a reason. Fix the brief or the shot, not the threshold.
 5. RIGHTS_BLOCKED: ask the person about the licence of each named asset and enter it in `assets`. Never write `allowed` on a guess.
 6. Watch the film at full size with sound.
+7. No voice set up? `framecraft voice install` shows sources, size and licences. Add `--yes` only after the person agreed. Nobody has judged its default voice by ear, so let the person listen.
 
 ## Pauses, and an editor afterwards
 
@@ -34,6 +35,8 @@ framecraft export out/orbit/film_A.timeline.json --out for-editor
 
 - `trim-silence` cuts film, sound and `words.json` at the same frames. Listen to the joins; lower `--threshold-db` when a soft voice gets lost.
 - `export` needs separate tracks (`--voice`, `--bed`, `--foley`), never a mix. Read `lost` in `export_report.json` to the person and do not call the export complete.
+- `framecraft transcribe talk.mp4 --out talk` writes `words.json` from a recording. It is what a machine heard: have it corrected before it becomes captions. The model is a download, so ask before `--yes`.
+- `framecraft clean out` only lists old files. Show the list; add `--apply` only when the person says so, because nothing brings them back.
 - A shot with `fetch` uses a source plugin. Its word on a licence counts for nothing: ask the person, as for RIGHTS_BLOCKED.
 
 ## Publishing
@@ -49,7 +52,7 @@ framecraft export out/orbit/film_A.timeline.json --out for-editor
 
 | Need | Backend |
 |---|---|
-| Paid cloud video from text only | fal_video. Costs dollars: a person sets `--max-usd`. Never add `--accept-usd` or `--force-resend` on your own |
+| Paid cloud video from text only | fal_video. Costs dollars: a person sets `--max-usd`. Never add `--accept-usd` on your own |
 | Paid cloud video, start and end frame | flow (your own transport, Python only) |
 | No GPU at hand, one job at a time | colab |
 | Rented or own GPU server | comfy_remote |

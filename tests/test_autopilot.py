@@ -1,6 +1,7 @@
 import functools
 import json
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -20,6 +21,7 @@ from framecraft.pipeline.timing import resolve_timing
 from framecraft.post import master_assembler
 from framecraft.post.audio_master import master, score
 from framecraft.publish import PLATFORMS, publish_all
+from framecraft.qa.declarative_eval import PRESETS
 
 
 def brief(**kw):
@@ -166,8 +168,11 @@ def test_an_approval_without_the_watched_film_is_refused(approve, capsys, change
 
 @needs_ffmpeg
 @needs_font
-def test_an_approval_after_the_rules_changed_is_refused(approve, monkeypatch, capsys):
-    monkeypatch.setattr(Autopilot, "rules_sha256", lambda self: "0" * 64)
+def test_an_approval_after_the_rules_changed_is_refused(approve, tmp_path, monkeypatch, capsys):
+    """The brief names the same rules as before; only what is in their file is new."""
+    rules = Path(PRESETS["general_creative"]).read_text(encoding="utf-8")
+    (tmp_path / "rules.yaml").write_text(rules.replace("rules:\n", "rules:\n  - {id: NEW, type: forbid_regex, value: 'a word that is forbidden now'}\n", 1), encoding="utf-8")
+    monkeypatch.setitem(PRESETS, "general_creative", tmp_path / "rules.yaml")
     assert approve() == 1 and "are not the ones this film was checked with" in capsys.readouterr().out and approve.web.calls == []
 
 
@@ -406,7 +411,7 @@ def test_demo_runs_without_ffprobe_and_without_a_cjk_font(tmp_path, monkeypatch)
 @pytest.mark.parametrize("states, status, code", [
     (["published", "package_only"], "PASS", ""), (["processing", "published"], "WAITING", "PUBLISH_PROCESSING"), (["unknown"], "FAIL", "PUBLISH_UNKNOWN"),
     (["failed", "processing"], "FAIL", "PUBLISH_FAILED"), (["blocked"], "FAIL", "PUBLISH_BLOCKED"),
-    (["blocked", "unknown"], "FAIL", "PUBLISH_UNKNOWN"), (["blocked", "processing"], "WAITING", "PUBLISH_PROCESSING"),
+    (["blocked", "failed"], "FAIL", "PUBLISH_FAILED"), (["blocked", "unknown"], "FAIL", "PUBLISH_UNKNOWN"), (["blocked", "processing"], "WAITING", "PUBLISH_PROCESSING"),
     (["blocked", "dry_run"], "HOLD", ""), (["dry_run"], "HOLD", "")])
 def test_publish_results_have_stable_codes(states, status, code, tmp_path, monkeypatch):
     from framecraft.publish import PublishResult

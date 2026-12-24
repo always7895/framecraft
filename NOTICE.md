@@ -56,12 +56,12 @@ Remotion 不是 MIT 授權，也不隨本庫散布。個人與小型團隊可免
 
 No model and no recording of a person is in this repository. These files are; all are output of a program:
 
-| File | Made from |
-|---|---|
-| `framecraft/audio/voices/female_tw.npz`, in the package | A derived synthetic voice. BreezyVoice spoke with its supplied voice `female_zh`, a take of that became the new prompt, and the speaker vector was moved by the difference between the means of about 300 Taiwan and 300 Mainland speakers of Common Voice. It is nobody's voice. Steps: `tools/voice_make.py`. Apache-2.0, `LICENSE.txt` next to it |
-| `docs/voice/female_tw.ogg`, `female_tw_new_sentences.ogg` | BreezyVoice with `female_tw` |
-| `docs/voice/female_zh.ogg`, `male_zh.ogg` | BreezyVoice with the two voices supplied in `gnehs/BreezyVoice-ONNX` |
-| `examples/templates/podcast_clip/voice_1.flac` to `voice_3.flac` | Flite, see above |
+| File | Made from | Licence |
+|---|---|---|
+| `framecraft/audio/voices/female_tw.npz`, in the package | A derived synthetic voice. BreezyVoice spoke with its supplied voice `female_zh`, a take of that became the new prompt, and the speaker vector was moved by the difference between the means of about 300 Taiwan and 300 Mainland speakers of Common Voice. It is nobody's voice. Steps: `tools/voice_make.py` | Apache-2.0, `LICENSE.txt` next to it |
+| `docs/voice/female_tw.ogg`, `female_tw_new_sentences.ogg` | BreezyVoice with `female_tw` | Apache-2.0, like the model and the voice |
+| `docs/voice/female_zh.ogg`, `male_zh.ogg` | BreezyVoice with the two voices supplied in `gnehs/BreezyVoice-ONNX` | Apache-2.0, like the model and the voices |
+| `examples/templates/podcast_clip/voice_1.flac` to `voice_3.flac` | Flite, see above | CC0-1.0 |
 
 Where the models and data come from. "Licence file" is the text that was read at the source on 2026-12-24; "card only" means that the source names a licence but holds no such file.
 
