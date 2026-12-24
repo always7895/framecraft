@@ -66,8 +66,9 @@ Hardware encoders that passed the 12 frame test on a real machine. An encoder th
 | v1.5.0, commit `d4c3b96` | [51343492185](https://github.com/always7895/framecraft/actions/runs/51343492185), every job passed | 1069 passed | 1048 passed, 21 skipped | 1048 passed, 21 skipped |
 | v1.6.0 before its release, commit `20fcdb6` | | | | 1212 passed, 21 skipped; the wheel did not run |
 | v1.6.0 before its release, commit `d4989e2` | [51443309585](https://github.com/always7895/framecraft/actions/runs/51443309585) | 1240 passed; the demo film is identical to that of v1.5.0 | 1217 passed, 23 skipped | **Did not run**: GitHub had no machine for the tests and the wheel |
+| v1.6.0, commit `1609acf`, the same files as the release | [51518996814](https://github.com/always7895/framecraft/actions/runs/51518996814), every job passed | 1242 passed; the demo film is identical to that of v1.5.0 | 1219 passed, 23 skipped | 1221 passed, 21 skipped; the tests in the second attempt, because GitHub had no machine for the first |
 
-So the changes after `20fcdb6`, to ComfyUI, approvals and the publishing check over MCP, have no run on macOS yet. Skipped on Windows and macOS: comparisons with scikit-image and pages in Chromium. Windows also skips two tests for Unix processes.
+Skipped on Windows and macOS: comparisons with scikit-image and pages in Chromium. Windows also skips two tests for Unix processes.
 
 ## 繁體中文
 
@@ -135,5 +136,6 @@ So the changes after `20fcdb6`, to ComfyUI, approvals and the publishing check o
 | v1.5.0，提交 `d4c3b96` | [51343492185](https://github.com/always7895/framecraft/actions/runs/51343492185)，全部工作通過 | 1069 通過 | 1048 通過、21 略過 | 1048 通過、21 略過 |
 | v1.6.0 發布前，提交 `20fcdb6` | | | | 1212 通過、21 略過；wheel 沒有執行 |
 | v1.6.0 發布前，提交 `d4989e2` | [51443309585](https://github.com/always7895/framecraft/actions/runs/51443309585) | 1240 通過；示範片與 v1.5.0 完全相同 | 1217 通過、23 略過 | **沒有執行**：GitHub 沒有可用機器，測試與 wheel 都沒跑 |
+| v1.6.0，提交 `1609acf`，檔案與發布版相同 | [51518996814](https://github.com/always7895/framecraft/actions/runs/51518996814)，全部工作通過 | 1242 通過；示範片與 v1.5.0 完全相同 | 1219 通過、23 略過 | 1221 通過、21 略過；測試為第 2 次執行，第 1 次 GitHub 沒有可用機器 |
 
-因此 `20fcdb6` 之後對 ComfyUI、核准判定與 MCP 發布預檢的最後修改，還沒有 macOS 執行紀錄。Windows 與 macOS 略過的是與 scikit-image 的比對，以及需要 Chromium 的頁面；Windows 另略過兩項 Unix 行程測試。
+Windows 與 macOS 略過的是與 scikit-image 的比對，以及需要 Chromium 的頁面；Windows 另略過兩項 Unix 行程測試。
