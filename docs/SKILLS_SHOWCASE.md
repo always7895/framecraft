@@ -22,7 +22,7 @@ Eight stages, one film, one package. `--ab` makes a second film with the other h
 
 ![Shader effects](demos/demo_skill_glsl_shader.gif)
 
-Manual: [framecraft/_skills/threejs-shader-motion](../framecraft/_skills/threejs-shader-motion/SKILL.md)
+Manual: [framecraft/_skills/creator-visual-grammar](../framecraft/_skills/creator-visual-grammar/SKILL.md)
 
 ```bash
 framecraft fx examples/fx_scene.json --out fx.mp4
@@ -57,7 +57,7 @@ The strength is solved per card on the real frames, then contrast is measured ag
 
 ![Gate report](demos/demo_skill_vqa_frozen_bg.png)
 
-Manual: [framecraft/_skills/audio-mastering-vqa](../framecraft/_skills/audio-mastering-vqa/SKILL.md)
+Manual: [framecraft/_skills/cloud-video-production](../framecraft/_skills/cloud-video-production/SKILL.md)
 
 ```bash
 framecraft vqa master.mp4 --size 720x1280
@@ -80,7 +80,7 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 
 ### More manuals
 
-[image-keyframe-craft](../framecraft/_skills/image-keyframe-craft/SKILL.md), [viral-retention-eval](../framecraft/_skills/viral-retention-eval/SKILL.md)
+[hook-lab](../framecraft/_skills/hook-lab/SKILL.md), [creator-visual-grammar](../framecraft/_skills/creator-visual-grammar/SKILL.md) (4 redundant manuals were pruned by blinded ablation; see [PROSE_AUDIT_AND_ABLATION.md](PROSE_AUDIT_AND_ABLATION.md))
 
 ## 繁體中文
 
@@ -96,7 +96,7 @@ framecraft autopilot --demo --out out/demo
 
 ### 2. 著色器與光影
 
-手冊：[framecraft/_skills/threejs-shader-motion](../framecraft/_skills/threejs-shader-motion/SKILL.md)
+手冊：[framecraft/_skills/creator-visual-grammar](../framecraft/_skills/creator-visual-grammar/SKILL.md)
 
 | 引擎 | 效果 | 適合 |
 |---|---|---|
@@ -117,7 +117,7 @@ framecraft autopilot --demo --out out/demo
 
 ### 4. 品質閘門
 
-手冊：[framecraft/_skills/audio-mastering-vqa](../framecraft/_skills/audio-mastering-vqa/SKILL.md)
+手冊：[framecraft/_skills/cloud-video-production](../framecraft/_skills/cloud-video-production/SKILL.md)
 
 範例中的球一直在動，所以一般靜止檢查會通過；但畫面外框有 1.75 秒沒動，凍結背景檢查因此判定失敗。
 
@@ -129,4 +129,4 @@ framecraft autopilot --demo --out out/demo
 
 ### 其他手冊
 
-[image-keyframe-craft](../framecraft/_skills/image-keyframe-craft/SKILL.md)、[viral-retention-eval](../framecraft/_skills/viral-retention-eval/SKILL.md)
+[hook-lab](../framecraft/_skills/hook-lab/SKILL.md)、[creator-visual-grammar](../framecraft/_skills/creator-visual-grammar/SKILL.md)（其餘 4 份手冊依盲測消融規則裁除，見 [PROSE_AUDIT_AND_ABLATION.md](PROSE_AUDIT_AND_ABLATION.md)）

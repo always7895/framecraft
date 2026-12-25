@@ -15,6 +15,7 @@ import math
 import sys
 import tempfile
 import wave
+from bisect import bisect_right
 from collections.abc import Iterable
 from fractions import Fraction
 from pathlib import Path
@@ -43,12 +44,20 @@ class Run(NamedTuple):
 
 def silences(wav: Path, threshold_db: float, min_silence_s: float) -> list[tuple[float, float]]:
     """(start, end) in seconds of everything that stays below the threshold (RMS, dBFS) for long enough. Of a stereo sound the louder side counts."""
-    quiet = []
+    quiet, thresh = [], 10 ** (threshold_db / 10)
     with wave.open(str(wav), "rb") as f:
+        ch = f.getnchannels()
         while raw := f.readframes(WINDOW * 6000):
-            x = np.frombuffer(raw, "<i2").reshape(-1, f.getnchannels()).astype(np.float32) / 32768
-            x = np.pad(x, ((0, -len(x) % WINDOW), (0, 0))).reshape(-1, WINDOW, x.shape[1])
-            quiet.append((x**2).mean(axis=1).max(axis=1) < 10 ** (threshold_db / 10))
+            x = np.frombuffer(raw, "<i2").reshape(-1, ch).astype(np.float32) / 32768
+            full = (len(x) // WINDOW) * WINDOW
+            if full:
+                w = x[:full].reshape(-1, WINDOW, ch)
+                quiet.append((w * w).mean(axis=1).max(axis=1) < thresh)
+            if full < len(x):
+                tail = x[full:]
+                quiet.append(np.array([(tail * tail).mean(axis=0).max() < thresh], dtype=bool))
+    if not quiet:
+        return []
     edges = np.flatnonzero(np.diff(np.r_[False, np.concatenate(quiet), False].astype(int)))
     return [(a * WINDOW / RATE, b * WINDOW / RATE) for a, b in edges.reshape(-1, 2).tolist() if (b - a) * WINDOW / RATE >= min_silence_s - NEAR]
 
@@ -61,7 +70,9 @@ def keep(quiet: Iterable[tuple[float, float]], frames: int, fps: Fraction, pad_s
         gone[math.ceil(a * fps - NEAR):max(0, math.floor(b * fps + NEAR))] = True
     before = int(gone.sum())
     for w in words:
-        gone[math.floor(w.start_s * fps + NEAR):math.ceil(w.end_s * fps - NEAR)] = False
+        f0 = min(max(0, math.floor(w.start_s * fps + NEAR)), frames - 1)
+        f1 = min(frames, max(f0 + 1, math.ceil(w.end_s * fps - NEAR)))
+        gone[f0:f1] = False
     if gone.all():
         raise ValueError("everything is below the threshold; lower --threshold-db")
     edges, runs, at = np.flatnonzero(np.diff(np.r_[True, gone, True].astype(int))), [], 0
@@ -74,11 +85,18 @@ def keep(quiet: Iterable[tuple[float, float]], frames: int, fps: Fraction, pad_s
 def retime(words: Words, runs: list[Run], fps: Fraction) -> Words:
     """Every word moves with the frames it is spoken in. Texts, lengths and captions stay."""
     end, out = float((runs[-1].at + runs[-1].count) / fps), []
+    starts = [r.first for r in runs]
+    last_frame = runs[-1].first + runs[-1].count - 1
     for w in words.words:
-        frame = math.floor(w.start_s * fps + NEAR)
-        r = next(r for r in runs if r.first <= frame < r.first + r.count)
+        frame = min(max(0, math.floor(w.start_s * fps + NEAR)), last_frame)
+        idx = bisect_right(starts, frame) - 1
+        if idx < 0 or frame >= runs[idx].first + runs[idx].count:
+            raise ValueError(f"word {w.word!r} at frame {frame} is not covered by any kept run")
+        r = runs[idx]
         by = float((r.at - r.first) / fps)
-        out.append(w.model_copy(update={"start_s": round(max(0.0, w.start_s + by), 6), "end_s": round(min(w.end_s + by, end), 6)}))
+        ns = round(min(max(0.0, w.start_s + by), max(0.0, end - 1e-4)), 6)
+        ne = round(min(max(ns + 1e-4, w.end_s + by), end), 6)
+        out.append(w.model_copy(update={"start_s": ns, "end_s": ne}))
     return Words(timing_source=words.timing_source, text_source=words.text_source, words=tuple(out))
 
 

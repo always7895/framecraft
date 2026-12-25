@@ -16,6 +16,7 @@ import functools
 import json
 import math
 import os
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -114,8 +115,17 @@ class Workspace:
     # shortcut: checked before use, so a second program that swaps a folder for a link in between wins; run the server in a container against that
     def path(self, name: str) -> Path:
         """The real place of a path, links followed. Relative paths start at the root."""
+        raw = Path(name) if "\0" not in name else None
+        if raw is not None and (
+            (raw.drive and not raw.root)
+            or name.startswith(("\\", "/"))
+            or (re.match(r"^[A-Za-z]:", name) and not raw.is_absolute())
+        ):
+            # Windows drive-relative (e.g. C:secret.yaml) or root-relative (\outside) rejected on all OSes
+            if not raw.is_absolute():
+                raise RpcError(OUTSIDE_ROOT, "PATH_OUTSIDE_ROOT", f"{name!r} is outside the root folder of this server")
         try:
-            p = None if "\0" in name else (self.root / name).resolve()
+            p = None if raw is None else (self.root / raw).resolve()
         except (OSError, ValueError, RuntimeError):
             p = None
         if p is None:
@@ -158,9 +168,11 @@ class Workspace:
         if isinstance(x, (list, tuple)):
             return [self._inside(v, loose) for v in x]
         if loose and isinstance(x, str):
+            if "\0" in x or re.match(r"^[A-Za-z]:", x) or x.startswith(("\\", "/")):
+                self.path(x)
             with contextlib.suppress(OSError, ValueError):  # text that is no path at all
                 p = Path(x)
-                if p.is_absolute() or ".." in p.parts or (self.root / p).exists():
+                if p.is_absolute() or p.anchor or p.drive or p.root or ".." in p.parts or (self.root / p).exists():
                     self.path(x)
         return x
 

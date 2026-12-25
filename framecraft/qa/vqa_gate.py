@@ -90,7 +90,7 @@ def split_by_camera(runs: list[tuple[int, int]], locked: list[tuple[int, int]], 
 
 def background_change(gray: np.ndarray, anchor: np.ndarray, tiles: np.ndarray, mad: float) -> float:
     """Share of background tiles that differ from the anchor frame."""
-    d = cv2.resize(np.abs(gray.astype(np.int16) - anchor).astype(np.float32), tiles.shape[::-1], interpolation=cv2.INTER_AREA)
+    d = cv2.resize(cv2.absdiff(gray, anchor).astype(np.float32), tiles.shape[::-1], interpolation=cv2.INTER_AREA)
     return float((d[tiles] > mad).mean())
 
 
@@ -126,8 +126,31 @@ def detect_frozen_background(gray: np.ndarray, limit: int, mad: float = 0.8, pul
     return out
 
 
+def _p99_lt(frame: np.ndarray, limit: float) -> bool:
+    """Bit-exact check for np.percentile(frame, 99) < limit in O(N) using 256-bin histogram for uint8."""
+    n = frame.size
+    if n == 0:
+        return True
+    idx_f = 0.99 * (n - 1)
+    lo = int(idx_f)
+    hi = min(lo + 1, n - 1)
+    if frame.dtype == np.uint8:
+        counts = np.bincount(frame.ravel(), minlength=256)
+        cs = np.cumsum(counts)
+        v_lo = int(np.searchsorted(cs, lo + 1))
+        v_hi = int(np.searchsorted(cs, hi + 1))
+        return v_lo + (v_hi - v_lo) * (idx_f - lo) < limit
+    part = np.partition(frame.ravel(), (lo, hi))
+    return float(part[lo]) + (float(part[hi]) - float(part[lo])) * (idx_f - lo) < limit
+
+
 def black_frames(gray: np.ndarray, mean: float, p99: float) -> list[int]:
-    return [i for i, f in enumerate(gray) if f.mean() < mean and np.percentile(f, 99) < p99]
+    if len(gray) == 0:
+        return []
+    if isinstance(gray, np.ndarray) and gray.ndim == 3:
+        cand = np.flatnonzero(gray.mean(axis=(1, 2)) < mean)
+        return [int(i) for i in cand if _p99_lt(gray[int(i)], p99)]
+    return [i for i, f in enumerate(gray) if f.mean() < mean and _p99_lt(f, p99)]
 
 
 def duplicate_frames(gray: np.ndarray, mad: float, ratio: float) -> list[int]:
@@ -175,6 +198,8 @@ def _sound(video, channels: int, copyts: bool) -> np.ndarray:
 def sound_delay(a: np.ndarray, b: np.ndarray, reach: int) -> int:
     """By how many samples b is late, at most `reach`. Each lag is judged by its own overlap, so a steady tone that starts late is found as well."""
     n = min(len(a), len(b))
+    if n < 2:
+        return 0
     reach = min(reach, n // 2)
     a, b, size = a[:n].astype(np.float64), b[:n].astype(np.float64), 1 << (n + reach).bit_length()
     product = sum(np.fft.irfft(np.conj(np.fft.rfft(a[:, c], size)) * np.fft.rfft(b[:, c], size), size) for c in range(a.shape[1]))
@@ -282,7 +307,12 @@ def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) 
                 fails.append(f"{name} {x['true_peak']} dBTP, maximum {t.max_true_peak}")
         # An R128 sum of two equal channels reads 3 LU above their average, so that much is expected and not a loss.
         expected = 10 * np.log10(info["channels"])
-        r["mono_loss_lu"] = round(full["lufs"] - mono["lufs"] - expected, 2) if np.isfinite(full["lufs"]) else 0.0
+        if np.isfinite(full["lufs"]) and np.isfinite(mono["lufs"]):
+            r["mono_loss_lu"] = round(full["lufs"] - mono["lufs"] - expected, 2)
+        elif np.isfinite(full["lufs"]):
+            r["mono_loss_lu"] = 99.0  # total phase cancellation (-inf mono) kept JSON-finite
+        else:
+            r["mono_loss_lu"] = 0.0
         if r["mono_loss_lu"] > t.max_mono_loss_lu:
             fails.append(f"mono downmix loses {r['mono_loss_lu']} LU: channels cancel")
     if reference:

@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 import uuid
+import wave
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from fractions import Fraction
@@ -227,9 +228,36 @@ def is_media(path) -> bool:
             or b[:1] == b"\xff" and b[1:2] >= b"\xe0")
 
 
+@lru_cache(maxsize=256)
+def _probe_cached(resolved: str, size: int, mtime_ns: int, ffprobe_path: str, timeout: float | None) -> tuple[tuple[str, object], ...]:
+    if not ffprobe_path:
+        d = _probe_with_ffmpeg(resolved, timeout)
+    else:
+        out = run([ffprobe_path, "-v", "error", "-count_frames", "-show_entries",
+                   "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,nb_read_frames,channels,sample_rate", "-of", "json", resolved], timeout).stdout
+        streams = json.loads(out)["streams"]
+        v = next((s for s in streams if s["codec_type"] == "video"), None)
+        if not v:
+            raise ValueError(f"no video stream in {resolved}")
+        a = next((s for s in streams if s["codec_type"] == "audio"), None)
+        d = {"width": v["width"], "height": v["height"], "fps": v["avg_frame_rate"], "cfr": v["avg_frame_rate"] == v["r_frame_rate"],
+             "frames": int(v["nb_read_frames"]), "channels": a["channels"] if a else 0,
+             "codec": v["codec_name"], "pix_fmt": v.get("pix_fmt", ""), "audio_codec": a["codec_name"] if a else "", "sample_rate": int(a["sample_rate"]) if a else 0}
+    return tuple(d.items())
+
+
+_ORIG_RUN = run
+_ORIG_FIND_TOOL = find_tool
+
+
 def probe(video, timeout: float | None = None) -> dict:
     """Stream facts. Frame count comes from decoding, never from container metadata. Works with ffmpeg alone when there is no ffprobe."""
-    if not (ffprobe := find_tool("ffprobe")):
+    ffprobe = find_tool("ffprobe")
+    p = Path(video)
+    if run is _ORIG_RUN and find_tool is _ORIG_FIND_TOOL and p.is_file():
+        st = p.stat()
+        return dict(_probe_cached(str(p.resolve()), st.st_size, st.st_mtime_ns, ffprobe or "", timeout))
+    if not ffprobe:
         return _probe_with_ffmpeg(video, timeout)
     out = run([ffprobe, "-v", "error", "-count_frames", "-show_entries",
                "stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,nb_read_frames,channels,sample_rate", "-of", "json", str(video)], timeout).stdout
@@ -271,7 +299,16 @@ def _probe_with_ffmpeg(video, timeout: float | None) -> dict:
 
 
 def audio_seconds(path) -> float:
-    """Length of the first audio stream, measured by decoding it."""
+    """Length of the first audio stream. O(1) header read for standard PCM WAV; decoded via FFmpeg otherwise."""
+    p = Path(path)
+    if run is _ORIG_RUN and p.suffix.lower() == ".wav" and p.is_file():
+        try:
+            with wave.open(str(p), "rb") as w:
+                rate = w.getframerate()
+                if rate > 0:
+                    return w.getnframes() / rate
+        except (wave.Error, EOFError, OSError):
+            pass
     raw = run([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"]).stdout
     return len(raw) / 2 / 8000
 
@@ -356,13 +393,15 @@ def _seek(video, start: int) -> list[str]:
 
 
 def decode(video, width: int, height: int, *, gray: bool = False, start: int = 0, count: int | None = None,
-           fit: str = "stretch", timeout: float | None = None) -> Iterator[np.ndarray]:
+           fit: str = "stretch", timeout: float | None = None, every: int = 1) -> Iterator[np.ndarray]:
     """Yield decoded frames as uint8 arrays (BGR or gray). fit="cover" center-crops instead of distorting.
-    Ends with an error when ffmpeg gives no frame for stall_s(). timeout: also a limit for all of it, for the test of an encoder; a film has none."""
+    every>1 drops non-selected frames inside FFmpeg before scaling. Ends with an error when ffmpeg gives no frame for stall_s()."""
     step = stall_s()
     if seek := _seek(video, start):
         start = 0
     vf = [f"trim=start_frame={start}" + (f":end_frame={start + count}" if count is not None else "")]
+    if every > 1:
+        vf.append(f"select=not(mod(n\\,{every}))")
     vf.append(f"scale={width}:{height}:flags=area+{EXACT}" if fit == "stretch"
               else f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+{EXACT},crop={width}:{height}")
     few = ["-threads", "2"] if memory.low() else []

@@ -52,20 +52,35 @@ def motion(gray: np.ndarray) -> np.ndarray:
     return np.array(d)
 
 
-def similarity(a: np.ndarray, b: np.ndarray) -> float:
-    """Best correlation of the centre of b anywhere near its place in a, so camera and subject motion still count as the same picture."""
-    a, b = (cv2.resize(x, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for x in (a, b))
+def _similarity_half(a: np.ndarray, b: np.ndarray) -> float:
     m = min(b.shape) // 8
     inner = b[m:-m, m:-m]
     if a.std() < 1 or inner.std() < 1:  # a flat picture has no layout to compare
         return float(abs(a.mean() - b.mean()) < 3)
+    # Fast zero-shift NCC check: if already >= 0.85, max over all shifts is guaranteed >= 0.85 (never a cut < 0.6)
+    a_c = a[m:-m, m:-m].astype(np.float32)
+    b_c = inner.astype(np.float32)
+    a_c -= a_c.mean()
+    b_c -= b_c.mean()
+    denom = float(np.sqrt((a_c * a_c).sum() * (b_c * b_c).sum()))
+    if denom > 1e-6:
+        ncc0 = float((a_c * b_c).sum() / denom)
+        if ncc0 >= 0.85:
+            return ncc0
     return float(cv2.matchTemplate(a, inner, cv2.TM_CCOEFF_NORMED).max())
+
+
+def similarity(a: np.ndarray, b: np.ndarray) -> float:
+    """Best correlation of the centre of b anywhere near its place in a, so camera and subject motion still count as the same picture."""
+    a, b = (cv2.resize(x, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for x in (a, b))
+    return _similarity_half(a, b)
 
 
 def detect_cuts(gray: np.ndarray) -> list[int]:
     """First frame of every shot after the first: a frame unlike the one before, in a neighbourhood where frames resemble each other.
     Dissolves are not detected; pass a timeline when you have one."""
-    sim = np.array([1.0] + [similarity(a, b) for a, b in zip(gray, gray[1:])])
+    half = [cv2.resize(x, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA) for x in gray]
+    sim = np.array([1.0] + [_similarity_half(a, b) for a, b in zip(half, half[1:])])
     out = []
     for i in range(1, len(gray)):
         around = np.r_[sim[max(1, i - 3):i], sim[i + 1:i + 4]]
@@ -91,17 +106,29 @@ def rhythm(cuts: list[int], total: int, fps: float) -> dict:
 def onsets(video, fps: float, total: int) -> list[int]:
     """Frames where the sound jumps: spectral flux peaks well above their surroundings."""
     raw = run([tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(video), "-map", "0:a:0", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"]).stdout
-    x = np.frombuffer(raw, np.int16).astype(np.float64) / 32768
+    x = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
     size, hop = 512, 128
     x = np.pad(x, (size, size))  # so a sound on frame 0 is also a rise
-    spec = np.stack([np.abs(np.fft.rfft(x[i:i + size] * np.hanning(size))) for i in range(0, len(x) - size, hop)])
-    flux = np.r_[0, np.maximum(np.diff(np.log1p(100 * spec), axis=0), 0).mean(axis=1)]
-    power = (spec**2).sum(axis=1) + 1e-6
+    n_win = (len(x) - size - 1) // hop + 1 if len(x) > size else 0
+    if n_win < 2:
+        return []
+    win = np.hanning(size).astype(np.float32)
+    frames = np.lib.stride_tricks.sliding_window_view(x, size)[::hop][:n_win]
+    spec = np.abs(np.fft.rfft(frames * win, axis=1)).astype(np.float32)
+    flux = np.r_[0.0, np.maximum(np.diff(np.log1p(100.0 * spec), axis=0), 0.0).mean(axis=1)]
+    power = (spec * spec).sum(axis=1) + 1e-6
+    flux_max = float(flux.max())
+    floor = max(0.05, 0.25 * flux_max)
+    cands = np.flatnonzero(flux >= floor)
+    if not len(cands):
+        return []
+    order = cands[np.argsort(-flux[cands], kind="stable")]
     out: list[int] = []
     reach = round(0.4 * RATE / hop)
-    for i in np.argsort(-flux, kind="stable"):
+    for i in order.tolist():
         around = flux[max(0, i - reach):i + reach + 1]
-        if flux[i] < max(0.05, np.median(around) + 4 * np.median(np.abs(around - np.median(around)))) or flux[i] < 0.25 * flux.max():
+        med = float(np.median(around))
+        if flux[i] < max(0.05, med + 4.0 * float(np.median(np.abs(around - med)))):
             continue
         if power[min(i + 3, len(power) - 1)] < 1.5 * power[max(i - 3, 0)]:  # a sound that stops also splashes over the spectrum
             continue

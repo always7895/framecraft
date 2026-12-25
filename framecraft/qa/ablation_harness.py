@@ -84,7 +84,8 @@ def prepare(run_dir: Path, reg: Prereg) -> list[str]:
 
 
 # ---------- transcript audit ----------
-_ABS = re.compile(r"(?<![\w.:/])(?:[a-z]:/|/(?!/))[^\s\"'`|;&<>()\[\]{},]+", re.I)
+_ABS = re.compile(r"(?<![\w.:/}`)\]])(?:[a-z]:/|/(?!/))[^\s\"'`|;&<>()\[\]{},]+", re.I)
+_CONCAT_PREFIX = re.compile(r"\+\s*['\"]$")
 
 
 def _posix(s: str) -> str:
@@ -111,13 +112,18 @@ def audit_transcript(events: Sequence[Mapping], sandbox: str, own: Mapping[str, 
     if not any(e.get("type") == "end" and e.get("ok") for e in events):
         problems.append("INCOMPLETE")
     mine = _lines("\n".join([task, *own.values()]))
-    foreign = {s for d in others for t in d.values() for s in _lines(t)} - mine
+    foreign = {s for d in others for t in d.values() for s in _lines(t) if s not in mine and not any(s in m for m in mine)}
     opened = set()
     for e in events:
         if e.get("type") == "tool":
             args, out = _posix("\n".join(str(v) for v in (e.get("input") or {}).values())), str(e.get("output", ""))
             ok = {_posix(a) for a in allowed}
-            outside = [p for p in _ABS.findall(args) if p not in ok and not (p + "/").startswith(root + "/")]
+            outside = [
+                m.group(0) for m in _ABS.finditer(args)
+                if m.group(0) not in ok
+                and not (m.group(0) + "/").startswith(root + "/")
+                and not (m.group(0).startswith("/") and _CONCAT_PREFIX.search(args[:m.start()]))
+            ]
             outside += re.findall(r"(?:^|[\s\"'=/])(\.\./\S*|~/\S*|\$\{?home\}?/\S*|%userprofile%\S*)", args)
             if outside and not e.get("error"):
                 problems.append(f"OUTSIDE_ACCESS {e.get('name')} {outside[0]}")

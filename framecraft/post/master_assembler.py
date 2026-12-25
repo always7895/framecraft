@@ -323,8 +323,7 @@ class CardLayer:
             cy = top + pad // 2 + len(lines) * lh + (i + 0.5) * round(small * 1.6)
             d.text((cx, cy), line, font=under, fill=255, anchor="mm")
             line_box(*(round(v) for v in d.textbbox((cx, cy), line, font=under, anchor="mm")), small)
-        self.window = size
-        self.rim = max(1, size // 7)  # solid backing around the glyphs that is measured too
+        self.rim = max(1, min(size // 7, max(1, pad // 2)))  # solid backing around the glyphs that is measured too
         self.near = max(1, size // 20)  # the blurred glyph edge belongs to neither text nor background
         self.stroke = max(2, round(size * 0.12))
         self.thin = self.stroke - 1 - self.near < THIN
@@ -441,7 +440,7 @@ class CardLayer:
         scale = 1.0
         if self.pop and lit is not None:
             begin = math.ceil(self.words[lit].start_s * self.fps - 0.5)  # the first frame for which spoken() names it
-            step = (index - begin) * 24 // self.fps
+            step = max(0, (index - begin) * 24 // self.fps)
             scale = POP[step] if step < len(POP) else 1.0
         now = (lit, scale) if scale != 1.0 else None
         if now != self._popped:
@@ -478,7 +477,8 @@ class CardLayer:
         """Lowest contrast of any character-wide window of any line. Ignores the 2% of the background closest to the text
         colour; the gate on the film ignores 5%, so a small bright spot cannot pass here and fail there. Karaoke: the worse of both colours."""
         texts, m = [luminance(c) for c in self.colors], self.mask_at(index)
-        low = np.inf
+        low, seen = np.inf, False
+        q = 0.98 if self.under == 0 else 0.02
         for (x0, y0, x1, y1), window in zip(self.lines, self.windows):
             x0, y0, x1, y1 = max(x0 - self.rim, 0), max(y0 - self.rim, 0), x1 + self.rim, y1 + self.rim
             solid = alpha * m.backing[y0:y1, x0:x1, None] if self.card.backing == "outline" else alpha  # the others are solid wherever they are measured
@@ -487,10 +487,16 @@ class CardLayer:
             zone = m.zone[y0:y1, x0:x1]
             for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
                 part = lum[:, x:x + window][zone[:, x:x + window]]
-                if part.size:
-                    ground = np.percentile(part, 98 if self.under == 0 else 2)
+                n = part.size
+                if n:
+                    seen = True
+                    idx_f = q * (n - 1)
+                    lo = int(idx_f)
+                    hi = min(lo + 1, n - 1)
+                    p = np.partition(part, (lo, hi))
+                    ground = float(p[lo]) + (float(p[hi]) - float(p[lo])) * (idx_f - lo)
                     low = min(low, *(float(contrast(t, ground)) for t in texts))
-        return low
+        return low if seen else 0.0
 
     def solve(self, frames) -> float:
         """Raise alpha until all frames pass. One value for the whole card, so the backing never flickers. Returns the final contrast.

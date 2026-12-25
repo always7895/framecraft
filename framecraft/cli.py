@@ -25,6 +25,14 @@
   framecraft voice install                          a Mandarin and English voice on this machine, no account; then: voice say "TEXT" --out V.wav
   framecraft transcribe FILM.mp4 --out DIR          words.json and .srt from a recording
   framecraft skills install --dest DIR              copy the manuals for AI agents to a folder; overwrites nothing
+  framecraft viral-plan --topic "T" --out DIR       zero-to-viral blueprint (brief, A/B hooks, Foley cue sheet)
+  framecraft sfx --kind K --out CUE.wav             procedural bandpass micro-SFX & seamless loop checker
+  framecraft safezone --timeline T.json             5-platform 9:16 UI safe-zone occlusion gate
+  framecraft audit-production PLAN.json             pre-spend rhythm, Foley realism, prompt & Flow/Colab CPM audit
+  framecraft audio-realism --stem S.wav --material M  check physical Foley loudness, wrong proxies & 80Hz HPF
+  framecraft rhythm VIDEO.mp4 | --brief BRIEF.json  anti-repetition monotony & scroll-stop pacing gate
+  framecraft lint-rules [--prompt T] [--brief B]    enforceable prompt, cause & web_renderer determinism checks
+  framecraft schema brief | timeline | job | words  print authoritative JSON Schema so agents never guess fields
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
   framecraft studio --root DIR                      look at films and reports in the browser and run a brief again; this machine only, cannot publish
   framecraft mcp --root DIR                         six tools for AI agents over MCP; they prepare and check, and cannot publish
@@ -48,7 +56,11 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "beatsync": "clip.beatsync", "covers": "post.cover_picker", "analytics": "analytics.ingest", "skills": "skills",
          "hooks": "planner.hooks", "hook-gate": "qa.hook_gate", "compose": "post.compose",
          "trim-silence": "clip.silence", "export": "export.bundle", "studio": "studio.server",
-         "clean": "clean", "voice": "audio.voice_setup", "transcribe": "audio.transcribe"}
+         "clean": "clean", "voice": "audio.voice_setup", "transcribe": "audio.transcribe",
+         "audio-realism": "qa.audio_realism_gate", "rhythm": "qa.visual_rhythm_gate",
+         "lint-rules": "qa.enforced_rules", "viral-plan": "planner.viral_blueprint",
+         "sfx": "audio.sfx_synth", "safezone": "qa.safezone_gate",
+         "audit-production": "qa.production_audit"}
 
 
 def main(argv=None) -> int:
@@ -59,6 +71,9 @@ def main(argv=None) -> int:
     if argv == ["--version"]:
         print(__version__)
         return 0
+    if argv and argv[0] == "schema":
+        from framecraft.qa.enforced_rules import main_schema
+        return main_schema(argv[1:])
     if argv and argv[0] in TOOLS:
         return importlib.import_module(f"framecraft.{TOOLS[argv[0]]}").main(argv[1:])
     # imported here, so that "framecraft doctor" still runs when OpenCV or another dependency is broken

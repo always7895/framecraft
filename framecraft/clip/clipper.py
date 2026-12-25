@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from itertools import islice
 from pathlib import Path
@@ -86,7 +87,12 @@ def edges(cuts_s: list[float], db: np.ndarray | None, words: tuple[Word, ...], t
     """Where a clip may begin or end: pauses of the speech and shot changes outside of words, or, without words, shot changes and quiet moments."""
     if words:
         out = [(a.end_s + b.start_s) / 2 for a, b in zip(words, words[1:]) if b.start_s - a.end_s >= PAUSE_S or (a.segment_id, a.line_idx) != (b.segment_id, b.line_idx)]
-        out += [c for c in cuts_s if not any(w.start_s < c < w.end_s for w in words)]
+        starts = [w.start_s for w in words]
+        ends = [w.end_s for w in words]
+        for c in cuts_s:
+            idx = bisect_right(starts, c) - 1
+            if idx < 0 or not (starts[idx] < c < ends[idx]):
+                out.append(c)
     else:
         out = list(cuts_s)
         if db is not None:
@@ -97,9 +103,17 @@ def edges(cuts_s: list[float], db: np.ndarray | None, words: tuple[Word, ...], t
 
 def candidates(total_s: float, seconds: float, marks: np.ndarray) -> Iterator[tuple[float, float]]:
     reach = min(SNAP_S, seconds / 4)
+    n_marks = len(marks)
 
     def snap(t: float) -> float:
-        near = float(marks[np.abs(marks - t).argmin()])
+        idx = int(np.searchsorted(marks, t))
+        if idx == 0:
+            near = float(marks[0])
+        elif idx >= n_marks:
+            near = float(marks[-1])
+        else:
+            lo, hi = float(marks[idx - 1]), float(marks[idx])
+            near = lo if (t - lo) <= (hi - t) else hi
         return near if abs(near - t) <= reach else t
 
     seen = set()

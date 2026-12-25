@@ -108,7 +108,7 @@ def test_plugins_of_all_five_groups_work(install, tmp_path, capsys):
     text = capsys.readouterr().out
     assert all(f"plugin {x}" in text for x in ("my-render", "my-voice", "my-post", "my-clips", "my-text")) and "framecraft.tts from good 0.1" in text
     assert "framecraft.sources from good 0.1; its licence claims count as unknown" in text and "framecraft.exporters from good 0.1" in text
-    assert set(SOURCES) == {"my-clips"} and set(EXPORTERS) == {"otio", "fcpxml", "my-text"}
+    assert set(SOURCES) == {"my-clips"} and set(EXPORTERS) == {"otio", "fcpxml", "opencut", "remotion", "my-text"}
 
 
 def test_taken_names_and_broken_plugins_are_reported_and_left_out(install, capsys):

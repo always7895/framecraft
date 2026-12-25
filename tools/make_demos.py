@@ -36,7 +36,6 @@ BG, PANEL, INK, DIM, LINE = "#0C1117", "#151C25", "#F1F5F9", "#9AA8B8", "#2F3D4D
 GREEN, BLUE, AMBER, ROSE = "#3DD6A3", "#5CB8FF", "#FFC857", "#FF7FA5"
 TEAL = {"dark": "#04202B", "mid": "#0E7C86", "light": "#D6FFF2"}
 WARM = {"dark": "#140A1F", "mid": "#B0305C", "light": "#FFC58A"}
-COOL = {"dark": "#071018", "mid": "#2F6FED", "light": "#B8E1FF"}
 
 
 class Board:
