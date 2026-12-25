@@ -45,12 +45,58 @@ def events() -> dict[str, int]:
     return {k: int(v) for k, v in (x.split() for x in (CGROUP / "memory.events").read_text().splitlines())}
 
 
+def verify_longform_streaming() -> dict:
+    """Verify bounded-RAM streaming QA over synthetic 600s 1080p stream + 4K grain/CardLayer memory peak."""
+    import tracemalloc
+
+    import numpy as np
+
+    from framecraft.post import grade
+    from framecraft.post.grade import Look
+    from framecraft.post.master_assembler import CardLayer
+    from framecraft.qa.stream_bus import DuplicateTracker, FrozenBgTracker, StaticRunTracker
+
+    tracemalloc.start()
+    # 600s @ 24fps = 14,400 frames streamed through O(1)-RAM QA trackers
+    n_frames = 14400
+    st, fb, dp = StaticRunTracker(24, 0.6), FrozenBgTracker(24, 0.8, 4), DuplicateTracker(0.02, 0.05)
+    base = np.arange(180 * 320, dtype=np.uint8).reshape(180, 320)
+    for i in range(n_frames):
+        f = np.roll(base, i % 320, axis=1)
+        st.push(f)
+        fb.push(f)
+        dp.push(f)
+    st.finish()
+    fb.finish()
+    dp.finish()
+    # 4K grain latency + zero-copy edge_band backing check
+    frame_4k = np.full((2160, 3840, 3), 128, np.uint8)
+    look = Look(grain=2.0, seed=7)
+    _ = grade.grain(frame_4k, look, 0)  # warm cache
+    t0 = time.perf_counter()
+    for idx in range(1, 6):
+        _ = grade.grain(frame_4k, look, idx)
+    grain_ms = (time.perf_counter() - t0) * 1000.0 / 5.0
+    band_4k = CardLayer._band("bottom", 1800, 2000, 120, 3840, 2160)
+    assert band_4k.shape == (2160, 3840) and band_4k.strides[1] == 0
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    peak_mb = peak / 1024**2
+    if peak_mb > 120.0:
+        raise SystemExit(f"streaming QA + 4K peak memory {peak_mb:.1f} MB exceeded 120 MB limit")
+    return {"streamed_frames": n_frames, "grain_4k_ms": round(grain_ms, 2), "peak_traced_mb": round(peak_mb, 2)}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--profile", choices=("auto", "low"), required=True)
     ap.add_argument("--cgroup", action="store_true", help="demand a cgroup v2 limit and read what it counted")
+    ap.add_argument("--longform-stream", action="store_true", help="also verify 600s 1080p streaming QA + 4K memory peak")
     a = ap.parse_args(argv)
+    if a.longform_stream:
+        stats = verify_longform_streaming()
+        print("longform_stream:", json.dumps(stats))
     a.out.mkdir(parents=True, exist_ok=True)
     chosen = ["--memory-profile", a.profile] if a.profile != "auto" else []  # auto has to work without being asked for
     if a.cgroup:

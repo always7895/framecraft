@@ -18,13 +18,14 @@ from pathlib import Path
 from typing import Any
 
 from framecraft.backends.base import BackendError
-from framecraft.backends.comfy_remote import _NoRedirect
 from framecraft.media import sha256_file
+from framecraft.net_guard import NoRedirect as _NoRedirect
+from framecraft.net_guard import SafeHTTPHandler, SafeHTTPSHandler
 from framecraft.qa.audio_realism_gate import check_foley
 
 MAX_AUDIO_BYTES = 128 * 1024 * 1024  # 128 MB safety cap
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
-_open = urllib.request.build_opener(_NoRedirect).open
+_open = urllib.request.build_opener(SafeHTTPHandler(), SafeHTTPSHandler(), _NoRedirect).open
 
 
 def _safe_url(base_url: str, path: str) -> str:

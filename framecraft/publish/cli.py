@@ -19,7 +19,7 @@ from framecraft.schema.provenance import Provenance
 
 from .base import Meta
 from .package import publish_all
-from .platforms import PLATFORMS
+from .platforms import all_platforms
 
 
 def main(argv=None) -> int:
@@ -27,7 +27,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="framecraft publish", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", type=Path, required=True)
     ap.add_argument("--meta", type=Path, required=True, help="JSON: title, description, tags, language, privacy ...")
-    ap.add_argument("--platforms", default="all", help="all (without postiz), or a comma list of " + ", ".join(PLATFORMS))
+    ap.add_argument("--platforms", default="all", help="all (without postiz/longform), or a comma list of " + ", ".join(all_platforms()))
     ap.add_argument("--out", type=Path, default=Path("out/publish"))
     how = ap.add_mutually_exclusive_group()
     how.add_argument("--dry-run", action="store_true", help="the default: check and package, send nothing")

@@ -17,10 +17,9 @@ import platform
 import re
 import sys
 import urllib.error
-import urllib.request
 from importlib import metadata
 
-from framecraft import memory, requirement
+from framecraft import memory, net_guard, requirement
 
 OPENCV = {"opencv-python", "opencv-python-headless", "opencv-contrib-python", "opencv-contrib-python-headless"}
 PACKAGES = ("numpy", "cv2", "PIL", "pydantic", "yaml")
@@ -163,12 +162,26 @@ def comfyui(url: str | None) -> list[dict]:
     if not url:
         return [row("comfyui", "info", "no address given; not checked")]
     try:
-        with urllib.request.urlopen(url.rstrip("/") + "/system_stats", timeout=5) as r:
+        with net_guard.safe_opener().open(url.rstrip("/") + "/system_stats", timeout=5) as r:
             return [row("comfyui", "ok", f"answers with HTTP {r.status}")]
     except urllib.error.HTTPError as e:
         return [row("comfyui", "ok" if e.code in (401, 403) else "warning", f"answers with HTTP {e.code}")]
     except (OSError, ValueError):  # the reason may quote the address
         return [row("comfyui", "warning", "not reachable", "start the server, or correct the address")]
+
+
+def local_gpu_lock() -> list[dict]:
+    """Report whether local GPU backends (lane == 'local_gpu') are isolated."""
+    env = os.environ.get("FRAMECRAFT_DISABLE_LOCAL_GPU", "").strip().lower() in ("1", "true", "yes", "on")
+    locked = env
+    try:
+        from framecraft.backends.registry import local_gpu_disabled
+        locked = local_gpu_disabled()
+    except Exception:
+        pass
+    if locked:
+        return [row("local gpu", "ok", "locked (FRAMECRAFT_DISABLE_LOCAL_GPU / --no-local-gpu active; local_gpu backends skipped)")]
+    return [row("local gpu", "info", "unlocked (set FRAMECRAFT_DISABLE_LOCAL_GPU=1 or --no-local-gpu to isolate local GPU)")]
 
 
 def keys() -> list[dict]:
@@ -213,6 +226,7 @@ def tokens() -> list[dict]:
 def report(comfy_url: str | None = None) -> dict:
     rows = [row("python", "ok" if sys.version_info >= (3, 11) else "error", f"{platform.python_version()} on {platform.system()} {platform.machine()}"),
             row("memory", "ok", f"profile {memory.describe()}"),
+            *local_gpu_lock(),
             *conflicts(installed()), *dependencies()]
     for check, args in ((media_tools, ()), (hardware_encoders, ()), (fonts, ()), (faces, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)),
                         (keys, ()), (plugin_list, ()), (tokens, ())):

@@ -24,9 +24,10 @@ import numpy as np
 from pydantic import Field
 
 from framecraft.backends.base import Strict
-from framecraft.media import _times, decode, probe, run, tool
+from framecraft.media import _times, audio_seconds, decode, kill_tree, probe, run, tool
 
 from . import flash_gate
+from .stream_bus import CHUNK_SIZE, OVERLAP, DuplicateTracker, FrozenBgTracker, StaticRunTracker, iter_chunks
 
 SMALL = (180, 320)  # short side, long side of the analysis size
 RATE = 48000  # of the sound comparison
@@ -187,12 +188,47 @@ def psnr(a: np.ndarray, b: np.ndarray) -> float:
     return 100.0 if mse == 0 else float(min(100.0, 10 * np.log10(255**2 / mse)))
 
 
-# shortcut: the whole sound of both films is in memory, about 1.5 GB per hour of stereo; compare in pieces when films get that long
-def _sound(video, channels: int, copyts: bool) -> np.ndarray:
-    """Samples by channels, with silence where the stream starts after time 0."""
-    raw = run([tool("ffmpeg"), "-v", "error", "-nostdin", *(["-copyts"] if copyts else []), "-i", str(video), "-map", "0:a:0", "-af", f"aresample={RATE}:async=1:first_pts=0",
-               "-ac", str(channels), "-f", "f32le", "-"]).stdout
+def _sound(video, channels: int, copyts: bool, *, start_s: float = 0.0, duration_s: float | None = None) -> np.ndarray:
+    """Samples by channels, with silence where the stream starts after time 0. Bounded by duration_s when given."""
+    cmd = [tool("ffmpeg"), "-v", "error", "-nostdin"]
+    if start_s > 0:
+        cmd += ["-ss", f"{start_s:.6f}"]
+    elif copyts:
+        cmd += ["-copyts"]
+    cmd += ["-i", str(video), "-map", "0:a:0"]
+    if start_s == 0:
+        cmd += ["-af", f"aresample={RATE}:async=1:first_pts=0"]
+    else:
+        cmd += ["-ar", str(RATE)]
+    if duration_s is not None:
+        cmd += ["-t", f"{duration_s:.6f}"]
+    cmd += ["-ac", str(channels), "-f", "f32le", "-"]
+    raw = run(cmd).stdout
     return np.frombuffer(raw, "<f4").reshape(-1, channels)
+
+
+def _sound_stream(video, channels: int, copyts: bool, *, chunk_samples: int = RATE * 10):
+    """Yield aligned float32 audio chunks of shape (N, channels) via FFmpeg pipe without buffering the whole file."""
+    cmd = [tool("ffmpeg"), "-v", "error", "-nostdin", *(["-copyts"] if copyts else []), "-i", str(video), "-map", "0:a:0",
+           "-af", f"aresample={RATE}:async=1:first_pts=0", "-ac", str(channels), "-f", "f32le", "-"]
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    frame_bytes = channels * 4
+    want = chunk_samples * frame_bytes
+    rem = b""
+    try:
+        while True:
+            buf = p.stdout.read(want)
+            if not buf:
+                break
+            data = rem + buf
+            usable = (len(data) // frame_bytes) * frame_bytes
+            rem = data[usable:]
+            if usable:
+                yield np.frombuffer(data[:usable], "<f4").reshape(-1, channels)
+    finally:
+        p.stdout.close()
+        kill_tree(p)
+        p.wait()
 
 
 def sound_delay(a: np.ndarray, b: np.ndarray, reach: int) -> int:
@@ -221,23 +257,101 @@ def tile_shift(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def compare_sound(reference, video, channels: int) -> dict:
+    """Bounded-RAM audio comparison: front/mid/back 30 s windows for sound_delay + streaming chunked window error."""
     at = [_times(str(p), (st := Path(p).stat()).st_size, st.st_mtime_ns) for p in (reference, video)]
     known = all(at)
-    a, b = (_sound(p, channels, known) for p in (reference, video))
-    late = sound_delay(a, b, 2 * RATE)
+    # Measure delay over front/mid/back 30 s windows (avoids multi-GB FFT on long-form films)
+    dur_s = min(audio_seconds(reference), audio_seconds(video))
+    win_s = 30.0
+    starts = [0.0]
+    if dur_s > 75.0:
+        starts += [max(0.0, dur_s / 2.0 - win_s / 2.0), max(0.0, dur_s - win_s)]
+    lags = []
+    for s0 in starts:
+        wa = _sound(reference, channels, known and s0 == 0.0, start_s=s0, duration_s=win_s)
+        wb = _sound(video, channels, known and s0 == 0.0, start_s=s0, duration_s=win_s)
+        lags.append(sound_delay(wa, wb, 2 * RATE))
+    late = int(round(float(np.median(lags)))) if len(lags) > 1 else lags[0]
     picture = at[1][0] - at[0][0] if known else 0.0
-    x, y = a[max(0, -late):].astype(np.float64), b[max(0, late):].astype(np.float64)
-    n, tiny = min(len(x), len(y)), 1e-12
-    x, y = x[:n], y[:n]
-    power = [float((v ** 2).mean()) + tiny if n else tiny for v in (x, y)]
-    gain = 10 * np.log10(power[1] / power[0])
+
+    # Stream both audio tracks in chunks to compute exact gain and per-half-second window errors in O(duration) scalars
+    win_n = RATE // 2
+    it_a = _sound_stream(reference, channels, known)
+    it_b = _sound_stream(video, channels, known)
+    skip_a, skip_b = max(0, -late), max(0, late)
+    len_a = len_b = 0
+    buf_a = np.empty((0, channels), np.float32)
+    buf_b = np.empty((0, channels), np.float32)
+    done_a = done_b = False
+
+    def pull(it, buf, skip_rem, total_len, done):
+        while not done and len(buf) < win_n:
+            try:
+                chunk = next(it)
+            except StopIteration:
+                done = True
+                break
+            total_len += len(chunk)
+            if skip_rem > 0:
+                drop = min(skip_rem, len(chunk))
+                skip_rem -= drop
+                chunk = chunk[drop:]
+            if len(chunk):
+                buf = np.concatenate([buf, chunk], axis=0) if len(buf) else chunk
+        return buf, skip_rem, total_len, done
+
+    sum_x2 = sum_y2 = 0.0
+    n_aligned = 0
+    windows: list[tuple[int, float, float, float, int]] = []
+    try:
+        while True:
+            buf_a, skip_a, len_a, done_a = pull(it_a, buf_a, skip_a, len_a, done_a)
+            buf_b, skip_b, len_b, done_b = pull(it_b, buf_b, skip_b, len_b, done_b)
+            take = min(len(buf_a), len(buf_b))
+            if take == 0:
+                break
+            pos = 0
+            while pos < take:
+                step = min(win_n, take - pos)
+                u = buf_a[pos:pos + step].astype(np.float64)
+                v = buf_b[pos:pos + step].astype(np.float64)
+                sx2 = float((u * u).sum())
+                sy2 = float((v * v).sum())
+                sxy = float((u * v).sum())
+                elems = step * channels
+                windows.append((n_aligned, sx2, sy2, sxy, elems))
+                sum_x2 += sx2
+                sum_y2 += sy2
+                n_aligned += step
+                pos += step
+            buf_a, buf_b = buf_a[take:], buf_b[take:]
+        # Drain remaining lengths for exact length_diff_s
+        for chunk in it_a:
+            len_a += len(chunk)
+        for chunk in it_b:
+            len_b += len(chunk)
+    finally:
+        it_a.close()
+        it_b.close()
+
+    tiny = 1e-12
+    total_elems = max(1, n_aligned * channels)
+    power_a = (sum_x2 / total_elems) + tiny if n_aligned else tiny
+    power_b = (sum_y2 / total_elems) + tiny if n_aligned else tiny
+    gain = 10 * np.log10(power_b / power_a)
+    g = 10 ** (gain / 20)
+    g2 = g * g
     worst = {"at_s": 0.0, "error_db": -120.0}
-    for i in range(0, n, RATE // 2):
-        u, v = x[i:i + RATE // 2] * 10 ** (gain / 20), y[i:i + RATE // 2]
-        loud = max((u ** 2).mean(), (v ** 2).mean())
-        if loud > 1e-5 and (e := 10 * np.log10(((v - u) ** 2).mean() / loud + tiny)) > worst["error_db"]:  # below -50 dBFS nobody hears the difference
-            worst = {"at_s": round(i / RATE, 2), "error_db": round(float(e), 1)}
-    return {"length_diff_s": round((len(b) - len(a)) / RATE, 4), "gain_db": round(float(gain), 3), "delay_ms": round(1000 * (late / RATE - picture), 2), "worst_window": worst}
+    for idx_s, sx2, sy2, sxy, elems in windows:
+        mean_u2 = (g2 * sx2) / elems
+        mean_v2 = sy2 / elems
+        loud = max(mean_u2, mean_v2)
+        if loud > 1e-5:
+            diff2 = max(0.0, (sy2 - 2.0 * g * sxy + g2 * sx2) / elems)
+            e = 10 * np.log10(diff2 / loud + tiny)
+            if e > worst["error_db"]:
+                worst = {"at_s": round(idx_s / RATE, 2), "error_db": round(float(e), 1)}
+    return {"length_diff_s": round((len_b - len_a) / RATE, 4), "gain_db": round(float(gain), 3), "delay_ms": round(1000 * (late / RATE - picture), 2), "worst_window": worst}
 
 
 def compare(reference, video, t: Thresholds) -> dict:
@@ -274,16 +388,29 @@ def compare(reference, video, t: Thresholds) -> dict:
 def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) -> dict:
     """timeline: the Timeline of the film, to tell locked shots from frozen pictures."""
     t, info = t or Thresholds(), probe(video)
-    size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
-    gray = np.stack(list(decode(video, *size, gray=True)))
     if timeline and timeline.total_frames != info["frames"]:
         raise ValueError("the timeline does not describe this video")
+    size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
     locked, still, frozen = locked_spans(timeline), round(t.max_static_s * t.fps), round(t.max_frozen_bg_s * t.fps)
-    static, held = split_by_camera(static_runs(gray, still, t.static_mad), locked, still)
-    background, held_background = split_by_camera(detect_frozen_background(gray, frozen, t.frozen_bg_mad, t.pulse_frames) if frozen else [], locked, frozen)
-    repeated = duplicate_frames(gray, t.dup_mad, t.dup_ratio)
+    static_tr = StaticRunTracker(still, t.static_mad)
+    frozen_tr = FrozenBgTracker(frozen, t.frozen_bg_mad, t.pulse_frames)
+    dup_tr = DuplicateTracker(t.dup_mad, t.dup_ratio)
+    blacks: list[int] = []
+    # Single-pass 1024-frame sliding chunk streaming (peak < 80 MB regardless of film length)
+    for start_idx, block, tail_len, _ in iter_chunks(decode(video, *size, gray=True), chunk_size=CHUNK_SIZE, overlap=OVERLAP):
+        fresh = block[tail_len:]
+        base = start_idx + tail_len
+        for offset in black_frames(fresh, t.black_mean, t.black_p99):
+            blacks.append(base + offset)
+        for frame in fresh:
+            static_tr.push(frame)
+            frozen_tr.push(frame)
+            dup_tr.push(frame)
+    static, held = split_by_camera(static_tr.finish(), locked, still)
+    background, held_background = split_by_camera(frozen_tr.finish() if frozen else [], locked, frozen)
+    repeated = dup_tr.finish()
     duplicates = [i for i in repeated if not any(a <= i <= b for a, b in locked)]  # a slide repeats its own picture
-    r = {"video": Path(video).name, **info, "static": static, "frozen_background": background, "black": black_frames(gray, t.black_mean, t.black_p99), "duplicates": duplicates,
+    r = {"video": Path(video).name, **info, "static": static, "frozen_background": background, "black": blacks, "duplicates": duplicates,
          "flash": flash_gate.run_gate(video, info)}
     warnings = [f"{what} in a locked shot: {x}" for what, x in ((f"static longer than {t.max_static_s:g} s", held),
                                                               (f"background still longer than {t.max_frozen_bg_s:g} s", held_background),

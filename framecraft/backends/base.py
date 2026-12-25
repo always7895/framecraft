@@ -109,6 +109,8 @@ class JobSpec(Quiet):
     num_frames: int = Field(default=96, ge=1)
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
     params: dict[str, Any] = {}
+    refs: tuple[SourceRef, ...] = ()
+    NEW: ClassVar[frozenset[str]] = frozenset({"refs"})
 
     @model_validator(mode="after")
     def _edit(self):
@@ -120,6 +122,8 @@ class JobSpec(Quiet):
         out = self.frames.errors() if self.frames else []
         if self.edit_from and (not self.edit_from.is_file() or sha256_file(self.edit_from) != self.edit_from_sha256):
             out.append(f"edit_from missing or hash mismatch: {self.edit_from.name}")
+        for ref in self.refs:
+            out += ref.errors()
         return out
 
 

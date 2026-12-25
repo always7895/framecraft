@@ -8,7 +8,7 @@ from framecraft.media import atomic_write_json, decode, sha256_file, write_image
 from framecraft.schema.provenance import Provenance
 
 from .base import Meta, PublishResult, facts
-from .platforms import PLATFORMS, pick
+from .platforms import all_platforms, pick
 
 
 class FilmChangedError(ValueError):
@@ -39,10 +39,11 @@ def publish_all(video, meta: Meta, out, platforms: str | list[str] = "all", *, d
         raise FilmChangedError(f"{video.name} is not the film that was approved")
     index = min(round(meta.cover_s * f["fps"]), f["frames"] - 1)
     write_image(out / "cover.jpg", next(iter(decode(film, f["width"], f["height"], start=index, count=1))))
-    results = [(publishers or PLATFORMS)[n]().publish(film, meta, out / n, f=f, dry_run=dry_run, approve_publish=approve_publish, provenance=provenance,
-                                                            rights_confirmed=rights_confirmed, brief_id=brief_id or (provenance.brief_id if provenance else ""),
-                                                            variant=variant or (film_variant(provenance, f["sha256"]) if provenance else ""),
-                                                            force_republish=force_republish) for n in names]
+    pool = publishers or all_platforms()
+    results = [pool[n]().publish(film, meta, out / n, f=f, dry_run=dry_run, approve_publish=approve_publish, provenance=provenance,
+                                 rights_confirmed=rights_confirmed, brief_id=brief_id or (provenance.brief_id if provenance else ""),
+                                 variant=variant or (film_variant(provenance, f["sha256"]) if provenance else ""),
+                                 force_republish=force_republish) for n in names]
     atomic_write_json(out / "manifest.json", {"video": {"file": "video.mp4", "sha256": f["sha256"]},
                                               "cover": {"file": "cover.jpg", "sha256": sha256_file(out / "cover.jpg"), "frame": index},
                                               "results": [r.model_dump() for r in results]})

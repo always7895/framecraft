@@ -83,15 +83,12 @@ def flashes(turned: np.ndarray, fps: float) -> np.ndarray:
 
 
 def run_gate(video, info: dict | None = None) -> dict:
+    from .stream_bus import stream_flash
+
     info = info or probe(video)
     num, den = map(int, info["fps"].split("/"))
-    parts = [tiles(f) for f in decode(video, *(SMALL if info["width"] <= info["height"] else SMALL[::-1]))]
-    light, red, pure = (np.stack(x) for x in zip(*parts))
-    plain = flashes(turns(light, 0.1, lambda i, dark: dark < 0.8), num / den)
-    # one of the two extreme pictures has to be a saturated red (tracked across arbitrary fps, not a fixed frame lookback)
-    warm = flashes(turns(red, 20, lambda i, dark: True, pure=pure), num / den)
-    worst = np.maximum(plain, warm)
-    at = int(worst.argmax())
-    most = float(worst[at])
+    fps = num / den
+    size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
+    most, at, warm_max = stream_flash(decode(video, *size), fps)
     fails = [f"FLASH_LIMIT: {most:g} flashes in the second that ends at {at * den / num:.2f} s, maximum {MAX_FLASHES} (WCAG 2.3.1)"] if most > MAX_FLASHES else []
-    return {"most_in_one_second": most, "red": float(warm.max()), "limit": MAX_FLASHES, "fails": fails}
+    return {"most_in_one_second": most, "red": float(warm_max), "limit": MAX_FLASHES, "fails": fails}

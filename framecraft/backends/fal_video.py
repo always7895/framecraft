@@ -29,10 +29,11 @@ from typing import Any
 
 from framecraft import __version__
 from framecraft.media import atomic_write_json, is_media, probe, sha256_file, sha256_json
+from framecraft.net_guard import NoRedirect as _NoRedirect
+from framecraft.net_guard import SafeHTTPHandler, SafeHTTPSHandler
 from framecraft.publish.receipts import Receipts, state_dir
 
 from .base import BackendError, JobSpec, RenderBackend, RenderResult, cache_key
-from .comfy_remote import _NoRedirect
 
 QUEUE, PRICES = "queue.fal.run", "api.fal.ai"  # the only hosts that ever get the key
 ESTIMATE = f"https://{PRICES}/v1/models/pricing/estimate?expand=account_pricing"  # the prices of this account, not the public ones
@@ -40,7 +41,7 @@ MODEL = r"(?a)[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*)+"
 MEDIA = r"(?:[a-z0-9-]+\.)*fal\.media"
 SECONDS = r"\d+(\.\d+)?s?"
 WAIT_S, POLL_S, MAX_BYTES, MAX_ANSWER = 1800, 5, 512 * 1024**2, 4 * 1024**2
-_open = urllib.request.build_opener(_NoRedirect).open
+_open = urllib.request.build_opener(SafeHTTPHandler(), SafeHTTPSHandler(), _NoRedirect).open
 
 
 def usd(text: Any) -> Decimal:

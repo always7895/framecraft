@@ -64,6 +64,44 @@ BACKENDS: dict[str, Backend] = {
     "procedural": Backend("procedural", "ProceduralBackend", "local CPU", "nothing beyond ffmpeg", "local", 5, free=True, commercial_use="allowed"),
 }
 SOURCE = "source"  # not a backend: the shot is a finished clip that somebody provided
+_DISABLE_LOCAL_GPU = False
+
+
+def set_disable_local_gpu(flag: bool) -> None:
+    """Process-wide lock preventing selection of any lane == 'local_gpu' backend."""
+    global _DISABLE_LOCAL_GPU
+    _DISABLE_LOCAL_GPU = bool(flag)
+
+
+def local_gpu_disabled() -> bool:
+    """True when --no-local-gpu or FRAMECRAFT_DISABLE_LOCAL_GPU=1 is active."""
+    env = os.environ.get("FRAMECRAFT_DISABLE_LOCAL_GPU", "").strip().lower()
+    return _DISABLE_LOCAL_GPU or env in ("1", "true", "yes", "on")
+
+
+def route_candidates(kind: str, *, engines: dict[str, tuple[str, ...]] | None = None, disable_local_gpu: bool | None = None) -> dict:
+    """Inspect routing order and chosen backend for a shot kind under current hardware & GPU lock settings."""
+    default_order = {
+        "fx": ("procedural", "threejs", "manim"),
+        "scene3d": ("blender_local", "colab"),
+        "video": ("comfy_remote", "colab", "flow", "diffusers_local", "comfy_local"),
+    }
+    table = engines or default_order
+    if kind not in table:
+        raise ValueError(f"unknown shot kind {kind!r}; choose {', '.join(table)}")
+    locked = local_gpu_disabled() if disable_local_gpu is None else bool(disable_local_gpu)
+    candidates, skipped = [], {}
+    chosen = None
+    for name in table[kind]:
+        info = BACKENDS[name]
+        if locked and info.lane == "local_gpu":
+            skipped[name] = "local GPU disabled (FRAMECRAFT_DISABLE_LOCAL_GPU / --no-local-gpu)"
+            continue
+        state = ready(name)
+        candidates.append({"backend": name, "lane": info.lane or name, "runs": info.runs, "ready": state})
+        if chosen is None and state is not False:
+            chosen = {"backend": name, "lane": info.lane or name, "runs": info.runs, "ready": state}
+    return {"kind": kind, "local_gpu_locked": locked, "selected": chosen, "candidates": candidates, "skipped": skipped}
 
 
 def known(name: str, *extra: str) -> str:
@@ -99,6 +137,8 @@ def native(backend: str, kind: str, params: dict, frames: int, fps: int) -> tupl
 
 def ready(name: str) -> bool | None:
     """True or False when it can be checked without the network, else None."""
+    if local_gpu_disabled() and (info := BACKENDS.get(name)) and info.lane == "local_gpu":
+        return False
     module = {"threejs": "playwright", "manim": "manim", "diffusers_local": "diffusers"}.get(name)
     if module:
         return importlib.util.find_spec(module) is not None
