@@ -30,9 +30,10 @@ from framecraft.post.subtitles import srt
 
 from .base import Edit, Exporter, Media, Shot, Stem
 from .fcpxml import FcpxmlExporter
+from .opencut_remotion import OpencutExporter, RemotionExporter
 from .otio import OtioExporter
 
-EXPORTERS: dict[str, type[Exporter]] = {"otio": OtioExporter, "fcpxml": FcpxmlExporter}
+EXPORTERS: dict[str, type[Exporter]] = {"otio": OtioExporter, "fcpxml": FcpxmlExporter, "opencut": OpencutExporter, "remotion": RemotionExporter}
 STEMS = ("voiceover", "bed", "foley")
 REPORT = "export_report.json"
 NOTE = "A one-way hand-over of cuts, sound tracks and subtitles, not a lossless copy. The film that FrameCraft assembles looks different; see lost."

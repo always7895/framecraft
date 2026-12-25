@@ -26,22 +26,39 @@ def tiles(frame_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b, np.maximum(r - g - b, 0) * 320, r >= 0.8 * (r + g + b + 1e-6)
 
 
-def turns(x: np.ndarray, step: float, counts) -> np.ndarray:
+def turns(x: np.ndarray, step: float, counts, *, pure: np.ndarray | None = None) -> np.ndarray:
     """1 on the frame where a tile completes a rise of at least `step` after a fall, -1 for a fall after a rise, else 0.
-    x: (frames, rows, columns). counts(i, darker): which of these changes matter."""
+    x: (frames, rows, columns). counts(i, darker): which of these changes matter.
+    pure: optional boolean mask of saturated-red frames; when given, a turn counts only if either extreme frame is pure."""
     out = np.zeros(x.shape, np.int8)
     low, high = x[0].copy(), x[0].copy()  # extremes since the last turn
     way = np.zeros(x.shape[1:], np.int8)
+    low_pure = pure[0].copy() if pure is not None else None
+    high_pure = pure[0].copy() if pure is not None else None
     for i in range(1, len(x)):
         v = x[i]
+        new_low = v <= low
+        new_high = v >= high
         low, high = np.minimum(low, v), np.maximum(high, v)
-        up = (way <= 0) & (v - low >= step) & counts(i, low)
-        down = (way >= 0) & (high - v >= step) & counts(i, v) & ~up
+        if pure is not None:
+            p = pure[i]
+            low_pure = np.where(new_low, p, low_pure)
+            high_pure = np.where(new_high, p, high_pure)
+            up = (way <= 0) & (v - low >= step) & (p | low_pure) & counts(i, low)
+            down = (way >= 0) & (high - v >= step) & (p | high_pure) & counts(i, v) & ~up
+        else:
+            up = (way <= 0) & (v - low >= step) & counts(i, low)
+            down = (way >= 0) & (high - v >= step) & counts(i, v) & ~up
         turned = up | down
         way[up], way[down] = 1, -1
         out[i] = np.where(turned, way, 0)
         # after a turn the search for the next extreme starts here. Going on in the same direction moves that extreme along
-        low, high = np.where(turned | (way < 0) & (v <= low), v, low), np.where(turned | (way > 0) & (v >= high), v, high)
+        reset_low = turned | ((way < 0) & (v <= low))
+        reset_high = turned | ((way > 0) & (v >= high))
+        low, high = np.where(reset_low, v, low), np.where(reset_high, v, high)
+        if pure is not None:
+            low_pure = np.where(reset_low, p, low_pure)
+            high_pure = np.where(reset_high, p, high_pure)
     return out
 
 
@@ -71,8 +88,8 @@ def run_gate(video, info: dict | None = None) -> dict:
     parts = [tiles(f) for f in decode(video, *(SMALL if info["width"] <= info["height"] else SMALL[::-1]))]
     light, red, pure = (np.stack(x) for x in zip(*parts))
     plain = flashes(turns(light, 0.1, lambda i, dark: dark < 0.8), num / den)
-    # one of the two pictures has to be a saturated red; the frame before is close enough to the other extreme
-    warm = flashes(turns(red, 20, lambda i, dark: pure[max(0, i - 6):i + 1].any(axis=0)), num / den)
+    # one of the two extreme pictures has to be a saturated red (tracked across arbitrary fps, not a fixed frame lookback)
+    warm = flashes(turns(red, 20, lambda i, dark: True, pure=pure), num / den)
     worst = np.maximum(plain, warm)
     at = int(worst.argmax())
     most = float(worst[at])

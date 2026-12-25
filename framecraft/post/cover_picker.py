@@ -48,9 +48,8 @@ def pick(video, info: dict, count: int = 5, faces: bool = False) -> tuple[list[d
     w, h = round(info["width"] * scale), round(info["height"] * scale)
     every, t = max(1, info["frames"] // SAMPLES), Thresholds()
     rows, left = [], {"black": 0, "blank": 0, "blurred": 0}
-    for i, gray in enumerate(decode(video, w, h, gray=True)):
-        if i % every:
-            continue
+    for k, gray in enumerate(decode(video, w, h, gray=True, every=every)):
+        i = k * every
         if black_frames(gray[None], t.black_mean, t.black_p99):
             left["black"] += 1
         elif gray.std() < 6:

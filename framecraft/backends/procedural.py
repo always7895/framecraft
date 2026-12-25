@@ -39,6 +39,18 @@ def _grade(x: np.ndarray, s: ProceduralSpec) -> np.ndarray:
     return out + 255 * np.clip(x - 1, 0, 1)
 
 
+def _grade_lut(s: ProceduralSpec, max_val: float = 2.0, steps: int = 2048) -> tuple[np.ndarray, float]:
+    """Precomputed 1D BGR LUT for 0..max_val mapping to dark/mid/light + specular burn."""
+    xs = np.linspace(0.0, max_val, steps, dtype=np.float32)
+    lut = _grade(xs, s).astype(np.float32)
+    return lut, (steps - 1) / max_val
+
+
+def _apply_lut(x: np.ndarray, lut: np.ndarray, scale: float) -> np.ndarray:
+    idx = np.clip((x * scale + 0.5).astype(np.int32), 0, len(lut) - 1)
+    return lut[idx]
+
+
 def _noise(rng: np.random.Generator, size: int = 512) -> np.ndarray:
     """Tileable fractal noise, 0..1."""
     out = np.zeros((size, size), np.float32)
@@ -89,28 +101,40 @@ def painter(s: ProceduralSpec, width: int, height: int, seed: int) -> Callable[[
     elif s.effect == "caustics":
         waves = ((0.80, 0.60, 3.1, 0.90), (-0.35, 0.94, 4.3, -0.75), (-0.98, 0.20, 5.7, 1.10), (0.28, -0.96, 7.9, 0.60))
         px, py = u * 4.2, v * 4.2
+        pre_waves = [(dx * dx, dx * dy, dy * dy, -k, (dx * px + dy * py) * k, speed) for dx, dy, k, speed in waves]
+        vignette = (0.75 * np.exp(-(u * u + v * v * 0.35) * 1.2)).astype(np.float32)
+        lut, lscale = _grade_lut(s, 1.4)
 
         def paint(t):
             t *= s.speed * 1.6
-            xx = xy = yy = 0.0
-            for dx, dy, k, speed in waves:  # analytic derivative of the ray map used by shaders.js
-                g = -k * np.sin((dx * px + dy * py) * k + t * speed)
-                xx, xy, yy = xx + dx * dx * g, xy + dx * dy * g, yy + dy * dy * g
+            xx = np.zeros_like(u)
+            xy = np.zeros_like(u)
+            yy = np.zeros_like(u)
+            for dxx, dxy, dyy, nk, ph0, speed in pre_waves:  # analytic derivative of the ray map used by shaders.js
+                g = nk * np.sin(ph0 + t * speed)
+                xx += dxx * g
+                xy += dxy * g
+                yy += dyy * g
             jacobian = (1 + 0.16 * xx) * (1 + 0.16 * yy) - (0.16 * xy) ** 2
             light = np.minimum(0.12 / (np.abs(jacobian) + 0.05), 2.0)
             soft = light + 0.5 * cv2.GaussianBlur(light, (0, 0), unit / 40)
-            return done(full(_grade(np.clip(soft * 0.75 * np.exp(-(u * u + v * v * 0.35) * 1.2), 0, 1.4), s)))
+            return done(full(_apply_lut(np.clip(soft * vignette, 0, 1.4), lut, lscale)))
     elif s.effect == "ribbons":
         curves = [(rng.uniform(-0.55, 0.55), rng.uniform(2, 5), rng.uniform(0.6, 1.6), rng.random() * 6.283, rng.uniform(0.012, 0.05)) for _ in range(9)]
+        u_row = u[0:1, :]
+        v_col = (v[:, 0:1] * 0.75).astype(np.float32)
+        lut, lscale = _grade_lut(s, 1.35)
 
         def paint(t):
             t *= s.speed * 1.5
             soft = np.zeros((h, w), np.float32)
             for base, k, speed, p, width_ in curves:
-                line = base + 0.16 * np.sin(u * k + t * speed + p) + 0.07 * np.sin(u * k * 2.3 - t * speed * 1.4)
-                gap = v * 0.75 - line
-                soft += 0.55 * np.exp(-(gap / width_) ** 2) + 0.20 * np.exp(-np.abs(gap) / (width_ * 3.5))
-            return done(full(_grade(np.minimum(soft * (0.75 + 0.25 * np.sin(u * 6 - t * 2)), 1.35), s)))
+                line = (base + 0.16 * np.sin(u_row * k + t * speed + p) + 0.07 * np.sin(u_row * k * 2.3 - t * speed * 1.4)).astype(np.float32)
+                gap = v_col - line
+                inv_w = np.float32(1.0 / width_)
+                soft += 0.55 * np.exp(-(gap * inv_w) ** 2) + 0.20 * np.exp(-np.abs(gap) * (inv_w / np.float32(3.5)))
+            mod = (0.75 + 0.25 * np.sin(u_row * 6.0 - t * 2.0)).astype(np.float32)
+            return done(full(_apply_lut(np.minimum(soft * mod, 1.35), lut, lscale)))
     else:
         count = 90
         radius, angle, tilt, pace = 0.12 + 0.42 * rng.random(count) ** 0.7, rng.random(count) * 6.283, rng.uniform(-0.5, 0.5, count), rng.uniform(0.35, 0.9, count)

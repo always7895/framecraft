@@ -155,6 +155,11 @@ def track(clips: Iterable[tuple[float, Path]], seconds: float, out: Path) -> Pat
         with wave.open(str(clip), "rb") as f:
             x = np.frombuffer(f.readframes(f.getnframes()), "<i2")
         at = round(start * RATE)
+        if at < 0:
+            x = x[-at:]
+            at = 0
+        if at >= len(mix) or len(x) == 0:
+            continue
         x = x[:len(mix) - at]
         mix[at:at + len(x)] += x
     with wave.open(str(out), "wb") as f:

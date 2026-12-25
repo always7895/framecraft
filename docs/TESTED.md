@@ -47,6 +47,8 @@
 | FFmpeg that hangs is ended with its child processes | Ubuntu, Windows; new in v1.6.0, see [runs on record](#runs-on-record) | not recorded with an FFmpeg that hangs by itself | A stand-in that hangs |
 | `framecraft vqa --ref`: picture, brightness, flicker and sound | Ubuntu, Windows; new in v1.6.0, see [runs on record](#runs-on-record) | not recorded | Films made by the tests; the limits are not calibrated |
 | `tools/render_regression.py` | The tool: Ubuntu, Windows. The demo film against the base of a pull request: Ubuntu; new in v1.6.0, see [runs on record](#runs-on-record) | not recorded | |
+| `audio-realism`, `rhythm`, `lint-rules`, `schema`, property & formal invariant tests | Ubuntu, Windows; new in v2.0.0 | Windows 11, synthetic stems/briefs/films | |
+| `opencut` and `remotion` export, `Kokoro-FastAPI`, `Chatterbox`, `F5-TTS`, `MMAudio` adapters, ComfyUI LTX/MMAudio recipes | Ubuntu, Windows; new in v2.0.0 | not recorded against live external servers | Local fake HTTP servers & schema validation |
 
 ### Tested hardware
 

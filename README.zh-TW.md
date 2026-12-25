@@ -22,7 +22,7 @@ framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcas
 **請從 tag 安裝 `framecraft-studio`，不要從 PyPI 裝 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.6.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.0.0"
 ```
 
 `framecraft-studio` 還沒有上架 PyPI，專案名稱待開通。在那之前，本文所有指令都從 GitHub 安裝已標記版本的原始碼，需要 `git`。匯入名稱與指令是 `framecraft`。`framecraft doctor` 會找出混裝並列出修復指令。
@@ -38,7 +38,7 @@ FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.6.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.0.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -120,13 +120,11 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 
 | Skill | 用途 |
 |---|---|
-| [cloud-video-production](framecraft/_skills/cloud-video-production/SKILL.md) | 從企劃到發布包、選後端、送件、組裝 |
-| [threejs-shader-motion](framecraft/_skills/threejs-shader-motion/SKILL.md) | Three.js、GLB、Manim、Remotion |
-| [image-keyframe-craft](framecraft/_skills/image-keyframe-craft/SKILL.md) | 首尾幀製作與除錯 |
-| [audio-mastering-vqa](framecraft/_skills/audio-mastering-vqa/SKILL.md) | 響度母帶與技術檢查 |
-| [viral-retention-eval](framecraft/_skills/viral-retention-eval/SKILL.md) | 結構閘門與 A/B 測試 |
-| [hook-lab](framecraft/_skills/hook-lab/SKILL.md) | 算圖前設計鉤子與單一變因變體 |
-| [creator-visual-grammar](framecraft/_skills/creator-visual-grammar/SKILL.md) | 字幕風格、轉場、調色、分割畫面 |
+| [cloud-video-production](framecraft/_skills/cloud-video-production/SKILL.md) | 從企劃到發布包、選後端、音效擬真、組裝 |
+| [hook-lab](framecraft/_skills/hook-lab/SKILL.md) | 設計鉤子、單一變因變體、防重複節奏檢查 |
+| [creator-visual-grammar](framecraft/_skills/creator-visual-grammar/SKILL.md) | 字幕風格、轉場、調色、分割畫面、決定性特效 |
+
+其餘 4 份冗餘手冊已依預註冊 3x3 盲測消融裁除（[docs/PROSE_AUDIT_AND_ABLATION.md](docs/PROSE_AUDIT_AND_ABLATION.md)），可機械化規則已轉為 `framecraft schema`、`framecraft lint-rules`、`framecraft audio-realism` 與 `framecraft rhythm`。
 
 這些手冊隨套件安裝。把它們複製到代理會讀取的資料夾；資料夾由你指定，已存在的檔案絕不覆寫：
 

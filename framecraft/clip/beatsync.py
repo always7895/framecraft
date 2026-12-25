@@ -131,21 +131,29 @@ def find_beats(music) -> Beats:
                  confidence=round(confidence, 3), beats=tuple(beats))
 
 
-def snap_cuts_to_beats(shots: Sequence[ShotTime], beats: Sequence[float], max_shift_s: float = 0.25, *, fps: float = 24) -> tuple[ShotTime, ...]:
+def snap_cuts_to_beats(shots: Sequence[ShotTime], beats: Sequence[float], max_shift_s: float = 0.25, *, fps: float = 24,
+                       min_frames: Sequence[int] | None = None, max_frames: Sequence[int] | None = None) -> tuple[ShotTime, ...]:
     """Move every cut to the nearest beat within max_shift_s. shots: from resolve_timing(). The first frame, the last frame, the order and at least one
     frame per shot stay. A cut without a free beat in reach keeps its place."""
     if not shots or max_shift_s < 0 or fps <= 0:
         raise ValueError("needs shots, max_shift_s of at least 0 and a frame rate")
     if shots[0].first != 0 or any(b.first != a.last + 1 for a, b in zip(shots, shots[1:])):
         raise ValueError("the shots have gaps or overlap")
+    mins = [max(1, m) for m in min_frames] if min_frames is not None else [1] * len(shots)
+    maxs = list(max_frames) if max_frames is not None else [shots[-1].last + 1] * len(shots)
     frames = sorted({round(b * fps) for b in beats})
     end = shots[-1].last + 1
     starts = [0]
     for i, s in enumerate(shots[1:], 1):
         after = shots[i + 1].first if i + 1 < len(shots) else end
+        lo = max(starts[-1] + mins[i - 1], after - maxs[i])
+        hi = min(starts[-1] + maxs[i - 1], after - mins[i])
+        if lo > hi:
+            starts.append(s.first)
+            continue
         k = bisect_left(frames, s.first)
         reach = max_shift_s * fps + 1e-6
-        free = [f for f in frames[max(0, k - round(reach) - 1):k + round(reach) + 2] if starts[-1] < f < after and abs(f - s.first) <= reach]
+        free = [f for f in frames[max(0, k - round(reach) - 1):k + round(reach) + 2] if lo <= f <= hi and abs(f - s.first) <= reach]
         starts.append(min(free, key=lambda f: abs(f - s.first), default=s.first))
     return tuple(ShotTime(id=s.id, first=a, last=b - 1) for s, a, b in zip(shots, starts, [*starts[1:], end]))
 
@@ -156,7 +164,11 @@ def snap_brief(data: dict, beats: Sequence[float], max_shift_s: float = 0.25) ->
     brief = Brief.model_validate(data)
     variants = "AB"[:len(brief.hooks)]
     old = resolve_timing(brief, variants)
-    new = snap_cuts_to_beats(old["A"].shots, beats, max_shift_s, fps=brief.fps)
+    specs = [brief.hooks[0], *brief.shots]
+    min_f = [max([1, *(x.transition.frames for x in (s, *([brief.hooks[1]] if i == 0 and len(brief.hooks) > 1 else ())) if x.transition)])
+             for i, s in enumerate(specs)]
+    max_f = [int(60.0 * brief.fps)] * len(specs)
+    new = snap_cuts_to_beats(old["A"].shots, beats, max_shift_s, fps=brief.fps, min_frames=min_f, max_frames=max_f)
     hook, *body = (s.frames / brief.fps for s in new)
     out = {**data, "hooks": [{**h, "seconds": hook} for h in data["hooks"]], "shots": [{**s, "seconds": x} for s, x in zip(data["shots"], body)]}
     again = resolve_timing(Brief.model_validate(out), variants)  # also finds narration that lost its room

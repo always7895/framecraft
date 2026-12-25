@@ -619,7 +619,8 @@ class Autopilot:
                         retrieved_at=datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds") if path else "", **facts)
             if asset_id in assets and assets[asset_id].sha256 != new.sha256:
                 raise ValueError(f"asset_id {asset_id} is used for two different files")
-            if asset_id not in assets or new.commercial_use == "forbidden":  # one name for two uses of a file: the stricter answer stays
+            rank = {"allowed": 0, "unknown": 1, "forbidden": 2}
+            if asset_id not in assets or rank.get(new.commercial_use, 1) > rank.get(assets[asset_id].commercial_use, 1):
                 assets[asset_id] = new
             return asset_id
 

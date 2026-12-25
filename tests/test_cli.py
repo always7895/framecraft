@@ -66,7 +66,7 @@ def test_skill_is_short_and_every_command_exists(path):
     text = path.read_text(encoding="utf-8")
     head = re.match(r"---\nname: (\S+)\ndescription: (.+)\n---\n", text)
     assert head and head[1] == path.parent.name and len(head[2]) <= 1024 and len(text.splitlines()) <= 90
-    known = {"backends", "lock", "plan", "submit", "assemble", *cli.TOOLS}
+    known = {"backends", "lock", "plan", "submit", "assemble", "schema", *cli.TOOLS}
     used = re.findall(r"^framecraft (\S+)", text, re.M)
     assert used and set(used) <= known
     for flag_line in re.findall(r"^framecraft (?:plan|submit) (\S+)", text, re.M):
@@ -86,13 +86,13 @@ def test_nothing_asks_pip_for_a_package_that_is_not_on_pypi():
 
 def test_skills_install_copies_everything_and_overwrites_nothing(tmp_path, capsys):
     dest = tmp_path / "新的" / "skills"
-    mine = dest / "audio-mastering-vqa/SKILL.md"
+    mine = dest / "cloud-video-production/SKILL.md"
     mine.parent.mkdir(parents=True)
     mine.write_text("mine", encoding="utf-8")
     names = sorted(p.relative_to(skills.SKILLS).as_posix() for p in skills.SKILLS.glob("*/SKILL.md"))
     assert cli.main(["skills", "install", "--dest", str(dest)]) == 0
     r = json.loads(capsys.readouterr().out)
-    assert r["skipped"] == ["audio-mastering-vqa/SKILL.md"] and sorted(r["installed"] + r["skipped"]) == names and mine.read_text(encoding="utf-8") == "mine"
+    assert r["skipped"] == ["cloud-video-production/SKILL.md"] and sorted(r["installed"] + r["skipped"]) == names and mine.read_text(encoding="utf-8") == "mine"
     assert all((dest / n).read_bytes() == (skills.SKILLS / n).read_bytes() for n in r["installed"])
     assert cli.main(["skills", "install", "--dest", str(dest)]) == 0
     assert json.loads(capsys.readouterr().out) == {"installed": [], "skipped": names} and sorted(p.name for p in tmp_path.iterdir()) == ["新的"]
@@ -101,7 +101,7 @@ def test_skills_install_copies_everything_and_overwrites_nothing(tmp_path, capsy
 
 
 def test_docs_are_bilingual_and_links_resolve():
-    assert len(list(skills.SKILLS.glob("*/SKILL.md"))) == 7
+    assert len(list(skills.SKILLS.glob("*/SKILL.md"))) == 3
     for name in ("README.md", "README.zh-TW.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
                  "docs/SKILLS_SHOWCASE.md", "docs/COMPARISON.md", "docs/TESTED.md", "docs/PLUGINS.md"):
         text = (ROOT / name).read_text(encoding="utf-8")

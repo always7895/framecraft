@@ -182,6 +182,8 @@ def _place(script: str, spans: Sequence[tuple[float, float]], segment_id: str, s
     """Words at these times, moved as little as needed: in order, inside start_s..end_s, none shorter than MIN_WORD_S."""
     lines = script_lines(script)
     n = len(spans)
+    if end_s - start_s < 1e-4 * n:
+        raise ValueError(f"segment {segment_id} ({end_s - start_s:.6f} s) is too short for {n} words")
     least = min(MIN_WORD_S, (end_s - start_s) / n)
     begin = [a for a, _ in spans]
     for i in range(n):
@@ -190,7 +192,14 @@ def _place(script: str, spans: Sequence[tuple[float, float]], segment_id: str, s
         begin[i] = min(begin[i], begin[i + 1] - least if i + 1 < n else end_s - least)
     stop = [min(max(b, begin[i] + least), begin[i + 1] if i + 1 < n else end_s) for i, (_, b) in enumerate(spans)]
     tokens = [(t, k) for k, line in enumerate(lines) for t in line]
-    return [Word(word=t, start_s=round(a, 4), end_s=round(b, 4), segment_id=segment_id, line_idx=k) for (t, k), a, b in zip(tokens, begin, stop)]
+    out: list[Word] = []
+    prev_end = 0.0
+    for idx, ((t, k), a, b) in enumerate(zip(tokens, begin, stop)):
+        ra = max(round(a, 4), prev_end) if idx else round(a, 4)
+        rb = max(round(b, 4), round(ra + 1e-4, 4))
+        out.append(Word(word=t, start_s=ra, end_s=rb, segment_id=segment_id, line_idx=k))
+        prev_end = rb
+    return out
 
 
 def estimate_words(script: str, segment_id: str, start_s: float, end_s: float) -> list[Word]:
@@ -247,9 +256,11 @@ def align_script_to_asr_words(script: str, asr_words: Iterable[tuple[str, float,
         left = times[i - 1][1] if i else start_s
         times[i:j] = _even(left, max(left, times[j][0]) if j < len(times) else max(left, end_s), j - i)
         i = j
+    grouped: list[list[tuple[float, float]]] = [[] for _ in range(len(tokens))]
+    for t, o in zip(times, owner):
+        grouped[o].append(t)
     spans = []
-    for k in range(len(tokens)):
-        own = [t for t, o in zip(times, owner) if o == k]
+    for own in grouped:
         spans.append((own[0][0], own[-1][1]) if own else (spans[-1][1], spans[-1][1]) if spans else (start_s, start_s))
     return _place(script, spans, segment_id, start_s, end_s)
 

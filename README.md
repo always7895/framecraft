@@ -22,7 +22,7 @@ The same clips and words, edited twice. On the left nobody checks, and three def
 **Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v1.6.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.0.0"
 ```
 
 `framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
@@ -38,7 +38,7 @@ FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, so
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v1.6.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.0.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -120,13 +120,11 @@ framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta
 
 | Skill | For |
 |---|---|
-| [cloud-video-production](framecraft/_skills/cloud-video-production/SKILL.md) | Brief to upload package, choosing a backend, sending jobs, assembly |
-| [threejs-shader-motion](framecraft/_skills/threejs-shader-motion/SKILL.md) | Three.js, GLB, Manim, Remotion |
-| [image-keyframe-craft](framecraft/_skills/image-keyframe-craft/SKILL.md) | Making and fixing start and end frames |
-| [audio-mastering-vqa](framecraft/_skills/audio-mastering-vqa/SKILL.md) | Loudness and technical checks |
-| [viral-retention-eval](framecraft/_skills/viral-retention-eval/SKILL.md) | Structure gate and A/B tests |
-| [hook-lab](framecraft/_skills/hook-lab/SKILL.md) | Designing hooks and one-change variants before rendering |
-| [creator-visual-grammar](framecraft/_skills/creator-visual-grammar/SKILL.md) | Caption styles, transitions, colour, split screen |
+| [cloud-video-production](framecraft/_skills/cloud-video-production/SKILL.md) | Brief to upload package, choosing a backend, audio realism, assembly |
+| [hook-lab](framecraft/_skills/hook-lab/SKILL.md) | Designing hooks, one-change variants, anti-repetition rhythm checks |
+| [creator-visual-grammar](framecraft/_skills/creator-visual-grammar/SKILL.md) | Caption styles, transitions, colour, split screen, deterministic FX |
+
+4 redundant manuals were pruned by pre-registered blinded 3x3 ablation ([docs/PROSE_AUDIT_AND_ABLATION.md](docs/PROSE_AUDIT_AND_ABLATION.md)); enforceable rules live in `framecraft schema`, `framecraft lint-rules`, `framecraft audio-realism` and `framecraft rhythm`.
 
 They are part of the package. Copy them into a folder that your agent reads; you name the folder, and files that exist are never overwritten:
 

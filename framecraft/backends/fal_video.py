@@ -145,7 +145,7 @@ class FalVideoBackend(RenderBackend):
             return [*out, "params.input has to be an object"]
         if twice := given.keys() & {"prompt", "negative_prompt"}:
             out.append(f"{sorted(twice)} of params.input come from the shot itself")
-        if files := [k for k, v in given.items() if k.endswith(("_url", "_urls")) or re.search(r'"(?:https?:|data:)', json.dumps(v))]:
+        if files := [k for k, v in given.items() if k.endswith(("_url", "_urls")) or re.search(r'"(?:https?:|data:)', json.dumps(v), re.I)]:
             out.append(f"params.input names files in {files}; fal_video makes video from text only")
         length, need = str(p.get("seconds", given.get("duration", ""))), job.num_frames / job.fps
         asked = str(given.get("duration", length))

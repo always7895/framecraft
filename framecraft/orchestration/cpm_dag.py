@@ -27,11 +27,11 @@ def capacities(changes: Mapping[str, int] | None = None) -> dict[str, int]:
 class Task(Strict):
     id: str
     lane: str  # local = CPU work: Manim, assembly, QA. local_gpu = one job at a time
-    duration_s: float = Field(ge=0)
+    duration_s: float = Field(ge=0, allow_inf_nan=False)
     deps: tuple[str, ...] = ()
     project: str = ""
     credits: int = Field(default=0, ge=0)
-    not_before: float = Field(default=0, ge=0)
+    not_before: float = Field(default=0, ge=0, allow_inf_nan=False)
 
     @field_validator("lane")
     @classmethod
@@ -127,6 +127,8 @@ def schedule(dag: Mapping[str, Task], *, capacity: Mapping[str, int] | None = No
         raise ValueError(f"tasks cost {need}, budget is {budget}; use select_projects() first")
     tail = tails(dag)
     waiting = sorted(dag, key=lambda k: (-tail[k], k))
+    pos_durs = [x.duration_s for x in dag.values() if x.duration_s > 0]
+    eps = min(EPS, min(pos_durs) / 4) if pos_durs else EPS
     slots: dict[str, Slot] = {}
     sends: list[tuple[float, bool]] = []
     t = 0.0
@@ -135,24 +137,28 @@ def schedule(dag: Mapping[str, Task], *, capacity: Mapping[str, int] | None = No
             deps = dag[k].deps
             return max([dag[k].not_before, *(slots[d].end for d in deps)]) if all(d in slots for d in deps) else math.inf
 
-        running = [slots[k] for k in slots if slots[k].end > t + EPS]
-        ready = [k for k in waiting if ready_at(k) <= t + EPS]
-        paid_ready = any(dag[k].credits for k in ready)
+        running = [slots[k] for k in slots if slots[k].end > t + eps]
+        ready = [k for k in waiting if ready_at(k) <= t + eps]
+        busy_flow_projects = {dag[s.id].project for s in running if dag[s.id].lane == "flow" and dag[s.id].project}
+        paid_ready = any(
+            dag[k].credits and (not dag[k].project or dag[k].project not in busy_flow_projects)
+            for k in ready
+        )
         started, wake = None, []
         for k in ready:
             x = dag[k]
             if sum(dag[s.id].lane == x.lane for s in running) >= cap[x.lane]:
                 continue
             if x.lane == "flow":
-                if x.project and any(dag[s.id].lane == "flow" and dag[s.id].project == x.project for s in running):
+                if x.project and x.project in busy_flow_projects:
                     continue
                 at = next_slot(policy, sends, x.credits > 0, t)
-                if at > t + EPS:
+                if at > t + eps:
                     wake.append(at)
                     continue
                 if not x.credits and paid_ready:
                     paid_at = next_slot(policy, sends, True, t)
-                    if t + policy.global_gap_s > paid_at + EPS:
+                    if t + policy.global_gap_s > paid_at + eps:
                         wake.append(paid_at)
                         continue
                 sends.append((t, x.credits > 0))
@@ -162,8 +168,8 @@ def schedule(dag: Mapping[str, Task], *, capacity: Mapping[str, int] | None = No
             slots[started] = Slot(id=started, start=t, end=t + dag[started].duration_s)
             waiting.remove(started)
             continue
-        later = [*wake, *(s.end for s in running), *(r for k in waiting if t + EPS < (r := ready_at(k)) < math.inf)]
-        t = min(x for x in later if x > t + EPS / 2)
+        later = [*wake, *(s.end for s in running), *(r for k in waiting if t + eps < (r := ready_at(k)) < math.inf)]
+        t = min(x for x in later if x > t + eps / 2)
     return sorted(slots.values(), key=lambda s: (s.start, s.id))
 
 
@@ -174,12 +180,14 @@ def verify_schedule(dag: Mapping[str, Task], slots: Iterable[Slot], *, capacity:
     by, out = {s.id: s for s in slots}, []
     if len(slots) != len(by) or by.keys() != dag.keys():
         return ["schedule and graph do not hold the same tasks"]
+    pos_durs = [x.duration_s for x in dag.values() if x.duration_s > 0]
+    eps = min(EPS, min(pos_durs) / 4) if pos_durs else EPS
     for s in slots:
         x = dag[s.id]
-        if abs(s.end - s.start - x.duration_s) > 1e-3 or s.start < x.not_before - EPS:
+        if not (math.isfinite(s.start) and math.isfinite(s.end)) or abs(s.end - s.start - x.duration_s) > 1e-3 or s.start < x.not_before - eps:
             out.append(f"{s.id} has a wrong duration or starts too early")
-        out += [f"{s.id} starts before {d} ends" for d in x.deps if by[d].end > s.start + EPS]
-        same = [o for o in slots if o.start <= s.start + EPS and o.end > s.start + EPS and dag[o.id].lane == x.lane]
+        out += [f"{s.id} starts before {d} ends" for d in x.deps if by[d].end > s.start + eps]
+        same = [o for o in slots if o.start <= s.start + eps and o.end > s.start + eps and dag[o.id].lane == x.lane]
         if len(same) > cap[x.lane]:
             out.append(f"{x.lane} runs {len(same)} tasks at {s.start:.0f}")
         if x.lane == "flow" and x.project and sum(dag[o.id].project == x.project for o in same) > 1:

@@ -23,9 +23,9 @@ from .base import BackendError, JobSpec, RenderBackend, RenderResult, Strict
 
 class FlowPolicy(Strict):
     video_cost: int = Field(default=24, gt=0)
-    global_gap_s: float = 241            # between any two sends
+    global_gap_s: float = Field(default=241, gt=0)          # between any two sends
     wave_max: int = Field(default=5, ge=1)
-    wave_cooldown_s: float = 50 * 60     # last paid send of a wave to first paid send of the next
+    wave_cooldown_s: float = Field(default=50 * 60, gt=0)   # last paid send of a wave to first paid send of the next
     daily_topup: int = Field(default=50, ge=0)
     utc_offset_h: float = 8              # calendar day used for the top-up allowance
 
@@ -109,7 +109,7 @@ class FlowGate:
             free = [d for i in range((today - first).days + 1) if (d := (first + timedelta(i)).isoformat()) not in s["topup_days"]]
             delta = balance - s["balance"]
             topup = self.policy.daily_topup
-            match = [(k, extra) for extra in {0, s["uncertain"]} for k in range(len(free) + 1) if delta == topup * k - s["owed"] - extra]
+            match = sorted((k, extra) for extra in sorted({0, s["uncertain"]}) for k in range(len(free) + 1) if delta == topup * k - s["owed"] - extra)
             if not match:
                 maybe = f" or -{s['owed'] + s['uncertain']}" if s["uncertain"] else ""
                 s["halted"] = (f"credits not conserved: {s['balance']} -> {balance} ({delta:+d}), "
