@@ -39,6 +39,9 @@
   framecraft benchmark VIDEO.mp4 [--timeline T.json] 12-gate track alignment & face-card occlusion check (UNVERIFIED forecast)
   framecraft calibrate --reports DIR --analytics A  fit channel structural targets from real exports (requires n >= 20)
   framecraft route [--kind video] [--no-local-gpu]  inspect engine routing and local GPU isolation lock
+  framecraft screen IN.mp4 -o OUT.mp4               Tella-style audio-preserving screen composer (zoom, PiP, -14 LUFS)
+  framecraft localize SRC --target-lang ja --out D  isochronous dubbing & subtitle localization (atempo clamped [0.85, 1.25])
+  framecraft lip-sync VIDEO.mp4                     CPU mouth-activity vs speech-envelope sync check
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
   framecraft studio --root DIR                      look at films and reports in the browser and run a brief again; this machine only, cannot publish
   framecraft mcp --root DIR                         six tools for AI agents over MCP; they prepare and check, and cannot publish
@@ -68,7 +71,9 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "lint-rules": "qa.enforced_rules", "viral-plan": "planner.viral_blueprint",
          "sfx": "audio.sfx_synth", "safezone": "qa.safezone_gate",
          "audit-production": "qa.production_audit",
-         "longform": "post.longform", "ideate": "crew.ideation"}
+         "longform": "post.longform", "ideate": "crew.ideation",
+         "screen": "post.screen_composer", "localize": "audio.localize",
+         "lip-sync": "qa.lip_sync_gate"}
 
 
 def main(argv=None) -> int:

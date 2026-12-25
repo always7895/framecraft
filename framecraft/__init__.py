@@ -1,5 +1,5 @@
 """FrameCraft: video production engine with cloud, local and programmatic backends. No local GPU is required."""
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 
 def requirement(extra: str = "") -> str:

@@ -17,5 +17,8 @@ figure { margin: 0; flex: 0 1 270px; } figure img, figure video { width: 100%; d
 th, td { text-align: left; vertical-align: top; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); padding: 8px; margin: 8px 0; max-height: 320px; overflow-y: auto; user-select: text; }
 textarea { width: 100%; font: 13px/1.5 ui-monospace, monospace; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }
+.controls label { display: flex; flex-direction: column; gap: 4px; max-width: 100%; font-size: 13px; }
+input, select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: inherit; color: inherit; max-width: 100%; }
 .FAIL, .failed, .error { color: var(--bad); font-weight: 700; } .PASS, .done { color: var(--good); font-weight: 700; }
 @media (max-width: 700px) { main { grid-template-columns: minmax(0, 1fr); } }

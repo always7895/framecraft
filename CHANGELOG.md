@@ -2,6 +2,14 @@
 
 ## 繁體中文
 
+### v2.2.0
+
+- **生態系雲端／分散式後端**：新增 `SwarmUIBackend`（`POST /API/GetNewSession` ＋ `/API/GenerateText2Image`／`/API/GenerateVideo`，全部流量經 `net_guard.py`，本機位址在 `FRAMECRAFT_DISABLE_LOCAL_GPU=1`／`--no-local-gpu` 時鎖定，遠端 HTTPS 仍可用）與 `HttpJobBackend`（通用 Modal／Replicate／fal／RunPod 非同步 Submit+Poll，強制 `--max-usd` 預設 `0.0` 預算鎖、超額拋出 `BudgetLimitError`、支援 `dry_run=True` 估算報告與金鑰全程遮罩），並接入 `registry`、`route` 與 `doctor`。
+- **Tella 風格保留音軌錄屏包裝器（`framecraft screen`）**：純 CPU 逐幀串流處理（符合 3 GB 記憶體預算），支援 16:9 與 9:16、柔和漸層／模糊畫布、圓角視窗與陰影、三次緩動且嚴格邊界夾緊的焦點縮放（`zoom_events`）、避開字幕安全區的子母畫面攝影機疊層（`pip`）與 `CardLayer` WCAG >= 4.5 步驟字卡；預設保留原始音軌並以 `-14 LUFS` 正規化（提供 BGM 時自動 sidechain ducking），僅在原片無音軌時明示 `audio_mode: "silent_source"`。
+- **安全外掛橋接範本與文件**：於 `examples/plugins/` 新增 Flow、Colab、Blender CLI 與 ComfyUI 四份零密鑰、零本機個人路徑的社群橋接範本，並於 `docs/PLUGINS.md` 補齊 `-- job.json`、`shell=False`、目錄沙盒與 `HOLD` 交付契約。
+- **互動 Studio 單鏡重抽與 12 閘門診斷面板**：於本機 Studio 新增 `POST /api/reroll-shot`（嚴格沿用工作區沙盒與 Origin／Token 驗證，僅更新並重跑目標單鏡、不覆蓋其他鏡頭、寫入原子備份與紀錄、強制維持 `HOLD`）與 `GET/POST /api/benchmark`（即時回傳 12 條基準閘門診斷，`forecast.status` 一律為 `UNVERIFIED`），前端採純原生 HTML/JS 零外部 CDN。
+- **等時多語配音本地化與口型活動同步閘門**：新增 `framecraft localize`（支援 `words.json`／分段 JSON／SRT，自動計算每句語速倍率並強制將 `atempo` 夾限於 `[0.85, 1.25]`，超長回報 `DURATION_OVERFLOW_WARN` 與縮字建議，支援離線確定性翻譯或經 `net_guard` 呼叫 OpenAI 相容端點，並可重混 BGM ducking 與輸出多語 SRT/ASS）與 `framecraft lip-sync`（純 CPU 口部 ROI 動態能量與人聲 RMS 包絡互相關，偵測 `LIP_SYNC_LAG` > 180 ms 與 `LIP_ACTIVITY_MISMATCH`，無臉或無 OpenCV Haar 偵測器時優雅降級為 `SKIPPED_NO_FACE`／`SKIPPED_NO_DETECTOR`）。
+
 ### v2.1.0
 
 - **C1 相容與 `Quiet.NEW` 精確升級**：`SUPPORTED = 1` 不變且全禁用 `default_factory`，新增 `Chapter`、`Timeline.chapters`、`Character(Quiet)`、`SeriesBible(Quiet)`、`Brief.characters`/`chapters`、`BriefShot.characters`、`JobSpec.refs`（保留 v1.3 `cache_key` 與角色 `reference_image` 權利閉包），並新增選用 16:9 長片目標 `youtube_longform`（`in_all = False`，上限 43,200 秒）。
@@ -218,6 +226,14 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v2.2.0
+
+- **Ecosystem cloud & distributed backends**: Added `SwarmUIBackend` (`POST /API/GetNewSession` + `/API/GenerateText2Image` / `/API/GenerateVideo`, routed through `net_guard.py`, enforcing `FRAMECRAFT_DISABLE_LOCAL_GPU=1` / `--no-local-gpu` on loopback addresses while keeping remote HTTPS available) and `HttpJobBackend` (generic async Submit+Poll for Modal / Replicate / fal / RunPod with mandatory `--max-usd` default `0.0` budget lock, `BudgetLimitError`, structured `dry_run=True` estimates, and masked tokens), integrated into `registry`, `route`, and `doctor`.
+- **Tella-style audio-preserving ScreenComposer (`framecraft screen`)**: Pure CPU frame-by-frame streaming (3 GB low-memory compliant) supporting 16:9 and 9:16, soft gradient or blurred background canvas, rounded screen window with drop shadow, cubic ease-in-out boundary-clamped cursor zoom (`zoom_events`), safe-zone webcam PiP overlay, and WCAG >= 4.5 `CardLayer` step cards; preserves source audio normalized to `-14 LUFS` by default (with automatic BGM sidechain ducking) and explicitly reports `audio_mode: "silent_source"` only when the input has 0 audio channels.
+- **Safe plugin bridge templates & docs**: Added four zero-secret, zero-personal-path templates under `examples/plugins/` (Flow, Colab, Blender CLI, ComfyUI) and expanded `docs/PLUGINS.md` with the `-- job.json`, `shell=False`, workspace sandbox, and `HOLD` delivery contract.
+- **Interactive Studio single-shot reroll & 12-gate benchmark panel**: Added local-only `POST /api/reroll-shot` (enforces workspace sandbox and Host/Origin/Token checks, updates and reruns only the target shot with atomic backup/audit log, preserves sibling shots, and enforces `HOLD`) and `GET/POST /api/benchmark` (runs `viral_benchmark` 12-gate diagnostics with `forecast.status == "UNVERIFIED"`), in zero-CDN vanilla HTML/JS.
+- **Isochronous multilingual localization & lip-activity sync gate**: Added `framecraft localize` (accepts `words.json` / segments JSON / SRT, clamps `atempo` strictly within `[0.85, 1.25]`, emits `DURATION_OVERFLOW_WARN` with trim advice without breaking cut boundaries, supports offline deterministic translations or `net_guard`-protected OpenAI-compatible endpoints, and remixes localized audio with BGM ducking plus localized SRT/ASS) and `framecraft lip-sync` (CPU mouth-ROI optical-energy vs speech-RMS cross-correlation flagging `LIP_SYNC_LAG` > 180 ms and `LIP_ACTIVITY_MISMATCH`, degrading gracefully to `SKIPPED_NO_FACE` / `SKIPPED_NO_DETECTOR`).
 
 ### v2.1.0
 

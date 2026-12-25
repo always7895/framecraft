@@ -1,0 +1,101 @@
+{
+  "_framecraft_bindings": {
+    "schema_version": 1,
+    "engine": "custom",
+    "description": "Clean parameterized ComfyUI API workflow template (zero hardcoded keys or personal paths)",
+    "bind": {
+      "prompt": "3.inputs.text",
+      "negative_prompt": "4.inputs.text",
+      "width": "5.inputs.width",
+      "height": "5.inputs.height",
+      "seed": "6.inputs.seed",
+      "steps": "6.inputs.steps",
+      "cfg": "6.inputs.cfg"
+    },
+    "output": "8",
+    "rights": {
+      "commercial_use": "unknown",
+      "note": "Declare your chosen checkpoint license in brief.json assets before commercial publishing."
+    }
+  },
+  "workflow": {
+    "2": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "YOUR_CHECKPOINT.safetensors"
+      },
+      "_meta": {
+        "title": "Load Checkpoint"
+      }
+    },
+    "3": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "clean studio product shot on matte slate, soft directional rim light",
+        "clip": ["2", 1]
+      },
+      "_meta": {
+        "title": "Positive Prompt"
+      }
+    },
+    "4": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "watermark, text artifacts, lowres, blurry",
+        "clip": ["2", 1]
+      },
+      "_meta": {
+        "title": "Negative Prompt"
+      }
+    },
+    "5": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "width": 768,
+        "height": 1344,
+        "batch_size": 1
+      },
+      "_meta": {
+        "title": "Latent Canvas"
+      }
+    },
+    "6": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": ["2", 0],
+        "positive": ["3", 0],
+        "negative": ["4", 0],
+        "latent_image": ["5", 0],
+        "seed": 42,
+        "steps": 24,
+        "cfg": 6.0,
+        "sampler_name": "euler",
+        "scheduler": "simple",
+        "denoise": 1.0
+      },
+      "_meta": {
+        "title": "KSampler"
+      }
+    },
+    "7": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": ["6", 0],
+        "vae": ["2", 2]
+      },
+      "_meta": {
+        "title": "VAE Decode"
+      }
+    },
+    "8": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": ["7", 0],
+        "filename_prefix": "framecraft/output"
+      },
+      "_meta": {
+        "title": "Save Image"
+      }
+    }
+  }
+}

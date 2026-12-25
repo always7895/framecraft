@@ -197,6 +197,23 @@ def keys() -> list[dict]:
         out.append(row(f"stock {name}", "ok" if os.environ.get(env) else "info", f"{state((env,))}. Only shots with stock_query use it"))
     out.append(row("engine fal_video", "ok" if os.environ.get("FAL_KEY") else "info",
                    f"{state(('FAL_KEY',))}. Optional; only shots with this engine use it, and only with --max-usd"))
+    sw_url = os.environ.get("FRAMECRAFT_SWARMUI_URL", "").strip()
+    sw_local = bool(sw_url) and net_guard.is_local(sw_url)
+    sw_locked = sw_local and (os.environ.get("FRAMECRAFT_DISABLE_LOCAL_GPU", "").strip().lower() in ("1", "true", "yes", "on"))
+    if sw_locked:
+        sw_status = "info"
+        sw_detail = f"{state(('FRAMECRAFT_SWARMUI_URL', 'FRAMECRAFT_SWARMUI_TOKEN'))}. Optional; local address blocked while local GPU is locked"
+    elif sw_url and (sw_local or sw_url.startswith("https://")):
+        sw_status = "ok"
+        sw_detail = f"{state(('FRAMECRAFT_SWARMUI_URL', 'FRAMECRAFT_SWARMUI_TOKEN'))}. Optional; configured"
+    else:
+        sw_status = "info"
+        sw_detail = f"{state(('FRAMECRAFT_SWARMUI_URL', 'FRAMECRAFT_SWARMUI_TOKEN'))}. Optional; not configured"
+    out.append(row("engine swarmui", sw_status, sw_detail))
+    hj_env = os.environ.get("FRAMECRAFT_HTTP_JOB_API_KEY_ENV", "FRAMECRAFT_HTTP_JOB_API_KEY")
+    hj_url = os.environ.get("FRAMECRAFT_HTTP_JOB_SUBMIT_URL", "").strip()
+    out.append(row("engine http_job", "ok" if hj_url.startswith("https://") else "info",
+                   f"{state(('FRAMECRAFT_HTTP_JOB_SUBMIT_URL', hj_env))}. Optional; requires explicit --max-usd budget lock"))
     return out
 
 

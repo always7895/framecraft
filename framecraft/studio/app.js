@@ -106,7 +106,55 @@ async function open(name, keepText) {
   $("covers").replaceChildren(...covers);
   if (!covers.length) $("covers").textContent = "None yet; use the buttons above 尚無，請用上方按鈕產生";
   document.querySelectorAll("[data-variant]").forEach((b) => { b.hidden = !("film_" + b.dataset.variant + ".mp4" in p.files); });
+  populateRerollShots(p.brief);
+  $("reroll-note").textContent = "";
+  $("bench-result").replaceChildren();
   await list();
+}
+
+function populateRerollShots(briefText) {
+  const sel = $("reroll-shot");
+  if (!sel) return;
+  const opts = [];
+  try {
+    const parsed = JSON.parse(briefText);
+    const hooks = Array.isArray(parsed.hooks) ? parsed.hooks : [];
+    const shots = Array.isArray(parsed.shots) ? parsed.shots : [];
+    hooks.forEach((h, idx) => {
+      const sid = h.id || ("hook-" + (idx === 0 ? "a" : "b"));
+      opts.push(el("option", sid + " (" + String(h.picture || "").slice(0, 32) + ")", { value: sid }));
+    });
+    shots.forEach((s, idx) => {
+      const sid = s.id || ("shot-" + String(idx + 2).padStart(2, "0"));
+      opts.push(el("option", sid + " (" + String(s.picture || "").slice(0, 32) + ")", { value: sid }));
+    });
+  } catch (_) {}
+  sel.replaceChildren(...opts);
+}
+
+function renderBenchmark(data) {
+  const box = $("bench-result");
+  if (!box) return;
+  const summary = el("p");
+  summary.append(
+    el("strong", data.verdict + " ", { className: data.verdict }),
+    el("span", "track: " + data.track + " | forecast: " + ((data.forecast && data.forecast.status) || "UNVERIFIED")),
+  );
+  const table = el("table");
+  const thead = el("thead");
+  const hr = el("tr");
+  ["Gate 閘門", "Status 狀態", "Detail 說明", "Advice 建議"].forEach((h) => hr.append(el("th", h)));
+  thead.append(hr);
+  const tbody = el("tbody");
+  for (const g of data.gates || []) {
+    const tr = el("tr");
+    tr.append(el("td", g.id), el("td", g.status, { className: g.status }), el("td", g.detail || ""), el("td", g.advice || ""));
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  const wrap = el("div", undefined, { className: "scroll" });
+  wrap.append(table);
+  box.replaceChildren(summary, wrap);
 }
 
 async function jobs() {
@@ -145,6 +193,33 @@ $("both").onclick = act(async () => {
   const pair = [...document.querySelectorAll('video[data-file^="film_"]')];
   pair.forEach((v, i) => { v.pause(); v.currentTime = 0; v.muted = i > 0; });
   await Promise.all(pair.map((v) => v.play()));
+});
+$("reroll-btn").onclick = act(async () => {
+  if (!current) return;
+  if (dirty()) return say("Save the brief first 請先儲存企劃", true);
+  const shotId = $("reroll-shot").value;
+  if (!shotId) return say("Select a shot first 請先選擇鏡頭", true);
+  const payload = { project_dir: current.name, shot_id: shotId };
+  const seedRaw = $("reroll-seed").value.trim();
+  if (seedRaw !== "") payload.seed = Number(seedRaw);
+  const promptRaw = $("reroll-prompt").value.trim();
+  if (promptRaw !== "") payload.prompt_override = promptRaw;
+  const r = await api("/api/reroll-shot", payload);
+  $("reroll-note").textContent = "Rerolled " + r.shot_id + " (status: " + r.status + ", backup: " + r.backup + ")";
+  say("Single-shot reroll queued (HOLD) 單鏡重抽已排程");
+  await open(current.name, true);
+  await jobs();
+});
+$("bench-btn").onclick = act(async () => {
+  if (!current) return;
+  say("Running 12-gate benchmark... 診斷中...");
+  const r = await api("/api/benchmark", {
+    project_dir: current.name,
+    variant: $("bench-variant").value,
+    track: $("bench-track").value,
+  });
+  renderBenchmark(r);
+  say("Benchmark " + r.verdict + " (forecast: " + ((r.forecast && r.forecast.status) || "UNVERIFIED") + ")");
 });
 
 act(async () => {

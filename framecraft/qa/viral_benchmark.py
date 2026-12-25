@@ -370,6 +370,7 @@ def evaluate_alignment(
     blueprint: dict[str, Any] | None = None,
     face_detector: Callable[[np.ndarray], list[Box]] | None = None,
     use_vlm: bool = False,
+    check_lip_sync: bool = False,
 ) -> dict[str, Any]:
     """Run per-track structural alignment + 12 explainable technical/compliance hard-veto gates.
 
@@ -507,7 +508,13 @@ def evaluate_alignment(
 
     fails = [f"{g['id']}: {g['detail']}" for g in gates if g["status"] == "FAIL"]
     warnings = [f"{g['id']}: {g['detail']}" for g in gates if g["status"] in ("WARN", "REVIEW")]
-    return {
+    lip_sync_res: dict[str, Any] | None = None
+    if check_lip_sync:
+        from framecraft.qa import lip_sync_gate
+        lip_sync_res = lip_sync_gate.run_gate(video, face_detector=face_detector)
+        if lip_sync_res["fails"]:
+            fails += lip_sync_res["fails"]
+    out: dict[str, Any] = {
         "video": video.name,
         "track": track,
         "blueprint": ref,
@@ -519,6 +526,9 @@ def evaluate_alignment(
         "verdict": "FAIL" if fails else "PASS",
         "forecast": dict(FORECAST),
     }
+    if lip_sync_res is not None:
+        out["lip_sync"] = lip_sync_res
+    return out
 
 
 def calibrate(
@@ -638,12 +648,13 @@ def main_benchmark(argv=None) -> int:
     ap.add_argument("--words", type=Path)
     ap.add_argument("--blueprint", type=Path, help="optional ReferenceBlueprint JSON from analyze-ref")
     ap.add_argument("--use-vlm", action="store_true", help="mark VLM review slot as REVIEW (advisory only)")
+    ap.add_argument("--lip-sync", action="store_true", help="also run CPU lip-activity sync check")
     ap.add_argument("--out", type=Path, help="optional JSON path to save benchmark report")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
         bp = json.loads(a.blueprint.read_text(encoding="utf-8")) if a.blueprint else None
-        r = evaluate_alignment(a.video, a.timeline, track=a.track, words_path=a.words, blueprint=bp, use_vlm=a.use_vlm)
+        r = evaluate_alignment(a.video, a.timeline, track=a.track, words_path=a.words, blueprint=bp, use_vlm=a.use_vlm, check_lip_sync=a.lip_sync)
         if a.out:
             a.out.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(a.out, r)

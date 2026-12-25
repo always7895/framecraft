@@ -22,7 +22,7 @@ The same clips and words, edited twice. On the left nobody checks, and three def
 **Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.1.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.2.0"
 ```
 
 `framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
@@ -38,7 +38,7 @@ FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, so
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.1.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.2.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -433,6 +433,8 @@ docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(
 | `flow` | cloud | no | Checks spacing, mutex, frame hashes and credits, then sends once through your `FlowTransport` | A `FlowTransport`; Flow has no public API |
 | `colab` | cloud | no | Writes a filled-in `.ipynb`; upload to Drive, Run all | A Google account |
 | `fal_video` | cloud | no | Asks for the price, writes the request to a ledger, sends it once, fetches the clip | `FAL_KEY` and a budget, `--max-usd` |
+| `swarmui` | cloud or local | depends | Opens a SwarmUI session and calls `/API/GenerateText2Image` or `/API/GenerateVideo` via `net_guard` | `FRAMECRAFT_SWARMUI_URL` |
+| `http_job` | cloud | no | Generic async Submit+Poll for Modal / Replicate / fal / RunPod with mandatory `--max-usd` lock (default `0.0`) | `FRAMECRAFT_HTTP_JOB_SUBMIT_URL`, `--max-usd` |
 | `comfy_remote` | cloud or own server | no | Uploads frames, runs the workflow, downloads PNG frames, encodes | An https endpoint |
 | `comfy_local` | this machine | yes | Same, and refuses to queue behind other people's jobs | A running ComfyUI with models |
 | `custom` | cloud or this machine | depends | Asks the server for missing nodes, then runs any workflow you exported from ComfyUI | A ComfyUI and an API export |
@@ -517,6 +519,14 @@ These projects are strong at what they were built for, and FrameCraft runs sever
 
 FrameCraft has no graphical editor (`framecraft studio` is a viewer), no speech model in the package and a much smaller community.
 
+## v2.2.0: Ecosystem Backends, ScreenComposer, Studio Reroll & Localization
+
+- **Ecosystem cloud & distributed backends**: `swarmui` (`SwarmUIBackend`, via `net_guard`, respecting `FRAMECRAFT_DISABLE_LOCAL_GPU=1` on local URLs while keeping remote HTTPS available) and `http_job` (`HttpJobBackend`, generic async Submit+Poll for Modal/Replicate/fal/RunPod with mandatory `--max-usd` budget lock defaulting to `0.0`, `dry_run` estimate reports, and strict token masking).
+- **Tella-style audio-preserving ScreenComposer**: `framecraft screen` streams local screen recordings on CPU into 16:9 or 9:16 studio canvases with soft gradient/blur backdrops, rounded windows + drop shadow, cubic ease-in-out boundary-clamped cursor zoom (`zoom_events`), safe-zone webcam PiP, and WCAG >= 4.5 `CardLayer` step cards, preserving original audio at `-14 LUFS` (with optional BGM sidechain ducking).
+- **Safe community plugin bridge templates**: `examples/plugins/` provides zero-secret Flow, Colab, Blender CLI, and ComfyUI templates documented in [docs/PLUGINS.md](docs/PLUGINS.md).
+- **Interactive Studio single-shot reroll & 12-gate benchmark**: Local-only `POST /api/reroll-shot` (updates/reruns one target shot with atomic backup while keeping sibling shots untouched and `HOLD` enforced) and `GET/POST /api/benchmark` (live 12-gate diagnostics with `forecast.status == "UNVERIFIED"`), in vanilla HTML/JS with zero CDN dependencies.
+- **Isochronous localization & lip-activity sync gate**: `framecraft localize` plans multilingual dubbing & SRT/ASS subtitles with `atempo` clamped to `[0.85, 1.25]` and `DURATION_OVERFLOW_WARN` trim advice; `framecraft lip-sync` runs pure-CPU mouth-ROI vs speech-RMS cross-correlation (`LIP_SYNC_LAG` > 180 ms, `LIP_ACTIVITY_MISMATCH`) with graceful `SKIPPED_NO_FACE` / `SKIPPED_NO_DETECTOR` fallback.
+
 ## v2.1.0: Long-form 16:9, streaming QA, 4-role ideation & honest benchmarks
 
 - **Long-form 16:9 & YouTube chapters**: `framecraft longform assemble` renders 16:9 (1080p/4K) timelines with `chapters.txt` and defaults to `youtube_longform` (`in_all = False`, up to 12 hours). `framecraft longform repurpose` strictly runs `clip` first and then `reframe` on each short clip to avoid multi-GB intermediate files.
@@ -528,7 +538,7 @@ FrameCraft has no graphical editor (`framecraft studio` is a viewer), no speech 
 
 ## Environment variables
 
-All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_DISABLE_LOCAL_GPU`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `FRAMECRAFT_VAAPI_DEVICE`, `FRAMECRAFT_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_SWARMUI_URL`, `FRAMECRAFT_SWARMUI_TOKEN`, `FRAMECRAFT_HTTP_JOB_SUBMIT_URL`, `FRAMECRAFT_HTTP_JOB_STATUS_URL`, `FRAMECRAFT_HTTP_JOB_API_KEY`, `FRAMECRAFT_HTTP_JOB_API_KEY_ENV`, `FRAMECRAFT_DISABLE_LOCAL_GPU`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `FRAMECRAFT_VAAPI_DEVICE`, `FRAMECRAFT_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
 
 FFmpeg that hangs is ended after `FRAMECRAFT_STALL_S` seconds without a frame (120) or `FRAMECRAFT_TIMEOUT_S` for one whole command (900). Raise them on a slow machine.
 
