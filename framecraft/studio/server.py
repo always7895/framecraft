@@ -22,6 +22,7 @@ import socketserver
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from collections import deque
 from collections.abc import Callable
@@ -30,11 +31,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
-from framecraft.backends.base import Strict
+from framecraft.backends.base import SAFE_ID, Strict
 from framecraft.mcp_server import RpcError, Workspace, explain, finite
-from framecraft.media import atomic_write_text
+from framecraft.media import atomic_write_json, atomic_write_text
 
 from . import tree
 
@@ -68,6 +69,35 @@ class RunArgs(Strict):
 
 class CancelArgs(Strict):
     job: int = Field(ge=1)
+
+
+class RerollShotArgs(Strict):
+    project: str | None = None
+    project_dir: str | None = None
+    shot_id: str = Field(pattern=SAFE_ID)
+    seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
+    prompt_override: str | None = Field(default=None, min_length=1, max_length=2000)
+    asset_path: str | None = Field(default=None, min_length=1, max_length=500)
+    rerun: bool = True
+
+    @model_validator(mode="after")
+    def _project(self):
+        if not (self.project or self.project_dir):
+            raise ValueError("give project or project_dir")
+        return self
+
+
+class BenchmarkArgs(Strict):
+    project: str | None = None
+    project_dir: str | None = None
+    variant: Literal["A", "B"] = "A"
+    track: str = "explainer_edu"
+
+    @model_validator(mode="after")
+    def _project(self):
+        if not (self.project or self.project_dir):
+            raise ValueError("give project or project_dir")
+        return self
 
 
 class Job:
@@ -242,9 +272,117 @@ class Studio:
     def cancel(self, a: CancelArgs) -> dict:
         return self.runner.cancel(a.job)
 
+    def reroll_shot(self, a: RerollShotArgs) -> dict:
+        """Update and optionally rerun ONLY one target shot inside the sandboxed project, preserving all other shots and HOLD status."""
+        from framecraft.pipeline.autopilot import Brief
+
+        name = self.known(a.project or a.project_dir or "")
+        folder = self.work.path(name)
+        with self.runner.idle(name):
+            path = self.work.file(f"{name}/brief.json")
+            old_text = path.read_bytes().decode("utf-8", "replace")
+            brief_obj = self.work.load(Brief, f"{name}/brief.json")
+            dumped = brief_obj.model_dump(mode="json")
+
+            target = next((s for s in dumped["hooks"] if s["id"] == a.shot_id), None)
+            if target is None:
+                target = next((s for s in dumped["shots"] if s["id"] == a.shot_id), None)
+            if target is None:
+                raise Refused(HTTPStatus.NOT_FOUND, f"no such shot: {a.shot_id}")
+
+            untouched = [s["id"] for s in (*dumped["hooks"], *dumped["shots"]) if s["id"] != a.shot_id]
+            job_map = dict(target.get("job") or {})
+            if a.prompt_override is not None:
+                target["picture"] = a.prompt_override
+            if a.seed is not None:
+                job_map["seed"] = a.seed
+            if a.asset_path is not None:
+                asset_file = self.work.media(a.asset_path)
+                target["source"] = str(asset_file)
+                target["engine"] = "source"
+                target.pop("stock_query", None)
+                target.pop("fetch", None)
+            if a.seed is None and a.prompt_override is None and a.asset_path is None:
+                cur_seed = int(job_map.get("seed", dumped.get("seed", 1)))
+                job_map["seed"] = (cur_seed + 1) % (2**32)
+            if job_map:
+                target["job"] = job_map
+
+            updated = Brief.model_validate(dumped)
+            self.work._inside(updated.model_dump())
+
+            # Atomic backup & audit log inside sandboxed project folder
+            hist_dir = self.work.path(f"{name}/reroll_history")
+            hist_dir.mkdir(parents=True, exist_ok=True)
+            ts = int(time.time() * 1000)
+            backup_name = f"brief_{a.shot_id}_{ts}.json"
+            atomic_write_text(hist_dir / backup_name, old_text)
+
+            log_path = hist_dir / "reroll_log.json"
+            entries: list[dict[str, Any]] = []
+            if log_path.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    raw_log = json.loads(log_path.read_text(encoding="utf-8"))
+                    if isinstance(raw_log, list):
+                        entries = raw_log
+            entries.append({
+                "timestamp_ms": ts,
+                "shot_id": a.shot_id,
+                "seed": job_map.get("seed"),
+                "prompt_override": a.prompt_override,
+                "asset_path": a.asset_path,
+                "backup": f"reroll_history/{backup_name}",
+                "status": "HOLD",
+            })
+            atomic_write_json(log_path, entries[-200:])
+
+            new_text = json.dumps(dumped, ensure_ascii=False, indent=1)
+            atomic_write_text(path, new_text)
+            new_sha = hashlib.sha256(new_text.encode()).hexdigest()
+
+        job_row = None
+        if a.rerun:
+            python = [sys.executable, "-P", "-m", "framecraft"]
+            job_row = self.runner.add(
+                name,
+                f"reroll:{a.shot_id}",
+                [*python, "autopilot", str(self.work.file(f"{name}/brief.json")), "--out", str(folder), *(["--ab"] if len(updated.hooks) == 2 else [])],
+            )
+        return {
+            "status": "HOLD",
+            "project": name,
+            "shot_id": a.shot_id,
+            "updated_shot": target,
+            "untouched_shots": untouched,
+            "backup": f"reroll_history/{backup_name}",
+            "sha256": new_sha,
+            "job": job_row,
+        }
+
+    def benchmark(self, a: BenchmarkArgs) -> dict:
+        """Run the 12-gate viral_benchmark alignment check on a project's rendered film (forecast always UNVERIFIED)."""
+        from framecraft.qa import viral_benchmark
+
+        name = self.known(a.project or a.project_dir or "")
+        film = self.work.media(f"{name}/film_{a.variant}.mp4")
+        tl_path = None
+        words_path = None
+        with contextlib.suppress(RpcError, OSError):
+            cand_tl = self.work.file(f"{name}/film_{a.variant}.timeline.json")
+            if cand_tl.is_file():
+                tl_path = cand_tl
+        with contextlib.suppress(RpcError, OSError):
+            cand_w = self.work.file(f"{name}/words_{a.variant}.json")
+            if cand_w.is_file():
+                words_path = cand_w
+        res = viral_benchmark.evaluate_alignment(film, tl_path, track=a.track, words_path=words_path)
+        return finite(res)
+
 
 ACTIONS: dict[str, tuple[type[Strict], Callable[[Studio, Any], dict]]] = {
     "/api/save": (SaveArgs, Studio.save), "/api/run": (RunArgs, Studio.run), "/api/cancel": (CancelArgs, Studio.cancel)}
+STUDIO_ACTIONS: dict[str, tuple[type[Strict], Callable[[Studio, Any], dict]]] = {
+    "/api/reroll-shot": (RerollShotArgs, Studio.reroll_shot), "/api/benchmark": (BenchmarkArgs, Studio.benchmark)}
 
 
 def command(words: list[str]) -> str:
@@ -330,13 +468,20 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/media":  # a video element sends no headers of ours, so these addresses carry a token of their own that can only read
             self.need(q.get("token"), studio.media_token)
             return self.stream(*studio.file(q.get("project", ""), q.get("file", "")))
-        if u.path not in ("/api/projects", "/api/project", "/api/jobs"):
+        if u.path not in ("/api/projects", "/api/project", "/api/jobs", "/api/benchmark"):
             raise Refused(HTTPStatus.NOT_FOUND, "no such address")
         self.need(self.headers.get("X-FrameCraft-Token"), studio.token)
         if u.path == "/api/projects":
             self.answer({"projects": studio.projects(), "media_token": studio.media_token})
         elif u.path == "/api/jobs":
             self.answer({"jobs": studio.runner.rows()})
+        elif u.path == "/api/benchmark":
+            args = BenchmarkArgs.model_validate({
+                "project": q.get("name") or q.get("project") or q.get("project_dir") or "",
+                "variant": q.get("variant", "A"),
+                "track": q.get("track", "explainer_edu"),
+            })
+            self.answer(studio.benchmark(args))
         else:
             self.answer(studio.project(q.get("name", "")))
 
@@ -352,11 +497,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get_all("Origin", []) != [f"http://{self.server.address}"]:
             raise Refused(HTTPStatus.FORBIDDEN, "wrong Origin")
         self.need(self.headers.get("X-FrameCraft-Token"), self.server.studio.token)
-        if self.path not in ACTIONS:
+        spec = ACTIONS.get(self.path) or STUDIO_ACTIONS.get(self.path)
+        if not spec:
             raise Refused(HTTPStatus.NOT_FOUND, "no such action")
         if self.headers.get_content_type() != "application/json":
             raise Refused(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "send JSON")
-        args, do = ACTIONS[self.path]
+        args, do = spec
         self.answer(do(self.server.studio, args.model_validate_json(body)))
 
     def stream(self, path: Path, kind: str) -> None:

@@ -52,6 +52,8 @@ BACKENDS: dict[str, Backend] = {
     "colab": Backend("colab", "ColabBackend", "cloud", "a Google account", estimate_s=1200, models={"wan": _WAN}, commercial_use="allowed"),
     # not in the list for engine "auto": it costs dollars, so a brief has to name it
     "fal_video": Backend("fal_video", "FalVideoBackend", "cloud", "FAL_KEY, and --max-usd", estimate_s=240),
+    "swarmui": Backend("swarmui", "SwarmUIBackend", "cloud or local", "FRAMECRAFT_SWARMUI_URL", estimate_s=300),
+    "http_job": Backend("http_job", "HttpJobBackend", "cloud", "FRAMECRAFT_HTTP_JOB_SUBMIT_URL, and --max-usd", estimate_s=240),
     "comfy_remote": Backend("comfy_remote", "ComfyRemoteBackend", "cloud", "FRAMECRAFT_COMFY_URL", estimate_s=420, models=_COMFY),
     "comfy_local": Backend("comfy_local", "ComfyLocalBackend", "local", "a running ComfyUI", "local_gpu", 600, models=_COMFY),
     # Your own workflow says what it renders, so there is no model family here. It may run on this machine, so it shares the lane of the local GPU.
@@ -84,7 +86,7 @@ def route_candidates(kind: str, *, engines: dict[str, tuple[str, ...]] | None = 
     default_order = {
         "fx": ("procedural", "threejs", "manim"),
         "scene3d": ("blender_local", "colab"),
-        "video": ("comfy_remote", "colab", "flow", "diffusers_local", "comfy_local"),
+        "video": ("comfy_remote", "swarmui", "colab", "flow", "diffusers_local", "comfy_local"),
     }
     table = engines or default_order
     if kind not in table:
@@ -97,6 +99,12 @@ def route_candidates(kind: str, *, engines: dict[str, tuple[str, ...]] | None = 
         if locked and info.lane == "local_gpu":
             skipped[name] = "local GPU disabled (FRAMECRAFT_DISABLE_LOCAL_GPU / --no-local-gpu)"
             continue
+        if locked and name == "swarmui":
+            from framecraft.net_guard import is_local
+            sw_url = os.environ.get("FRAMECRAFT_SWARMUI_URL", "").strip()
+            if sw_url and is_local(sw_url):
+                skipped[name] = "SwarmUI points to local loopback while local GPU is disabled (FRAMECRAFT_DISABLE_LOCAL_GPU / --no-local-gpu)"
+                continue
         state = ready(name)
         candidates.append({"backend": name, "lane": info.lane or name, "runs": info.runs, "ready": state})
         if chosen is None and state is not False:
@@ -146,6 +154,17 @@ def ready(name: str) -> bool | None:
         return find_tool("ffmpeg") is not None
     if name == "blender_local":
         return bool(os.environ.get("FRAMECRAFT_BLENDER") or shutil.which("blender"))
+    if name == "swarmui":
+        from framecraft.net_guard import is_local
+        url = os.environ.get("FRAMECRAFT_SWARMUI_URL", "").strip()
+        if not url:
+            return False
+        if is_local(url):
+            return not local_gpu_disabled()
+        return url.startswith("https://")
+    if name == "http_job":
+        url = os.environ.get("FRAMECRAFT_HTTP_JOB_SUBMIT_URL", "").strip()
+        return bool(url) and url.startswith("https://")
     env = {"comfy_remote": "FRAMECRAFT_COMFY_URL", "fal_video": "FAL_KEY"}.get(name)
     return bool(os.environ.get(env)) if env else None
 
@@ -161,6 +180,8 @@ def backend(name: str, out: Path, paid: dict | None = None):
         return cls(FlowGate(out / "flow_state.json"))
     if name == "fal_video":
         return cls(out, **(paid or {}))
+    if name == "http_job":
+        return cls(out, max_usd=(paid or {}).get("max_usd", 0))
     if name in ("comfy_remote", "comfy_local", "custom"):
         return cls(out, force_resend=(paid or {}).get("force_resend", ()))
     return cls(out)

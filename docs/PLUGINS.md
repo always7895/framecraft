@@ -114,6 +114,25 @@ class MyFormat(Exporter):
 
 CapCut and Jianying have no published project format, so FrameCraft has no exporter for them. Without a plugin: import the clips from `media`, the tracks from `audio` and the `.srt` by hand. A plugin can write a draft folder from `edit` and return its name. Such drafts rest on what others found out about the format; they can break with any update, and newer versions of Jianying encrypt drafts. Say in your plugin which version you tried, write a new draft instead of changing one, and do not get around the encryption.
 
+### Safe Bridge Templates (Flow, Colab, Blender, ComfyUI, SwarmUI)
+
+v2.2.0 ships four zero-secret, zero-personal-path bridge templates in `examples/plugins/`:
+
+| Tool | Template | Security & Delivery Contract |
+|---|---|---|
+| Google Flow / external transport | [flow_bridge_template.py](../examples/plugins/flow_bridge_template.py) | Accepts `-- job.json`, reads allowlisted fields only, validates keyframe SHA-256, keeps delivery on `HOLD` |
+| Remote Colab GPU | [colab_notebook_bridge_template.py](../examples/plugins/colab_notebook_bridge_template.py) | Enforces `FRAMECRAFT_DISABLE_LOCAL_GPU=1` (zero local GPU), auto-cleans temp sessions, verifies downloaded media via `is_media()` + SHA-256 |
+| Blender CLI headless | [blender_cli_bridge_template.py](../examples/plugins/blender_cli_bridge_template.py) | Strict `subprocess.run([...], shell=False)` with `--`, extension allowlist (`.json`, `.py`, `.blend`, `.glb`, `.gltf`), workspace sandbox check |
+| ComfyUI API workflow | [comfyui_workflow_template.json](../examples/plugins/comfyui_workflow_template.json) | Parameterized bindings (`prompt`, `negative_prompt`, `seed`, `width`, `height`, `steps`, `cfg`), `commercial_use: "unknown"` until declared |
+
+For **SwarmUI** and generic cloud async endpoints (**Modal / Replicate / fal / RunPod**), FrameCraft also includes built-in `swarmui` (`FRAMECRAFT_SWARMUI_URL`) and `http_job` (`FRAMECRAFT_HTTP_JOB_SUBMIT_URL` + mandatory `--max-usd` budget lock, default `0.0`), both routing all HTTP requests through `framecraft/net_guard.py`.
+
+Bridge security checklist:
+1. Always pass `--` before `job.json` (and never pass brief strings directly to a shell).
+2. Always use `subprocess.run([...], shell=False)` with explicit argument lists.
+3. Never hardcode API tokens, cookies, or personal local paths; read credentials from environment variables and mask them in logs.
+4. Keep every automated delivery in `HOLD` until a human reviews and approves publishing.
+
 ### Test your plugin
 
 `tests/test_plugins.py` installs tiny packages with all five groups and shows the smallest class that works for each.
@@ -173,6 +192,25 @@ FrameCraft 不含下載器，也不推薦任何一個。要寫這種插件，請
 `write(edit, folder)` 寫出檔案並回傳名稱，`lost(edit)` 列出該格式裝不下的東西。`edit` 一律以整數幀計。`media.url` 相對於 `folder` 且經百分號編碼；請勿自行改成絕對路徑，那會把使用者名稱寫進檔案。`Edit` 沒有的內容，報告的 `lost` 已經列出，請只補充你的格式額外遺失的部分，不要多作宣稱。
 
 CapCut 與剪映沒有公開的專案格式，所以 FrameCraft 不內建。沒有插件時，手動匯入 `media` 的片段、`audio` 的分軌與 `.srt` 即可。插件可以依 `edit` 寫出一個草稿資料夾並回傳其名稱。這類草稿依據的是他人整理出來的格式，任何更新都可能失效，新版剪映還會加密草稿。請在插件註明試過的版本，一律寫新草稿、不改既有草稿，也不要破解加密。
+
+### 安全外部工具橋接範本（Flow／Colab／Blender／ComfyUI／SwarmUI）
+
+v2.2.0 在 `examples/plugins/` 提供四份零密鑰、零本機個人路徑的社群橋接範本：
+
+| 工具 | 範本檔案 | 安全與交付契約 |
+|---|---|---|
+| Google Flow／外部傳輸 | [flow_bridge_template.py](../examples/plugins/flow_bridge_template.py) | 接收 `-- job.json`、白名單欄位驗證、關鍵幀 SHA-256 校驗，交付強制維持 `HOLD` |
+| 遠端 Colab GPU | [colab_notebook_bridge_template.py](../examples/plugins/colab_notebook_bridge_template.py) | 強制 `FRAMECRAFT_DISABLE_LOCAL_GPU=1`（零本機 GPU）、暫存 session 自動清理、回傳成片經 `is_media()` 與 SHA-256 驗證 |
+| Blender CLI 無介面算圖 | [blender_cli_bridge_template.py](../examples/plugins/blender_cli_bridge_template.py) | 強制 `subprocess.run([...], shell=False)` 搭配 `--`、副檔名白名單（`.json`、`.py`、`.blend`、`.glb`、`.gltf`）與工作區沙盒驗證 |
+| ComfyUI API 工作流 | [comfyui_workflow_template.json](../examples/plugins/comfyui_workflow_template.json) | 標準化參數注入（`prompt`、`negative_prompt`、`seed`、`width`、`height`、`steps`、`cfg`），授權預設 `unknown` 待人工申報 |
+
+若需對接 **SwarmUI** 或通用雲端非同步端點（**Modal／Replicate／fal／RunPod**），FrameCraft 亦內建 `swarmui`（`FRAMECRAFT_SWARMUI_URL`）與 `http_job`（`FRAMECRAFT_HTTP_JOB_SUBMIT_URL`＋強制 `--max-usd` 預算鎖，預設 `0.0`），所有網路請求皆強制經由 `framecraft/net_guard.py`。
+
+橋接插件安全紅線：
+1. 外部參數一律以 `-- job.json` 傳入，絕不把企劃文字送進 shell。
+2. 一律使用 `subprocess.run([...], shell=False)` 參數清單。
+3. 絕不硬編密鑰、cookie 或個人本機路徑；憑證只從環境變數讀取，記錄與錯誤訊息一律遮罩。
+4. 所有自動化交付維持 `HOLD`，由人工審片後自行決定是否發佈。
 
 ### 測試你的插件
 

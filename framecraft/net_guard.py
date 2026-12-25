@@ -119,3 +119,11 @@ class SafeHTTPSHandler(urllib.request.HTTPSHandler):
 def safe_opener(*extra_handlers) -> urllib.request.OpenerDirector:
     """Build a urllib opener with SSRF-guarded HTTP/HTTPS handlers and redirects disabled."""
     return urllib.request.build_opener(SafeHTTPHandler(), SafeHTTPSHandler(), NoRedirect(), *extra_handlers)
+
+
+build_safe_opener = safe_opener
+
+
+def urlopen_safe(url_or_req: str | urllib.request.Request, *, timeout: float = 60.0):
+    """Open an HTTP/HTTPS URL or Request through the SSRF-guarded, no-redirect opener."""
+    return safe_opener().open(url_or_req, timeout=timeout)

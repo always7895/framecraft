@@ -35,9 +35,9 @@ from framecraft.schema.drama_bible import Character, SeriesBible
 
 # ==================== C1: Schema, Quiet.NEW, Provenance Closure & YouTubeLongform ====================
 def test_c1_version_and_core_constraints():
-    assert framecraft.__version__ == "2.1.0"
+    assert tuple(map(int, framecraft.__version__.split(".")[:3])) >= (2, 1, 0)
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "2.1.0"' in pyproject
+    assert f'version = "{framecraft.__version__}"' in pyproject
     # Core dependencies strictly remain 5
     block = pyproject.split("dependencies = [", 1)[1].split("]", 1)[0]
     deps = [line.strip() for line in block.splitlines() if line.strip() and not line.strip().startswith("#")]

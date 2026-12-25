@@ -22,7 +22,7 @@ framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcas
 **請從 tag 安裝 `framecraft-studio`，不要從 PyPI 裝 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.1.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.2.0"
 ```
 
 `framecraft-studio` 還沒有上架 PyPI，專案名稱待開通。在那之前，本文所有指令都從 GitHub 安裝已標記版本的原始碼，需要 `git`。匯入名稱與指令是 `framecraft`。`framecraft doctor` 會找出混裝並列出修復指令。
@@ -38,7 +38,7 @@ FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.1.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.2.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -433,6 +433,8 @@ docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(
 | `flow` | 雲端 | 不需要 | 檢查間隔、互斥、首尾幀雜湊與點數後，經你的 `FlowTransport` 送出一次 | `FlowTransport` 實作；Flow 沒有公開 API |
 | `colab` | 雲端 | 不需要 | 寫出填好參數的 `.ipynb`，放上 Drive 後 Run all | Google 帳號 |
 | `fal_video` | 雲端 | 不需要 | 先問價、寫入帳本、送出一次、取回片段 | `FAL_KEY` 與預算 `--max-usd` |
+| `swarmui` | 雲端或本機 | 視情況 | 取得 SwarmUI session 並經 `net_guard` 呼叫 `/API/GenerateText2Image` 或 `/API/GenerateVideo` | `FRAMECRAFT_SWARMUI_URL` |
+| `http_job` | 雲端 | 不需要 | 通用 Modal／Replicate／fal／RunPod 非同步 Submit+Poll，強制 `--max-usd` 預算鎖（預設 `0.0`） | `FRAMECRAFT_HTTP_JOB_SUBMIT_URL`、`--max-usd` |
 | `comfy_remote` | 雲端或自有主機 | 不需要 | 上傳首尾幀、送工作流、取回 PNG、編碼 | https 端點 |
 | `comfy_local` | 本機 | 需要 | 同上；佇列有別人的工作時拒絕插隊 | 執行中的 ComfyUI 與模型 |
 | `custom` | 雲端或本機 | 視情況 | 先查伺服器缺哪些節點，再執行你從 ComfyUI 匯出的任何工作流 | ComfyUI 與 API 匯出檔 |
@@ -517,6 +519,14 @@ my-format = "my_package:MyFormat"    # Exporter 類別，供 framecraft export -
 
 FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、套件不含語音模型，社群也小得多。
 
+## v2.2.0：生態系後端、錄屏包裝器、互動 Studio 與多語配音
+
+- **生態系雲端／分散式後端**：新增 `swarmui`（`SwarmUIBackend`，經 `net_guard`，本機位址受 `FRAMECRAFT_DISABLE_LOCAL_GPU=1` 保護，遠端 HTTPS 仍可用）與 `http_job`（`HttpJobBackend`，通用 Modal／Replicate／fal／RunPod 非同步 Submit+Poll，強制 `--max-usd` 預算鎖預設 `0.0`、支援 `dry_run` 估算報告與金鑰全程遮罩）。
+- **Tella 風格保留音軌錄屏包裝器**：`framecraft screen` 純 CPU 逐幀串流包裝 16:9／9:16 螢幕錄影，支援柔和漸層／模糊畫布、圓角視窗與陰影、三次緩動邊界夾緊關鍵影格縮放（`zoom_events`）、安全區子母畫面攝影機（`pip`）與 `CardLayer` WCAG >= 4.5 步驟字卡，預設保留原音軌並正規化至 `-14 LUFS`（選配 BGM 自動 ducking）。
+- **安全社群橋接範本**：`examples/plugins/` 提供 Flow、Colab、Blender CLI 與 ComfyUI 四份零密鑰範本，安全契約見 [docs/PLUGINS.md](docs/PLUGINS.md)。
+- **互動 Studio 單鏡重抽與 12 閘門診斷**：本機專用 `POST /api/reroll-shot`（僅更新並重跑目標單鏡、保留其他鏡頭與原子備份、強制維持 `HOLD`）與 `GET/POST /api/benchmark`（即時 12 條閘門診斷，`forecast.status` 一律為 `UNVERIFIED`），純原生 HTML/JS 零外部 CDN。
+- **等時多語配音與口型活動同步閘門**：`framecraft localize` 產出等時配音計畫與多語 SRT/ASS，強制 `atempo` 夾限 `[0.85, 1.25]` 並於超長時回報 `DURATION_OVERFLOW_WARN` 縮字建議；`framecraft lip-sync` 純 CPU 比對口部動態能量與語音 RMS 包絡（`LIP_SYNC_LAG` > 180 ms、`LIP_ACTIVITY_MISMATCH`），無臉或無偵測器時優雅降級為 `SKIPPED_NO_FACE`／`SKIPPED_NO_DETECTOR`。
+
 ## v2.1.0：16:9 長片、串流 QA、四角色分鏡與誠實基準
 
 - **16:9 長片與 YouTube 章節**：`framecraft longform assemble` 支援 16:9（1080p／4K）多章節組裝、自動輸出 `chapters.txt`，預設目標為 `youtube_longform`（`in_all = False`，最長 12 小時）；`framecraft longform repurpose` 嚴格先 `clip` 切短片再逐支 `reframe`，避免整支長片中繼檔爆碟。
@@ -528,7 +538,7 @@ FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、�
 
 ## 環境變數
 
-全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_DISABLE_LOCAL_GPU`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FAL_KEY`、`FRAMECRAFT_VAAPI_DEVICE`、`FRAMECRAFT_STATE_DIR`（收據、fal.ai 帳本、編碼器測試結果與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
+全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_SWARMUI_URL`、`FRAMECRAFT_SWARMUI_TOKEN`、`FRAMECRAFT_HTTP_JOB_SUBMIT_URL`、`FRAMECRAFT_HTTP_JOB_STATUS_URL`、`FRAMECRAFT_HTTP_JOB_API_KEY`、`FRAMECRAFT_HTTP_JOB_API_KEY_ENV`、`FRAMECRAFT_DISABLE_LOCAL_GPU`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FAL_KEY`、`FRAMECRAFT_VAAPI_DEVICE`、`FRAMECRAFT_STATE_DIR`（收據、fal.ai 帳本、編碼器測試結果與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
 
 FFmpeg 卡住時會被結束：`FRAMECRAFT_STALL_S` 秒沒有新的一幀（預設 120），或單一指令超過 `FRAMECRAFT_TIMEOUT_S` 秒（預設 900）。機器較慢時請調高。
 
