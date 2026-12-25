@@ -9,11 +9,11 @@ import pytest
 from conftest import needs_ffmpeg
 from pydantic import ValidationError
 
-from framecraft.backends.base import BackendError, JobSpec, StartEndFrameSpec
-from framecraft.backends.colab import BLENDER, COMFY, ColabBackend, fill
-from framecraft.backends.comfy_remote import ComfyRemoteBackend, build_workflow
-from framecraft.backends.flow import FlowBackend, FlowGate, FlowHalted, FlowNotReady, FlowPolicy, next_slot
-from framecraft.media import probe, read_image, sha256_file, write_image
+from reelforge.backends.base import BackendError, JobSpec, StartEndFrameSpec
+from reelforge.backends.colab import BLENDER, COMFY, ColabBackend, fill
+from reelforge.backends.comfy_remote import ComfyRemoteBackend, build_workflow
+from reelforge.backends.flow import FlowBackend, FlowGate, FlowHalted, FlowNotReady, FlowPolicy, next_slot
+from reelforge.media import probe, read_image, sha256_file, write_image
 
 T0 = datetime(2026, 1, 5, 1, tzinfo=UTC).timestamp()  # 09:00 at UTC+8
 

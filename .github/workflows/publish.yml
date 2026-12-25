@@ -1,4 +1,4 @@
-# Publishes framecraft-studio to PyPI with OIDC (trusted publishing), so there is no token to keep.
+# Publishes reelforge to PyPI with OIDC (trusted publishing), so there is no token to keep.
 # Started by hand, on a tag: Actions > publish > Run workflow > choose the tag. Before the first run the owner has to
 #   1. add a pending trusted publisher on PyPI: this repository, workflow publish.yml, environment pypi
 #   2. create the environment "pypi" in the settings of this repository, with a required reviewer
@@ -29,7 +29,7 @@ jobs:
           python - <<'PY'
           import os, re, tomllib
           version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
-          code = re.search(r'^__version__ = "(.+)"', open("framecraft/__init__.py").read(), re.M)[1]
+          code = re.search(r'^__version__ = "(.+)"', open("reelforge/__init__.py").read(), re.M)[1]
           assert version == code, f"pyproject.toml says {version}, the package {code}"
           assert os.environ["GITHUB_REF"] == f"refs/tags/v{version}", f"{os.environ['GITHUB_REF']} is not the tag v{version}"
           PY
@@ -40,9 +40,9 @@ jobs:
           python -m venv "$RUNNER_TEMP/clean"
           "$RUNNER_TEMP/clean/bin/python" -m pip install "$(ls "$GITHUB_WORKSPACE"/dist/*.whl)[ffmpeg]"
           PATH="$RUNNER_TEMP/clean/bin:$PATH"
-          framecraft doctor
-          framecraft skills install --dest skills && test -s skills/cloud-video-production/SKILL.md
-          framecraft autopilot --demo --out demo && test -s demo/film_A.mp4
+          reelforge doctor
+          reelforge skills install --dest skills && test -s skills/cloud-video-production/SKILL.md
+          reelforge autopilot --demo --out demo && test -s demo/film_A.mp4
         working-directory: ${{ runner.temp }}
       - id: wheel
         run: echo "sha256=$(sha256sum *.whl | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"

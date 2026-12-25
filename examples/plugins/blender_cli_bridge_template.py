@@ -4,7 +4,7 @@ Security Contract:
   1. Invokes Blender strictly with `subprocess.run([...], shell=False)` and explicit `--` separator before job path.
   2. Enforces directory sandbox (`is_relative_to(workspace_root)`) on job file, script, and output folder.
   3. Validates strict file extension allowlists (`.json`, `.py`, `.blend`, `.glb`, `.gltf`).
-  4. Never embeds credentials or personal paths; respects `FRAMECRAFT_BLENDER` env var.
+  4. Never embeds credentials or personal paths; respects `REELFORGE_BLENDER` env var.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from framecraft.backends.base import JobSpec
+from reelforge.backends.base import JobSpec
 
 ALLOWED_JOB_EXTS = frozenset({".json"})
 ALLOWED_SCENE_EXTS = frozenset({".blend", ".glb", ".gltf"})
@@ -47,7 +47,7 @@ def build_blender_command(
     script_safe = _ensure_in_sandbox(script_path, root, ALLOWED_SCRIPT_EXTS)
     JobSpec.model_validate_json(job_safe.read_bytes())
 
-    exe = blender_bin or os.environ.get("FRAMECRAFT_BLENDER") or shutil.which("blender") or "blender"
+    exe = blender_bin or os.environ.get("REELFORGE_BLENDER") or shutil.which("blender") or "blender"
     cmd = [exe, "--background", "--factory-startup", "--python-exit-code", "1"]
     if blend_file is not None:
         blend_safe = _ensure_in_sandbox(blend_file, root, ALLOWED_SCENE_EXTS)

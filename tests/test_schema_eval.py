@@ -4,8 +4,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from framecraft.qa import declarative_eval as ev
-from framecraft.schema.drama_bible import SeriesBible, check_series
+from reelforge.qa import declarative_eval as ev
+from reelforge.schema.drama_bible import SeriesBible, check_series
 
 SERIES = {
     "title": "巷口的杯子", "characters": [{"id": "C1", "name": "小晴", "look": "short black hair, grey linen shirt"}],

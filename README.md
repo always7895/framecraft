@@ -1,6 +1,6 @@
-**English** | [繁體中文](README.zh-TW.md)
+**English** | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md)
 
-# FrameCraft
+# ReelForge
 
 From a brief to a measured, upload-ready film. These three are made by code on a CPU, offline, and passed every gate:
 
@@ -10,37 +10,37 @@ From a brief to a measured, upload-ready film. These three are made by code on a
 | [report](docs/assets/hero_data_shock.report.json) | [report](docs/assets/hero_tech_kinetic.report.json) | [report](docs/assets/hero_podcast_clip.report.json), voice made by a program, [CC0](examples/templates/podcast_clip/README.md) |
 
 ```bash
-framecraft autopilot examples/templates/data_shock/brief.json --out out/data_shock
-framecraft autopilot examples/templates/tech_kinetic/brief.json --out out/tech_kinetic
-framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcast_clip
+reelforge autopilot examples/templates/data_shock/brief.json --out out/data_shock
+reelforge autopilot examples/templates/tech_kinetic/brief.json --out out/tech_kinetic
+reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast_clip
 ```
 
-![The same clips edited twice. With the gates off: black opening, unreadable text, a strobe. With FrameCraft: all three pass](docs/assets/gates_off_vs_on.png)
+![The same clips edited twice. With the gates off: black opening, unreadable text, a strobe. With ReelForge: all three pass](docs/assets/gates_off_vs_on.png)
 
-The same clips and words, edited twice. On the left nobody checks, and three defects were planted; the gates stop that film. On the right is the film that FrameCraft assembles. Remake all of this with `python tools/render_hero_showcase.py`.
+The same clips and words, edited twice. On the left nobody checks, and three defects were planted; the gates stop that film. On the right is the film that ReelForge assembles. Remake all of this with `python tools/render_hero_showcase.py`.
 
-**Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
+Install `reelforge` directly from its tagged release on GitHub (requires `git`):
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.2.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.0.0"
 ```
 
-`framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
+ReelForge v3.0.0 (formerly FrameCraft) uses the clean `reelforge` package and CLI name, automatically migrating historical `~/.framecraft` receipts/ledgers and honoring legacy `FRAMECRAFT_*` environment variables as fallback. `reelforge doctor` checks your environment, FFmpeg, face detector, and backends.
 
 A video production engine for any genre, from a brief to an upload package. Cloud, local and programmatic backends share one job format. The result is scheduled, assembled frame by frame, measured by hard quality gates and packed for six platforms. No local GPU is required.
 
 ![Eight stages from brief to upload package, with the engines of stage 3](docs/demos/demo_pipeline_architecture.png)
 
-FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, sound level, no frozen pictures, and, if you want, two openings to test against each other. **It does not promise views.** Reach depends on your content, your account and your audience, so every forecast field says `UNVERIFIED`.
+ReelForge checks structure: a moving first 2 seconds, rhythm, readable text, sound level, no frozen pictures, and, if you want, two openings to test against each other. **It does not promise views.** Reach depends on your content, your account and your audience, so every forecast field says `UNVERIFIED`.
 
 ## See it run
 
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.2.0"
-framecraft doctor
-framecraft autopilot --demo --out out/demo
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+reelforge doctor
+reelforge autopilot --demo --out out/demo
 ```
 
 The `examples/` used further down are in this repository, not in the package. The demo works offline on the CPU: no key, no model, no browser. It takes seconds, not minutes, on a desktop. You get:
@@ -82,7 +82,7 @@ Same ball, same card. On the left the background is one still picture and the te
 ![Four animated effects: a lit torus knot in GLSL, a nebula, caustics and light ribbons](docs/demos/demo_skill_glsl_shader.gif)
 
 ```bash
-framecraft fx examples/fx_scene.json --out fx.mp4
+reelforge fx examples/fx_scene.json --out fx.mp4
 ```
 
 The first panel is GLSL in Three.js, rendered by headless Chromium on the CPU (`playwright install chromium`). The others come from the `procedural` engine in plain NumPy.
@@ -92,7 +92,7 @@ The first panel is GLSL in Three.js, rendered by headless Chromium on the CPU (`
 ![Text rises over moving light; measured contrast of three layers is shown next to it](docs/demos/demo_skill_kinetic_typography.gif)
 
 ```bash
-framecraft assemble timeline.json --out master.mp4
+reelforge assemble timeline.json --out master.mp4
 ```
 
 `edge_band` fades in from the frame edge, `clean_shadow` follows the letters, `box` is a soft plate. The engine picks the weakest backing that keeps WCAG 4.5 on the encoded film. In this sample the lowest value of each layer is above 5.0.
@@ -102,8 +102,8 @@ framecraft assemble timeline.json --out master.mp4
 ![A gate report that fails a film because the background of its second shot is a still picture](docs/demos/demo_skill_vqa_frozen_bg.png)
 
 ```bash
-framecraft vqa master.mp4
-framecraft structure master.mp4 --timeline timeline.json
+reelforge vqa master.mp4
+reelforge structure master.mp4 --timeline timeline.json
 ```
 
 A subject that moves in front of a still picture fools a normal static check. This gate looks at the border of the picture and tolerates encoder pulses of up to 4 frames. For a tripod or slide shot set `"camera": "locked"` on its cut: a still picture is then a warning instead of a failure.
@@ -113,23 +113,23 @@ A subject that moves in front of a still picture fools a normal static check. Th
 ![Check results of one film for six platforms, and the files of the upload package](docs/demos/demo_publish_matrix.png)
 
 ```bash
-framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta.json
+reelforge publish --video film.mp4 --platforms all --meta examples/publish_meta.json
 ```
 
 ### Manuals for AI agents
 
 | Skill | For |
 |---|---|
-| [cloud-video-production](framecraft/_skills/cloud-video-production/SKILL.md) | Brief to upload package, choosing a backend, audio realism, assembly |
-| [hook-lab](framecraft/_skills/hook-lab/SKILL.md) | Designing hooks, one-change variants, anti-repetition rhythm checks |
-| [creator-visual-grammar](framecraft/_skills/creator-visual-grammar/SKILL.md) | Caption styles, transitions, colour, split screen, deterministic FX |
+| [cloud-video-production](reelforge/_skills/cloud-video-production/SKILL.md) | Brief to upload package, choosing a backend, audio realism, assembly |
+| [hook-lab](reelforge/_skills/hook-lab/SKILL.md) | Designing hooks, one-change variants, anti-repetition rhythm checks |
+| [creator-visual-grammar](reelforge/_skills/creator-visual-grammar/SKILL.md) | Caption styles, transitions, colour, split screen, deterministic FX |
 
-4 redundant manuals were pruned by pre-registered blinded 3x3 ablation ([docs/PROSE_AUDIT_AND_ABLATION.md](docs/PROSE_AUDIT_AND_ABLATION.md)); enforceable rules live in `framecraft schema`, `framecraft lint-rules`, `framecraft audio-realism` and `framecraft rhythm`.
+4 redundant manuals were pruned by pre-registered blinded 3x3 ablation ([docs/PROSE_AUDIT_AND_ABLATION.md](docs/PROSE_AUDIT_AND_ABLATION.md)); enforceable rules live in `reelforge schema`, `reelforge lint-rules`, `reelforge audio-realism` and `reelforge rhythm`.
 
 They are part of the package. Copy them into a folder that your agent reads; you name the folder, and files that exist are never overwritten:
 
 ```bash
-framecraft skills install --dest my-project/skills
+reelforge skills install --dest my-project/skills
 ```
 
 ## Zero to publish in 8 steps
@@ -137,10 +137,10 @@ framecraft skills install --dest my-project/skills
 One command runs all eight. Each step says what you do and what you can check.
 
 ```bash
-framecraft autopilot examples/brief.json --out out/orbit
-framecraft autopilot examples/brief.json --ab --out out/orbit
-framecraft autopilot --template "How rivers bend" --out out/rivers
-framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
+reelforge autopilot examples/brief.json --out out/orbit
+reelforge autopilot examples/brief.json --ab --out out/orbit
+reelforge autopilot --template "How rivers bend" --out out/rivers
+reelforge autopilot --topic "How rivers bend" --out out/rivers-plan
 ```
 
 `--topic` asks a language model for a storyboard about your subject, see [From a subject to a film](#from-a-subject-to-a-film).
@@ -158,7 +158,7 @@ framecraft autopilot --topic "How rivers bend" --out out/rivers-plan
 
 **What you approve is what is sent.** `--approve-publish` makes nothing: it sends the `film_A.mp4` that is on HOLD (`--variant B` for the other one). Its SHA-256 has to be the one that the gates wrote into `report.json`, and `provenance.json`, the brief and the rules have to be the same as in that run. Otherwise nothing is sent and the run ends with `APPROVAL_STALE`: run again without the option, watch the film, approve it. The result is in `publish_report_A.json`; `report.json` stays on HOLD.
 
-**Running again.** While nothing that goes into them has changed, the sound master and the film are kept (`reused` in the report). Changed files, texts, font, encoder option, FFmpeg or FrameCraft version make them again. The gates always look again.
+**Running again.** While nothing that goes into them has changed, the sound master and the film are kept (`reused` in the report). Changed files, texts, font, encoder option, FFmpeg or ReelForge version make them again. The gates always look again.
 
 **One platform that refuses the film does not stop the others.** A film of 75 s is too long for YouTube Shorts: the run still ends with HOLD, names that platform and its reason, and `--approve-publish` sends to the others. Once the others are done, the approval ends with `PUBLISH_BLOCKED` and exit code 1, because one platform got nothing; take it out of `platforms` to avoid that. When every platform refuses, there is nothing to approve. Unclear rights always stop all of them.
 
@@ -166,7 +166,7 @@ Exit codes: 0 for HOLD or PASS, 2 for WAITING, 1 for FAIL. Any stage that does n
 
 Fields of a shot that are not in the example: `engine`, `start` and `end` (keyframes), `source` (a finished clip), `camera` (`moving` or `locked`), `job` (other job fields such as `width` or `num_frames`), `estimate_s`. Files are a path, or an object with `path`, `sha256`, `in_s` (start inside a clip) and `asset_id`.
 
-What you know about the rights of your files goes into the brief. The ids are the `asset_id` you gave, or the shot id, `<shot id>-start`, `<shot id>-end`, `audio` and `voice-<segment id>`. FrameCraft records what you declare; it does not check a licence.
+What you know about the rights of your files goes into the brief. The ids are the `asset_id` you gave, or the shot id, `<shot id>-start`, `<shot id>-end`, `audio` and `voice-<segment id>`. ReelForge records what you declare; it does not check a licence.
 
 ```json
 "assets": [{"asset_id": "shot-02", "license_id": "CC-BY-4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/", "creator": "...", "source_url": "...", "commercial_use": "allowed", "attribution": "..."}]
@@ -178,12 +178,12 @@ New in v1.2.0. `--topic` needs an OpenAI-compatible server: OpenAI, OpenRouter, 
 
 | Variable | Meaning |
 |---|---|
-| `FRAMECRAFT_LLM_BASE_URL` | Address ending in `/v1`, for example `http://127.0.0.1:11434/v1` for Ollama. Another machine needs https |
-| `FRAMECRAFT_LLM_MODEL` | Model name on that server |
-| `FRAMECRAFT_LLM_API_KEY` | Not needed for a server on this machine |
+| `REELFORGE_LLM_BASE_URL` | Address ending in `/v1`, for example `http://127.0.0.1:11434/v1` for Ollama. Another machine needs https |
+| `REELFORGE_LLM_MODEL` | Model name on that server |
+| `REELFORGE_LLM_API_KEY` | Not needed for a server on this machine |
 | `PEXELS_API_KEY`, `PIXABAY_API_KEY` | Optional, for stock footage. One is enough; Pexels is asked first |
 
-- **Plan.** The model writes title, hooks, shots, cards, narration and search words. FrameCraft reads them into a fixed form, checks them and writes `brief.json`; files, rights, engines and publishing cannot come from the model. An answer that cannot be used is sent back once. After that the run stops with `LLM_BAD_JSON` or `LLM_BAD_PLAN`; other codes are `LLM_NOT_CONFIGURED` and `LLM_REQUEST_FAILED`. It never falls back to the sample storyboard.
+- **Plan.** The model writes title, hooks, shots, cards, narration and search words. ReelForge reads them into a fixed form, checks them and writes `brief.json`; files, rights, engines and publishing cannot come from the model. An answer that cannot be used is sent back once. After that the run stops with `LLM_BAD_JSON` or `LLM_BAD_PLAN`; other codes are `LLM_NOT_CONFIGURED` and `LLM_REQUEST_FAILED`. It never falls back to the sample storyboard.
 - **What you see.** With a stock key the shots are searched footage. Without one they are drawn effects under the texts of the model, not pictures of your subject. Narration is used when a voice for the language is set up.
 - **Check it.** A model gets facts wrong. Read `brief.json`, correct it, then run that file. `--topic` refuses `--approve-publish`, and refuses a folder that already holds a `brief.json`.
 
@@ -208,9 +208,9 @@ New in v1.2.0. Add `voiceover` to the brief; a brief without it gives the same f
 ```
 
 - **Time.** A segment speaks inside its shot, or between `start_s` and `end_s`. A segment on `hook-a` or `hook-b` belongs to that film only, so A and B have their own `voiceover_A.wav`, `words_A.json` and `master_A.wav`. Speech that does not fit stops the run before any shot is rendered; it is never cut.
-- **Voice.** `provider`: `prerecorded` (your file in `audio_path`), `external` (your command), `kokoro`, `silent` (a placeholder), `breezyvoice`, or `auto`: the first of your file, your command, `kokoro` and `breezyvoice` that is set up. The package contains no speech model. `external` runs the JSON list in `FRAMECRAFT_TTS_COMMAND`, for example `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`, without a shell. `kokoro` runs in a Python environment of its own, named in `FRAMECRAFT_KOKORO_PYTHON`. Both can stand in `voice.json` in the state folder instead, as `tts_command` and `kokoro_python`; never in a brief. A configured voice also runs without `--submit`.
-- **A voice without settings.** New in v1.6.0. `framecraft voice install` lists sources, sizes and licences and downloads about 570 MB after you agree. BreezyVoice then speaks Mandarin and English on the processor. The default voice, `female_tw`, is synthetic; it was chosen by two measurements, wrong characters and an accent classifier. **Nobody has listened to it yet**, and the classifier and the tuning of the voice both used Common Voice, so they are not fully independent. Speaking took 6.2 to 7.8 times the length of the sound on a fully loaded computer; an idle one was not measured. Numbers and samples, in Chinese: [docs/VOICE.md](docs/VOICE.md).
-- **No script?** New in v1.6.0. `framecraft transcribe talk.mp4 --out talk` writes `words.json` and `.srt` from a recording, with faster-whisper. It is what the machine heard, so correct it before you publish. It refuses a folder that already holds a `words.json` or `words.srt`. Measured on 100 clips of Taiwan Mandarin: 11.9% wrong characters with `small`, 6.6% with `breeze-asr-25`.
+- **Voice.** `provider`: `prerecorded` (your file in `audio_path`), `external` (your command), `kokoro`, `silent` (a placeholder), `breezyvoice`, or `auto`: the first of your file, your command, `kokoro` and `breezyvoice` that is set up. The package contains no speech model. `external` runs the JSON list in `REELFORGE_TTS_COMMAND`, for example `["my-tts", "--text={text}", "--voice={voice}", "--speed={speed}", "{out_wav}"]`, without a shell. `kokoro` runs in a Python environment of its own, named in `REELFORGE_KOKORO_PYTHON`. Both can stand in `voice.json` in the state folder instead, as `tts_command` and `kokoro_python`; never in a brief. A configured voice also runs without `--submit`.
+- **A voice without settings.** New in v1.6.0. `reelforge voice install` lists sources, sizes and licences and downloads about 570 MB after you agree. BreezyVoice then speaks Mandarin and English on the processor. The default voice, `female_tw`, is synthetic; it was chosen by two measurements, wrong characters and an accent classifier. **Nobody has listened to it yet**, and the classifier and the tuning of the voice both used Common Voice, so they are not fully independent. Speaking took 6.2 to 7.8 times the length of the sound on a fully loaded computer; an idle one was not measured. Numbers and samples, in Chinese: [docs/VOICE.md](docs/VOICE.md).
+- **No script?** New in v1.6.0. `reelforge transcribe talk.mp4 --out talk` writes `words.json` and `.srt` from a recording, with faster-whisper. It is what the machine heard, so correct it before you publish. It refuses a folder that already holds a `words.json` or `words.srt`. Measured on 100 clips of Taiwan Mandarin: 11.9% wrong characters with `small`, 6.6% with `breeze-asr-25`.
 - **Captions.** Viewers always read your script. Speech recognition only supplies the times: `pip install faster-whisper` (optional, on the CPU, downloads a model on first use). Without it the times are estimated and `words.json` says `script_estimated`. To correct times by hand, edit `words_A.json`, set `timing_source` to `manual` and run again.
 - **Look.** The spoken word gets `highlight_color`, the others `color`; both have to reach WCAG 4.5 on the encoded film. `"captions": {"position": "center"}` moves the captions, for example when shots have a `card` at the bottom. `"captions": null` leaves the picture clean. `.srt` and `.ass` files are written in any case.
 - **Sound.** Your `audio`, or the placeholder score, becomes the music under the voice and steps back while somebody speaks (FFmpeg `sidechaincompress`; `ducking` has `bed_db`, `threshold_db`, `ratio`, `attack_ms`, `release_ms`). The master is set to -14 LUFS and at most -2 dBTP. The report gives the measured reduction as `ducked_db`.
@@ -219,8 +219,8 @@ New in v1.2.0. Add `voiceover` to the brief; a brief without it gives the same f
 Without a brief:
 
 ```bash
-framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json
-framecraft subtitles words.json --out subtitles --size 1080x1920
+reelforge assemble timeline.json --out film.mp4 --voice voice.wav --words words.json
+reelforge subtitles words.json --out subtitles --size 1080x1920
 ```
 
 ## Creator look
@@ -228,10 +228,10 @@ framecraft subtitles words.json --out subtitles --size 1080x1920
 New in v1.4.0. Every field is optional; a brief without them gives the same film and keeps its finished clips.
 
 ```bash
-framecraft assemble timeline.json --out film.mp4 --voice voice.wav --words words.json --caption-style bold_pop
-framecraft hooks examples/brief.json --axes axes.json --out variants
-framecraft hook-gate film.mp4 --timeline film.timeline.json
-framecraft compose split talk.mp4 chart.png --out half.mp4 --seconds 3
+reelforge assemble timeline.json --out film.mp4 --voice voice.wav --words words.json --caption-style bold_pop
+reelforge hooks examples/brief.json --axes axes.json --out variants
+reelforge hook-gate film.mp4 --timeline film.timeline.json
+reelforge compose split talk.mp4 chart.png --out half.mp4 --seconds 3
 ```
 
 - **Captions.** `"captions": {"preset": "bold_pop"}`: a hard outline (`backing: "outline"`), and the spoken word grows for a moment (`word_motion: "pop"`). `second_line` of a voice segment adds a second language that stands still. Every frame of the encoded film has to reach WCAG 4.5, also while a word is large.
@@ -246,11 +246,11 @@ framecraft compose split talk.mp4 chart.png --out half.mp4 --seconds 3
 New in v1.3.0. Everything here runs offline on the CPU, except posting.
 
 ```bash
-framecraft clip talk.mp4 --out clips --count 3 --seconds 30 --words words.json
-framecraft reframe clips/clip_01.mp4 --out vertical.mp4
-framecraft beatsync music.mp3 --out beats.json --brief brief.json --brief-out brief-synced.json
-framecraft covers vertical.mp4 --out covers --title "How light bends"
-framecraft analytics studio.csv --variant A=VIDEO_ID --variant B=VIDEO_ID --out numbers
+reelforge clip talk.mp4 --out clips --count 3 --seconds 30 --words words.json
+reelforge reframe clips/clip_01.mp4 --out vertical.mp4
+reelforge beatsync music.mp3 --out beats.json --brief brief.json --brief-out brief-synced.json
+reelforge covers vertical.mp4 --out covers --title "How light bends"
+reelforge analytics studio.csv --variant A=VIDEO_ID --variant B=VIDEO_ID --out numbers
 ```
 
 - **`clip`** scores every half second by loudness, rate of speech, keywords and shot changes, and cuts out the best parts that do not overlap. `clips_report.json` has `start_s`, `end_s`, `score`, `reason` and `out_path`. Without `--words` only sound and picture count. `--keywords` replaces the built-in list. The score ranks parts of one film; it does not know what is said.
@@ -266,9 +266,9 @@ None of these tools predicts views.
 New in v1.4.1. Offline, on the CPU, without another package.
 
 ```bash
-framecraft trim-silence talk.mp4 --out talk --words words.json
-framecraft export talk/timeline.json --out for-editor --voice talk/audio.wav --words talk/words.json
-framecraft export out/film/film_A.timeline.json --out for-editor
+reelforge trim-silence talk.mp4 --out talk --words words.json
+reelforge export talk/timeline.json --out for-editor --voice talk/audio.wav --words talk/words.json
+reelforge export out/film/film_A.timeline.json --out for-editor
 ```
 
 - **`trim-silence`** finds pauses by loudness (`--threshold-db`, `--min-silence`, `--pad`). One list of kept frames cuts the picture, the sound and `words.json`, so captions stay on the word. A word is never cut, even where it is quieter than the threshold; it only moves. `timeline.json` makes the same cuts on the untouched film, for `assemble` and `export`. It hears loudness, not speech: loud noise counts as sound, a soft voice needs a lower threshold.
@@ -281,7 +281,7 @@ framecraft export out/film/film_A.timeline.json --out for-editor
 New in v1.5.0. A page on this machine, from the standard library, with nothing to build.
 
 ```bash
-framecraft studio --root out
+reelforge studio --root out
 ```
 
 Open the address that the terminal shows. A project is a folder with a `brief.json` inside `--root`, such as the `--out` folder of `autopilot`.
@@ -289,7 +289,7 @@ Open the address that the terminal shows. A project is a folder with a `brief.js
 - **See.** Play the film, A next to B, drafts, the report of every stage, and five cover suggestions.
 - **Change.** Edit `brief.json`; it is checked before it is saved. Run the film, a draft or the covers again. One run at a time, the others wait, and each can be cancelled. There is no timeline editor.
 - **It cannot publish.** For a film on HOLD it shows the command, and you type it in a terminal. When `brief.json` has changed since that film was made, the command is gone until you run the film again.
-- **It sends no cloud or GPU shots, but a run is not always free.** Runs leave out `--submit`, so shots of those engines wait. What works without `--submit` does run: your voice command in `FRAMECRAFT_TTS_COMMAND` or a source plugin. If that is a paid service, running again can cost money.
+- **It sends no cloud or GPU shots, but a run is not always free.** Runs leave out `--submit`, so shots of those engines wait. What works without `--submit` does run: your voice command in `REELFORGE_TTS_COMMAND` or a source plugin. If that is a paid service, running again can cost money.
 - **Who can reach it.** Only `127.0.0.1` is served, and there is no option to change that. `Host`, `Origin` and a token are checked. The token is new with every start and is part of the address: do not pass it on. After a reload of the page, open the address again. From a container it cannot be reached.
 
 ## Clean up old files
@@ -297,8 +297,8 @@ Open the address that the terminal shows. A project is a folder with a `brief.js
 New in v1.6.0.
 
 ```bash
-framecraft clean out                                    # only lists: category, size, path
-framecraft clean out --days 7 --category cache --apply  # deletes; there is no way back
+reelforge clean out                                    # only lists: category, size, path
+reelforge clean out --days 7 --category cache --apply  # deletes; there is no way back
 ```
 
 `out` is an output folder of `autopilot`, or the folder that holds several. Without `--days` only files of 30 days and more are listed.
@@ -317,27 +317,27 @@ Everything else stays: `film_A.mp4` and `film_B.mp4` always, also when a gate fa
 New in v1.5.0.
 
 ```bash
-framecraft autopilot brief.json --draft --out out/film
-framecraft autopilot brief.json --encoder auto --out out/film
+reelforge autopilot brief.json --draft --out out/film
+reelforge autopilot brief.json --encoder auto --out out/film
 ```
 
-- **`--draft`** makes `draft_A.mp4` with a short side of 540 from the finished shots at full size, so no shot is rendered or paid for twice. No gate looks at it. It has its own `draft_report.json`, is not in `provenance.json`, and `framecraft publish` refuses it under any name.
-- **`--encoder auto`** uses a hardware encoder for the last step. A draft does so by itself; the film stays with `libx264` unless you ask. The encoder first has to bring back 12 frames of colour bars at the size of the film: right count, `yuv420p`, BT.709, right colours. A pass is kept for seven days. `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_videotoolbox` and `h264_vaapi` (`FRAMECRAFT_VAAPI_DEVICE`) are tried.
+- **`--draft`** makes `draft_A.mp4` with a short side of 540 from the finished shots at full size, so no shot is rendered or paid for twice. No gate looks at it. It has its own `draft_report.json`, is not in `provenance.json`, and `reelforge publish` refuses it under any name.
+- **`--encoder auto`** uses a hardware encoder for the last step. A draft does so by itself; the film stays with `libx264` unless you ask. The encoder first has to bring back 12 frames of colour bars at the size of the film: right count, `yuv420p`, BT.709, right colours. A pass is kept for seven days. `h264_nvenc`, `h264_qsv`, `h264_amf`, `h264_videotoolbox` and `h264_vaapi` (`REELFORGE_VAAPI_DEVICE`) are tried.
 - **When the test fails or takes longer than 20 s**, when the encoder ends with an error or leaves a file that cannot be read, or when a gate fails the film, `libx264` makes it. `encoder_used` and `fallback_reason` in the report say so. A source clip that cannot be decoded is an error with any encoder. Not covered: an encoder that passes the test and then hangs in the middle of a film; cancel that run and use `--encoder libx264`. Which hardware this ran on: [docs/TESTED.md](docs/TESTED.md#tested-hardware).
 
 ## Publishing
 
 ```bash
-framecraft publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_reels --meta meta.json --dry-run
-framecraft publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_reels --meta meta.json --approve-publish
+reelforge publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_reels --meta meta.json --dry-run
+reelforge publish --video film.mp4 --platforms youtube_shorts,tiktok,instagram_reels --meta meta.json --approve-publish
 ```
 
 | Platform | Profile | When approved | Environment variables |
 |---|---|---|---|
-| `youtube_shorts` | 60 s, 9:16 | YouTube Data API v3 | `FRAMECRAFT_YOUTUBE_TOKEN`, or `YOUTUBE_REFRESH_TOKEN` with `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` |
-| `tiktok` | 600 s, 9:16 | Content Posting API v2, inbox draft or direct post | `FRAMECRAFT_TIKTOK_TOKEN` |
-| `instagram_reels` | 3 to 90 s, 9:16 | Instagram Graph API, always public | `FRAMECRAFT_INSTAGRAM_TOKEN`, `FRAMECRAFT_INSTAGRAM_USER_ID` |
-| `x_video` | 140 s, 9:16 | X API v2, always public | `FRAMECRAFT_X_TOKEN` |
+| `youtube_shorts` | 60 s, 9:16 | YouTube Data API v3 | `REELFORGE_YOUTUBE_TOKEN`, or `YOUTUBE_REFRESH_TOKEN` with `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` |
+| `tiktok` | 600 s, 9:16 | Content Posting API v2, inbox draft or direct post | `REELFORGE_TIKTOK_TOKEN` |
+| `instagram_reels` | 3 to 90 s, 9:16 | Instagram Graph API, always public | `REELFORGE_INSTAGRAM_TOKEN`, `REELFORGE_INSTAGRAM_USER_ID` |
+| `x_video` | 140 s, 9:16 | X API v2, always public | `REELFORGE_X_TOKEN` |
 | `bilibili` | 600 s, 9:16 | Package for upload by hand | none |
 | `xiaohongshu_douyin` | 300 s, 9:16 | Package for upload by hand | none |
 
@@ -355,10 +355,10 @@ Fields of `meta.json`:
 | `made_with_ai`, `made_for_kids`, `paid_partnership`, `own_brand` | true, then false | Disclosures. Set them to what is true for your film |
 
 - Nothing is sent without `--approve-publish`, a token, passed checks and cleared rights. Without a token you still get the package. A film that did not come from `autopilot` has no `provenance.json`; sending it needs `--confirm-rights`, your word that you may publish everything in it.
-- You obtain the OAuth token yourself, from your own app on each platform. YouTube access tokens are renewed from a refresh token. The other platforms have no automatic renewal here; `framecraft doctor` says so. FrameCraft does not log in, stores no token, and has no way around a login or CAPTCHA.
-- `published` means that the platform confirmed it. TikTok processes a film after the upload: FrameCraft asks for up to five minutes and then reports `processing` with exit code 2. Run the same command again to ask; the film is not sent twice.
+- You obtain the OAuth token yourself, from your own app on each platform. YouTube access tokens are renewed from a refresh token. The other platforms have no automatic renewal here; `reelforge doctor` says so. ReelForge does not log in, stores no token, and has no way around a login or CAPTCHA.
+- `published` means that the platform confirmed it. TikTok processes a film after the upload: ReelForge asks for up to five minutes and then reports `processing` with exit code 2. Run the same command again to ask; the film is not sent twice.
 - Platforms may limit new apps: TikTok allows only private posts before its audit, and Google may lock uploads of unverified projects to private.
-- Receipts in `~/.framecraft/receipts.json` stop a second post from any folder, also of a new encode of the same brief and variant, and when two runs start at once. `--force-republish` goes past them. Name your accounts in `FRAMECRAFT_YOUTUBE_ACCOUNT`, `FRAMECRAFT_TIKTOK_ACCOUNT` or `FRAMECRAFT_X_ACCOUNT` if you use more than one. Status `unknown` means the connection broke after the last request: check the account first.
+- Receipts in `~/.reelforge/receipts.json` stop a second post from any folder, also of a new encode of the same brief and variant, and when two runs start at once. `--force-republish` goes past them. Name your accounts in `REELFORGE_YOUTUBE_ACCOUNT`, `REELFORGE_TIKTOK_ACCOUNT` or `REELFORGE_X_ACCOUNT` if you use more than one. Status `unknown` means the connection broke after the last request: check the account first.
 - **The four API flows are tested against fake servers built from the official documents. They have not been used with a live account yet.** Start with a private or draft post.
 
 ### Postiz
@@ -371,35 +371,35 @@ Fields of `meta.json`:
 ```
 
 ```bash
-framecraft publish --video film.mp4 --platforms postiz --meta meta.json --approve-publish
+reelforge publish --video film.mp4 --platforms postiz --meta meta.json --approve-publish
 ```
 
 `"mode": "draft"` leaves a draft in Postiz. `direct` schedules, or posts at once without `schedule_at`. The status is `processing` until Postiz reports the post; run the same command again to ask. It is not part of `--platforms all`, and a film sent directly to an account is not recognised when Postiz sends it to the same account. Tested with a fake server only.
 
 ## AI agents over MCP
 
-`framecraft mcp` lets Claude Desktop, Cursor, T3 Code and other MCP clients prepare and check a film. **There is no tool that publishes.** An agent stops at the finished package; a person watches the film and sends it from a terminal.
+`reelforge mcp` lets Claude Desktop, Cursor, T3 Code and other MCP clients prepare and check a film. **There is no tool that publishes.** An agent stops at the finished package; a person watches the film and sends it from a terminal.
 
 ```bash
-framecraft mcp --root /path/to/your/films
+reelforge mcp --root /path/to/your/films
 ```
 
 | Tool | What it does |
 |---|---|
-| `framecraft_doctor` | Checks the installation, FFmpeg and plugins |
-| `framecraft_plan_brief` | Checks a `brief.json`, or starts one with `template`. Renders nothing; the result is HOLD or FAIL |
-| `framecraft_assemble` | Joins the clips of a timeline, or makes the offline demo |
-| `framecraft_audit_qa` | Frozen background, contrast of three layers, length of sound and picture, structure |
-| `framecraft_export_subtitles` | `.srt` and `.ass` from a `words.json` |
-| `framecraft_prepare_publish_pack` | Upload package and rights audit, always a dry run |
+| `reelforge_doctor` | Checks the installation, FFmpeg and plugins |
+| `reelforge_plan_brief` | Checks a `brief.json`, or starts one with `template`. Renders nothing; the result is HOLD or FAIL |
+| `reelforge_assemble` | Joins the clips of a timeline, or makes the offline demo |
+| `reelforge_audit_qa` | Frozen background, contrast of three layers, length of sound and picture, structure |
+| `reelforge_export_subtitles` | `.srt` and `.ass` from a `words.json` |
+| `reelforge_prepare_publish_pack` | Upload package and rights audit, always a dry run |
 
 The client starts the server itself. Claude Desktop reads this from `claude_desktop_config.json`, Cursor from `.cursor/mcp.json`:
 
 ```json
-{"mcpServers": {"framecraft": {"command": "framecraft", "args": ["mcp", "--root", "/path/to/your/films"]}}}
+{"mcpServers": {"reelforge": {"command": "reelforge", "args": ["mcp", "--root", "/path/to/your/films"]}}}
 ```
 
-In T3 Code add an MCP server named `framecraft` with the command `framecraft` and the arguments `mcp`, `--root` and your folder. If the client does not find `framecraft`, give the full path of the program; from the container use `docker` with the arguments of the last example below.
+In T3 Code add an MCP server named `reelforge` with the command `reelforge` and the arguments `mcp`, `--root` and your folder. If the client does not find `reelforge`, give the full path of the program; from the container use `docker` with the arguments of the last example below.
 
 - **One folder.** Every path has to lie inside `--root`, also the paths inside a timeline or brief, after links are followed. Anything else gets error `-32010`, `PATH_OUTSIDE_ROOT`. Results go to a new or empty folder, so nothing is overwritten.
 - **Errors.** `-32700`, `-32600`, `-32601` and `-32602` as in JSON-RPC. A tool that could not do its work answers with `isError` and `TOOL_FAILED`.
@@ -407,23 +407,23 @@ In T3 Code add an MCP server named `framecraft` with the command `framecraft` an
 
 ## Docker and Colab
 
-[Open the notebook in Colab](https://colab.research.google.com/github/always7895/framecraft/blob/main/notebooks/framecraft_colab.ipynb): it installs FrameCraft from GitHub, runs `doctor` and the demo, and shows the film. No GPU, key or Drive.
+[Open the notebook in Colab](https://colab.research.google.com/github/always7895/reelforge/blob/main/notebooks/reelforge_colab.ipynb): it installs ReelForge from GitHub, runs `doctor` and the demo, and shows the film. No GPU, key or Drive.
 
 The image is CPU only and holds Python, FFmpeg and this package. No browser, so no `threejs`; no speech engine.
 
 ```bash
-docker build -t framecraft .
-docker run --rm framecraft doctor
-docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft autopilot --demo --out out/demo
-docker run --rm -i -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft mcp --root /work
+docker build -t reelforge .
+docker run --rm reelforge doctor
+docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" reelforge autopilot --demo --out out/demo
+docker run --rm -i -v "$PWD:/work" --user "$(id -u):$(id -g)" reelforge mcp --root /work
 ```
 
-For Chinese, Japanese or Korean text put a font into the mounted folder and add `-e FRAMECRAFT_FONT=/work/your-font.ttc`.
+For Chinese, Japanese or Korean text put a font into the mounted folder and add `-e REELFORGE_FONT=/work/your-font.ttc`.
 
 **Little memory.** `autopilot`, `assemble` and `doctor` take `--memory-profile auto`, `standard` or `low`. `auto` looks at the physical memory and at the cgroup v2 limit of the container and takes `low` at 6 GiB or less. `low` makes films and gates one after the other, gives FFmpeg two threads and a short lookahead, and runs speech recognition in a process that ends. The film keeps its size, 1080x1920 by default; it only takes longer.
 
 ```bash
-docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(id -g)" framecraft autopilot brief.json --ab --out out/film
+docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(id -g)" reelforge autopilot brief.json --ab --out out/film
 ```
 
 ## Backends
@@ -433,8 +433,8 @@ docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(
 | `flow` | cloud | no | Checks spacing, mutex, frame hashes and credits, then sends once through your `FlowTransport` | A `FlowTransport`; Flow has no public API |
 | `colab` | cloud | no | Writes a filled-in `.ipynb`; upload to Drive, Run all | A Google account |
 | `fal_video` | cloud | no | Asks for the price, writes the request to a ledger, sends it once, fetches the clip | `FAL_KEY` and a budget, `--max-usd` |
-| `swarmui` | cloud or local | depends | Opens a SwarmUI session and calls `/API/GenerateText2Image` or `/API/GenerateVideo` via `net_guard` | `FRAMECRAFT_SWARMUI_URL` |
-| `http_job` | cloud | no | Generic async Submit+Poll for Modal / Replicate / fal / RunPod with mandatory `--max-usd` lock (default `0.0`) | `FRAMECRAFT_HTTP_JOB_SUBMIT_URL`, `--max-usd` |
+| `swarmui` | cloud or local | depends | Opens a SwarmUI session and calls `/API/GenerateText2Image` or `/API/GenerateVideo` via `net_guard` | `REELFORGE_SWARMUI_URL` |
+| `http_job` | cloud | no | Generic async Submit+Poll for Modal / Replicate / fal / RunPod with mandatory `--max-usd` lock (default `0.0`) | `REELFORGE_HTTP_JOB_SUBMIT_URL`, `--max-usd` |
 | `comfy_remote` | cloud or own server | no | Uploads frames, runs the workflow, downloads PNG frames, encodes | An https endpoint |
 | `comfy_local` | this machine | yes | Same, and refuses to queue behind other people's jobs | A running ComfyUI with models |
 | `custom` | cloud or this machine | depends | Asks the server for missing nodes, then runs any workflow you exported from ComfyUI | A ComfyUI and an API export |
@@ -447,10 +447,10 @@ docker run --rm --memory=3g --memory-swap=3g -v "$PWD:/work" --user "$(id -u):$(
 | `local_llm_router` | this machine | optional | Script drafts and copy pre-checks on llama.cpp, Ollama or vLLM | A running server |
 
 ```bash
-framecraft backends                            # what is ready here
-framecraft plan blender_local examples/job_scene3d.json
-framecraft copy commercial_brand --text "copy to check"
-framecraft structure --matrix examples/hook_axes.json
+reelforge backends                            # what is ready here
+reelforge plan blender_local examples/job_scene3d.json
+reelforge copy commercial_brand --text "copy to check"
+reelforge structure --matrix examples/hook_axes.json
 ```
 
 - `plan` is offline and free, and reports every problem at once. Only `submit` renders or spends credits.
@@ -459,10 +459,10 @@ framecraft structure --matrix examples/hook_axes.json
 - `custom` runs any ComfyUI workflow. `params.workflow` names the file from "Export (API)", `params.bind` says which inputs receive `prompt`, `seed`, `width`, `height`, `frames`, `image` and so on, as `"<node id>.inputs.<field>"`. Wrong nodes, fields and types are found by `plan`; missing node types are found with `/object_info` before anything is sent. A changed workflow or binding renders again. `params.rights` with `"nc_restricted": true` blocks a commercial film. Fields and two sample workflows: [examples/comfy_workflows](examples/comfy_workflows/README.md).
 - New in v1.6.0: `comfy_remote`, `comfy_local` and `custom` note each run in `clips/<shot>.comfy.json` before it is sent. After a timeout or a crash the next run fetches that result instead of sending the shot again. When nobody can tell whether it arrived, the run stops, and `--force-resend SHOT` sends it again. Tested with a fake server only.
 - `fal_video` is described [below](#falai-text-to-video).
-- Rule presets: `general_creative`, `commercial_brand`, `short_drama`, `documentary`, `tech_explainer`, in `framecraft/qa/rules/presets/`. Copy one to start your own.
+- Rule presets: `general_creative`, `commercial_brand`, `short_drama`, `documentary`, `tech_explainer`, in `reelforge/qa/rules/presets/`. Copy one to start your own.
 - Flow defaults (`FlowPolicy`, adjustable) were observed on one account and are not a vendor promise.
-- Autopilot asks each engine for a length and frame rate it can deliver, from `framecraft/backends/registry.py`, and converts the result.
-- Extras: `ffmpeg`, `render`, `manim`, `diffusers`, for example `framecraft-studio[render,manim]` in the command above. To work on FrameCraft itself, clone it and run `pip install -e ".[dev,render,ffmpeg]"`.
+- Autopilot asks each engine for a length and frame rate it can deliver, from `reelforge/backends/registry.py`, and converts the result.
+- Extras: `ffmpeg`, `render`, `manim`, `diffusers`, for example `reelforge[render,manim]` in the command above. To work on ReelForge itself, clone it and run `pip install -e ".[dev,render,ffmpeg]"`.
 
 ### fal.ai, text to video
 
@@ -474,7 +474,7 @@ New in v1.5.0, text to video only. **It costs dollars, and it was never used wit
 ```
 
 ```bash
-framecraft autopilot brief.json --out out/film --submit --max-usd 3
+reelforge autopilot brief.json --out out/film --submit --max-usd 3
 ```
 
 `model` is a text-to-video endpoint of fal.ai, `input` what its page lists besides the prompt. A model without a `duration` needs `"seconds"`, the length of its clip. `engine: "auto"` never chooses it. The licence of the clip depends on the model: declare it in `assets`.
@@ -488,27 +488,27 @@ framecraft autopilot brief.json --out out/film --submit --max-usd 3
 A package can add engines, voices, platforms, clip sources and export formats with entry points in its `pyproject.toml`. Nothing has to be registered by hand.
 
 ```toml
-[project.entry-points."framecraft.backends"]
-my-engine = "my_package:ENGINE"      # Backend("", MyBackend, "cloud", "MY_KEY") from framecraft.backends.registry
-[project.entry-points."framecraft.tts"]
+[project.entry-points."reelforge.backends"]
+my-engine = "my_package:ENGINE"      # Backend("", MyBackend, "cloud", "MY_KEY") from reelforge.backends.registry
+[project.entry-points."reelforge.tts"]
 my-voice = "my_package:MyVoice"      # a TTSProvider class
-[project.entry-points."framecraft.publishers"]
+[project.entry-points."reelforge.publishers"]
 my-platform = "my_package:MyPlatform"  # a SocialPublisher class
-[project.entry-points."framecraft.sources"]
+[project.entry-points."reelforge.sources"]
 my-clips = "my_package:MyClips"      # a MediaSource class, for shots with "fetch"
-[project.entry-points."framecraft.exporters"]
-my-format = "my_package:MyFormat"    # an Exporter class, for framecraft export --to my-format
+[project.entry-points."reelforge.exporters"]
+my-format = "my_package:MyFormat"    # an Exporter class, for reelforge export --to my-format
 ```
 
-The name has to equal the `name` of the class. A plugin never replaces something that exists: a name that is taken, or used by two packages, is left out. `framecraft doctor` lists every plugin with its package and the reason when it is not used. `--platforms all` includes platforms of plugins. Plugins run with your rights, so install only what you trust.
+The name has to equal the `name` of the class. A plugin never replaces something that exists: a name that is taken, or used by two packages, is left out. `reelforge doctor` lists every plugin with its package and the reason when it is not used. `--platforms all` includes platforms of plugins. Plugins run with your rights, so install only what you trust.
 
-**A source plugin never clears a clip.** If it says that commercial use is allowed, FrameCraft records `unknown`, and a commercial film stops with `RIGHTS_BLOCKED` until you declare the clip in `assets` yourself. `forbidden` is never lifted. Interfaces, and the rules for `yt-dlp` and CapCut plugins: [docs/PLUGINS.md](docs/PLUGINS.md).
+**A source plugin never clears a clip.** If it says that commercial use is allowed, ReelForge records `unknown`, and a commercial film stops with `RIGHTS_BLOCKED` until you declare the clip in `assets` yourself. `forbidden` is never lifted. Interfaces, and the rules for `yt-dlp` and CapCut plugins: [docs/PLUGINS.md](docs/PLUGINS.md).
 
 ## Compared with other projects
 
-These projects are strong at what they were built for, and FrameCraft runs several of them. Full table and sources: [docs/COMPARISON.md](docs/COMPARISON.md).
+These projects are strong at what they were built for, and ReelForge runs several of them. Full table and sources: [docs/COMPARISON.md](docs/COMPARISON.md).
 
-| Project | Best at | Pick FrameCraft when you also need |
+| Project | Best at | Pick ReelForge when you also need |
 |---|---|---|
 | ComfyUI | Widest choice of models, visual node graphs | One plan over cloud, local and code engines, and gates on the finished film |
 | Remotion | Video as React components, precise layout | Generated footage in the same film, measured contrast and sound |
@@ -517,30 +517,56 @@ These projects are strong at what they were built for, and FrameCraft runs sever
 | Manim | Mathematical animation | Manim scenes as shots of a larger film |
 | Three.js | Real-time 3D in the browser | Deterministic frames, sound and packaging |
 
-FrameCraft has no graphical editor (`framecraft studio` is a viewer), no speech model in the package and a much smaller community.
+ReelForge has no graphical editor (`reelforge studio` is a viewer), no speech model in the package and a much smaller community.
+
+## v3.0.0: Dynamic VRAM, Open-Source Auto-Editor, Studio SDK & Harness Setup
+
+```bash
+reelforge init --out ~/.reelforge/profile.json
+reelforge harness setup --root ./out --targets claude,codex,cursor,antigravity,pi
+reelforge trim-silence talk.mp4 --out talk --threshold-db auto
+reelforge reframe talk/film.mp4 --out vertical.mp4 --layout auto
+reelforge broll talk/timeline.json --broll-dir broll/ --out talk/timeline_broll.json
+```
+
+```python
+from reelforge import Studio
+
+studio = Studio.auto("out")
+report = studio.autocut("talk.mp4", count=3, seconds=30, vertical=True, layout="auto")
+```
+
+- **Dynamic Local VRAM Handoff (`reelforge/vram.py`)**: On single-GPU workstations, ReelForge automatically unloads idle ComfyUI models via `POST /free` and confirms VRAM release via `nvidia-smi` before switching to a local GPU LLM, Diffusers, or Blender, while strictly honoring `--no-local-gpu` / `REELFORGE_DISABLE_LOCAL_GPU=1` and `CUDA_VISIBLE_DEVICES`. Active ComfyUI queues are never interrupted.
+- **Five Curated Open-Source Auto-Editing Upgrades (100% offline CPU)**:
+  - **Bundled MIT YuNet ONNX + Active-Speaker Reframe**: Works on OpenCV 4 & 5 without external downloads; uses analytic critically-damped 2nd-order spring smoothing, mouth-ROI active-speaker tracking, and shot-level 2-speaker split (`--layout single|auto|split`).
+  - **Speech-Band Adaptive Silence Trimmer**: Per-channel 300-3400 Hz FFT bimodal noise-floor estimation clamped to `[-50, -28] dBFS` with asymmetric 80/120 ms padding and optional local Silero-VAD ONNX (`--vad silero`).
+  - **3-Tier Word-Safe Highlight Clipper**: Never splits a word; optionally invokes a local LLM (`clip --llm`) as an independent Stage-2 scorer.
+  - **Streaming HSV+Luma Scene Cuts & Peak-to-Beat Alignment**: Rejects single-frame camera flashes under a <50 MB streaming footprint, detects bar downbeats and energy drops, and aligns in-cut motion peaks to beats (`align_peaks_to_beats`) without breaking transition handles or creating same-source overlap.
+  - **0-Frame Lip-Sync Timeline B-Roll (`reelforge broll`)**: Covers long talking segments while keeping `Timeline.audio` untouched and offsetting `resumed_trim` by the exact inserted frame count.
+- **Cross-Hardware `init`, Safe `harness setup`, 3-Line `Studio` SDK & Upgraded Studio Web UI**: Auto-detects CPU-only, Apple Silicon, single-GPU, or cloud-only setups; configures MCP + skills safely (dry-run default, mandatory sandbox `--root`, `0o600` backups, JSONC/TOML 1.0 safe); and adds `/api/vram`, `/api/autocut`, and `/api/workflows` to `reelforge studio`.
 
 ## v2.2.0: Ecosystem Backends, ScreenComposer, Studio Reroll & Localization
 
-- **Ecosystem cloud & distributed backends**: `swarmui` (`SwarmUIBackend`, via `net_guard`, respecting `FRAMECRAFT_DISABLE_LOCAL_GPU=1` on local URLs while keeping remote HTTPS available) and `http_job` (`HttpJobBackend`, generic async Submit+Poll for Modal/Replicate/fal/RunPod with mandatory `--max-usd` budget lock defaulting to `0.0`, `dry_run` estimate reports, and strict token masking).
-- **Tella-style audio-preserving ScreenComposer**: `framecraft screen` streams local screen recordings on CPU into 16:9 or 9:16 studio canvases with soft gradient/blur backdrops, rounded windows + drop shadow, cubic ease-in-out boundary-clamped cursor zoom (`zoom_events`), safe-zone webcam PiP, and WCAG >= 4.5 `CardLayer` step cards, preserving original audio at `-14 LUFS` (with optional BGM sidechain ducking).
+- **Ecosystem cloud & distributed backends**: `swarmui` (`SwarmUIBackend`, via `net_guard`, respecting `REELFORGE_DISABLE_LOCAL_GPU=1` on local URLs while keeping remote HTTPS available) and `http_job` (`HttpJobBackend`, generic async Submit+Poll for Modal/Replicate/fal/RunPod with mandatory `--max-usd` budget lock defaulting to `0.0`, `dry_run` estimate reports, and strict token masking).
+- **Tella-style audio-preserving ScreenComposer**: `reelforge screen` streams local screen recordings on CPU into 16:9 or 9:16 studio canvases with soft gradient/blur backdrops, rounded windows + drop shadow, cubic ease-in-out boundary-clamped cursor zoom (`zoom_events`), safe-zone webcam PiP, and WCAG >= 4.5 `CardLayer` step cards, preserving original audio at `-14 LUFS` (with optional BGM sidechain ducking).
 - **Safe community plugin bridge templates**: `examples/plugins/` provides zero-secret Flow, Colab, Blender CLI, and ComfyUI templates documented in [docs/PLUGINS.md](docs/PLUGINS.md).
 - **Interactive Studio single-shot reroll & 12-gate benchmark**: Local-only `POST /api/reroll-shot` (updates/reruns one target shot with atomic backup while keeping sibling shots untouched and `HOLD` enforced) and `GET/POST /api/benchmark` (live 12-gate diagnostics with `forecast.status == "UNVERIFIED"`), in vanilla HTML/JS with zero CDN dependencies.
-- **Isochronous localization & lip-activity sync gate**: `framecraft localize` plans multilingual dubbing & SRT/ASS subtitles with `atempo` clamped to `[0.85, 1.25]` and `DURATION_OVERFLOW_WARN` trim advice; `framecraft lip-sync` runs pure-CPU mouth-ROI vs speech-RMS cross-correlation (`LIP_SYNC_LAG` > 180 ms, `LIP_ACTIVITY_MISMATCH`) with graceful `SKIPPED_NO_FACE` / `SKIPPED_NO_DETECTOR` fallback.
+- **Isochronous localization & lip-activity sync gate**: `reelforge localize` plans multilingual dubbing & SRT/ASS subtitles with `atempo` clamped to `[0.85, 1.25]` and `DURATION_OVERFLOW_WARN` trim advice; `reelforge lip-sync` runs pure-CPU mouth-ROI vs speech-RMS cross-correlation (`LIP_SYNC_LAG` > 180 ms, `LIP_ACTIVITY_MISMATCH`) with graceful `SKIPPED_NO_FACE` / `SKIPPED_NO_DETECTOR` fallback.
 
 ## v2.1.0: Long-form 16:9, streaming QA, 4-role ideation & honest benchmarks
 
-- **Long-form 16:9 & YouTube chapters**: `framecraft longform assemble` renders 16:9 (1080p/4K) timelines with `chapters.txt` and defaults to `youtube_longform` (`in_all = False`, up to 12 hours). `framecraft longform repurpose` strictly runs `clip` first and then `reframe` on each short clip to avoid multi-GB intermediate files.
+- **Long-form 16:9 & YouTube chapters**: `reelforge longform assemble` renders 16:9 (1080p/4K) timelines with `chapters.txt` and defaults to `youtube_longform` (`in_all = False`, up to 12 hours). `reelforge longform repurpose` strictly runs `clip` first and then `reframe` on each short clip to avoid multi-GB intermediate files.
 - **3 GB low-memory streaming & speed**: `grade.grain()` uses a cached 512x512 zero-mean high-pass tile (< 4 ms at 4K), `CardLayer._band()` uses zero-copy `broadcast_to`, `assemble()` solves all cards in a single timeline streaming pass, and QA gates (`vqa_gate`, `flash_gate`, `structure_gate`, `visual_rhythm_gate`) stream in bounded 1024-frame sliding chunks (< 80 MB peak RAM) with chunked 30 s windowed audio comparison.
 - **5 new frame-conserving transitions & honest edit helpers**: `dip_dark`, `slide_cover`, `luma_wipe`, `match_zoom`, and `glitch_cut` (single-peak smooth envelope, hard-locked delta-luma < 0.08), plus `smart_edit.snap_cuts_to_beats` and edge-only `trim_dead_edges` (never touches `camera="locked"` or mid-voiceover frames).
-- **Security & hardware isolation**: unified `net_guard` blocks cloud metadata (`169.254.169.254`), non-global IPs, and DNS rebinding across HTTP clients; `FRAMECRAFT_DISABLE_LOCAL_GPU=1` / `--no-local-gpu` skips all `local_gpu` backends (`framecraft route --no-local-gpu` and `framecraft doctor` report lock status).
-- **4-role ideation & honest benchmarks**: `framecraft ideate` (Director, Hook Strategist, Screenwriter, Shot Producer) produces validated `brief.json` (2 A/B hooks), 3+ axis `hook_axes.json`, and multi-engine prompt packs across 6 tracks (`short` 9:16 and `long` 16:9). `framecraft analyze-ref` reads local media only (`-protocol_whitelist file,pipe`, zero crawling or copying) to emit numeric structure blueprints; `framecraft benchmark` runs 12 explainable gates including `FACE_CARD_OCCLUSION` (IoU > 0.05) and opening greeting checks (`forecast.status` is always `UNVERIFIED`); `framecraft calibrate` fits channel targets via pure NumPy only when `n >= 20` posts with `>= 1000` views each are provided.
-- **MCP stays at 6 read/prepare tools**: `framecraft mcp` remains strictly 6 approval-safe tools that cannot publish.
+- **Security & hardware isolation**: unified `net_guard` blocks cloud metadata (`169.254.169.254`), non-global IPs, and DNS rebinding across HTTP clients; `REELFORGE_DISABLE_LOCAL_GPU=1` / `--no-local-gpu` skips all `local_gpu` backends (`reelforge route --no-local-gpu` and `reelforge doctor` report lock status).
+- **4-role ideation & honest benchmarks**: `reelforge ideate` (Director, Hook Strategist, Screenwriter, Shot Producer) produces validated `brief.json` (2 A/B hooks), 3+ axis `hook_axes.json`, and multi-engine prompt packs across 6 tracks (`short` 9:16 and `long` 16:9). `reelforge analyze-ref` reads local media only (`-protocol_whitelist file,pipe`, zero crawling or copying) to emit numeric structure blueprints; `reelforge benchmark` runs 12 explainable gates including `FACE_CARD_OCCLUSION` (IoU > 0.05) and opening greeting checks (`forecast.status` is always `UNVERIFIED`); `reelforge calibrate` fits channel targets via pure NumPy only when `n >= 20` posts with `>= 1000` views each are provided.
+- **MCP stays at 6 read/prepare tools**: `reelforge mcp` remains strictly 6 approval-safe tools that cannot publish.
 
 ## Environment variables
 
-All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_SWARMUI_URL`, `FRAMECRAFT_SWARMUI_TOKEN`, `FRAMECRAFT_HTTP_JOB_SUBMIT_URL`, `FRAMECRAFT_HTTP_JOB_STATUS_URL`, `FRAMECRAFT_HTTP_JOB_API_KEY`, `FRAMECRAFT_HTTP_JOB_API_KEY_ENV`, `FRAMECRAFT_DISABLE_LOCAL_GPU`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `FRAMECRAFT_VAAPI_DEVICE`, `FRAMECRAFT_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+All optional: `REELFORGE_FFMPEG`, `REELFORGE_FFPROBE`, `REELFORGE_CHROMIUM`, `REELFORGE_FONT`, `REELFORGE_COMFY_URL`, `REELFORGE_COMFY_TOKEN`, `REELFORGE_COMFY_LOCAL_URL`, `REELFORGE_AUTO_FREE_COMFY`, `REELFORGE_FREE_VRAM_ON_EXIT`, `REELFORGE_SILERO_ONNX`, `REELFORGE_SWARMUI_URL`, `REELFORGE_SWARMUI_TOKEN`, `REELFORGE_HTTP_JOB_SUBMIT_URL`, `REELFORGE_HTTP_JOB_STATUS_URL`, `REELFORGE_HTTP_JOB_API_KEY`, `REELFORGE_HTTP_JOB_API_KEY_ENV`, `REELFORGE_DISABLE_LOCAL_GPU`, `REELFORGE_BLENDER`, `REELFORGE_DIFFUSERS_PYTHON`, `REELFORGE_MANIM_PYTHON`, `REELFORGE_LLM_ROUTES`, `REELFORGE_LLM_BASE_URL`, `REELFORGE_LLM_MODEL`, `REELFORGE_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `REELFORGE_TTS_COMMAND`, `REELFORGE_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `REELFORGE_VAAPI_DEVICE`, `REELFORGE_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. Legacy `FRAMECRAFT_*` names remain accepted as fallback. `reelforge doctor` shows which are set, never their values.
 
-FFmpeg that hangs is ended after `FRAMECRAFT_STALL_S` seconds without a frame (120) or `FRAMECRAFT_TIMEOUT_S` for one whole command (900). Raise them on a slow machine.
+FFmpeg that hangs is ended after `REELFORGE_STALL_S` seconds without a frame (120) or `REELFORGE_TIMEOUT_S` for one whole command (900). Raise them on a slow machine.
 
 ## Tests and safety
 

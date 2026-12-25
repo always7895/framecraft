@@ -4,8 +4,8 @@ from itertools import combinations
 
 import pytest
 
-from framecraft.backends.flow import FlowPolicy
-from framecraft.orchestration.cpm_dag import Slot, Task, critical_path, fund, index, schedule, select_projects, verify_schedule
+from reelforge.backends.flow import FlowPolicy
+from reelforge.orchestration.cpm_dag import Slot, Task, critical_path, fund, index, schedule, select_projects, verify_schedule
 
 
 def film(p, shots=2, **kw):

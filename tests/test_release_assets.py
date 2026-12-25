@@ -18,12 +18,12 @@ def test_dockerfile():
     assert set(re.findall(r"^FROM (\S+)", steps, re.M)) == {"python:3.13-slim"}
     assert re.search(r"apt-get install -y --no-install-recommends ffmpeg &&", steps) and steps.count("apt-get install") == 1
     assert not re.search(r"kokoro|espeak|torch|cuda|playwright", steps, re.I)
-    assert 'ENTRYPOINT ["framecraft"]' in steps and "HEALTHCHECK" in steps
-    assert re.findall(r"^USER (\S+)", steps, re.M)[-1] == "framecraft" and steps.index("USER ") > steps.rindex("RUN ")
+    assert 'ENTRYPOINT ["reelforge"]' in steps and "HEALTHCHECK" in steps
+    assert re.findall(r"^USER (\S+)", steps, re.M)[-1] == "reelforge" and steps.index("USER ") > steps.rindex("RUN ")
     for name in re.search(r"COPY (.+) \./", steps)[1].split():
         assert (ROOT / name).is_file()
     ignore = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-    assert "*" in ignore and all(f"!{n}" in ignore for n in ("pyproject.toml", "README.md", "LICENSE", "NOTICE.md", "framecraft"))
+    assert "*" in ignore and all(f"!{n}" in ignore for n in ("pyproject.toml", "README.md", "LICENSE", "NOTICE.md", "reelforge"))
 
 
 def workflow(name):
@@ -41,7 +41,7 @@ def test_publish_workflow_gives_the_identity_only_to_the_job_that_uploads_the_te
     assert build["permissions"] == {"contents": "read"} and "environment" not in build
     assert publish["permissions"] == {"id-token": "write"} and publish["environment"] == "pypi" and publish["needs"] == "build"
     steps = str(build["steps"])
-    assert "refs/tags/v{version}" in steps and steps.index("framecraft autopilot --demo") < steps.index("upload-artifact")
+    assert "refs/tags/v{version}" in steps and steps.index("reelforge autopilot --demo") < steps.index("upload-artifact")
     assert not re.search(r"checkout|build --wheel", str(publish["steps"])) and "sha256sum --check" in str(publish["steps"])
     assert "secrets." not in str(d) and "password" not in str(d)
 
@@ -58,7 +58,7 @@ def test_low_memory_job_runs_in_3_gb_both_ways():
 
 
 def test_colab_notebook():
-    nb = json.loads((ROOT / "notebooks/framecraft_colab.ipynb").read_text(encoding="utf-8"))
+    nb = json.loads((ROOT / "notebooks/reelforge_colab.ipynb").read_text(encoding="utf-8"))
     assert nb["nbformat"] == 4 and nb["nbformat_minor"] >= 5 and nb["metadata"]["kernelspec"]["name"] == "python3"
     ids = [c["id"] for c in nb["cells"]]
     assert len(set(ids)) == len(ids) and all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", i) for i in ids)
@@ -70,8 +70,8 @@ def test_colab_notebook():
             code.append("".join(c["source"]))
             ast.parse("\n".join(x for x in code[-1].splitlines() if not x.startswith(("!", "%"))))
     text = "\n".join(code)
-    assert "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft@" in text
-    assert text.index("framecraft doctor") < text.index("framecraft autopilot --demo") < text.index("Video(")
+    assert "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge@" in text
+    assert text.index("reelforge doctor") < text.index("reelforge autopilot --demo") < text.index("Video(")
     assert not re.search(r"kokoro|token|api_key|drive\.mount", text, re.I)
 
 
@@ -102,4 +102,4 @@ def test_the_films_of_the_front_page_passed_every_gate(name):
     assert min(v for v in film["structure"]["contrast"].values() if v is not None) >= 4.5
     for readme in ("README.md", "README.zh-TW.md"):
         text = (ROOT / readme).read_text(encoding="utf-8")
-        assert f"framecraft autopilot examples/templates/{name}/brief.json" in text[:text.index("## ")] and "](docs/assets/gates_off_vs_on.png)" in text
+        assert f"reelforge autopilot examples/templates/{name}/brief.json" in text[:text.index("## ")] and "](docs/assets/gates_off_vs_on.png)" in text

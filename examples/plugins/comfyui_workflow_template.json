@@ -1,5 +1,5 @@
 {
-  "_framecraft_bindings": {
+  "_reelforge_bindings": {
     "schema_version": 1,
     "engine": "custom",
     "description": "Clean parameterized ComfyUI API workflow template (zero hardcoded keys or personal paths)",
@@ -91,7 +91,7 @@
       "class_type": "SaveImage",
       "inputs": {
         "images": ["7", 0],
-        "filename_prefix": "framecraft/output"
+        "filename_prefix": "reelforge/output"
       },
       "_meta": {
         "title": "Save Image"

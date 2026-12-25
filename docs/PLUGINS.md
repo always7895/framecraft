@@ -2,38 +2,38 @@
 
 ## English
 
-A plugin is a Python package that you install next to FrameCraft. It names its classes in entry points, and FrameCraft finds them by itself.
+A plugin is a Python package that you install next to ReelForge. It names its classes in entry points, and ReelForge finds them by itself.
 
-**A plugin is arbitrary code.** It runs with all your rights: it can read your files and environment variables and use the network. FrameCraft does not isolate it, and the rules below bind only authors who keep to them. Install what you trust, and read it first.
+**A plugin is arbitrary code.** It runs with all your rights: it can read your files and environment variables and use the network. ReelForge does not isolate it, and the rules below bind only authors who keep to them. Install what you trust, and read it first.
 
 ### The five groups
 
 | Entry point group | Object | Used by |
 |---|---|---|
-| `framecraft.backends` | `Backend(...)` from `framecraft.backends.registry`, whose `cls` is a `RenderBackend` | `engine` of a shot |
-| `framecraft.tts` | `TTSProvider` class | `provider` of a voice segment |
-| `framecraft.publishers` | `SocialPublisher` class | `--platforms` |
-| `framecraft.sources` | `MediaSource` class from `framecraft.sources.base` | `fetch` of a shot |
-| `framecraft.exporters` | `Exporter` class from `framecraft.export.base` | `framecraft export --to` |
+| `reelforge.backends` | `Backend(...)` from `reelforge.backends.registry`, whose `cls` is a `RenderBackend` | `engine` of a shot |
+| `reelforge.tts` | `TTSProvider` class | `provider` of a voice segment |
+| `reelforge.publishers` | `SocialPublisher` class | `--platforms` |
+| `reelforge.sources` | `MediaSource` class from `reelforge.sources.base` | `fetch` of a shot |
+| `reelforge.exporters` | `Exporter` class from `reelforge.export.base` | `reelforge export --to` |
 
 ```toml
-[project.entry-points."framecraft.sources"]
+[project.entry-points."reelforge.sources"]
 my-clips = "my_package:MyClips"
-[project.entry-points."framecraft.exporters"]
+[project.entry-points."reelforge.exporters"]
 my-format = "my_package:MyFormat"
 ```
 
 - The name of the entry point has to equal the attribute `name` of the class: letters, digits, `-` and `_`.
 - A name that is taken, or that two packages want, is left out. A plugin never replaces something that exists.
 - A class is created without arguments, except backends and publishers, which follow their base class.
-- `framecraft doctor` lists every plugin with its group, its package and the reason when it is not used.
+- `reelforge doctor` lists every plugin with its group, its package and the reason when it is not used.
 - The MCP server never runs source plugins, exporters or publishers of plugins.
 
 ### Sources
 
 ```python
 import shutil
-from framecraft.sources.base import Download, MediaSource
+from reelforge.sources.base import Download, MediaSource
 
 class MyClips(MediaSource):
     name = "my-clips"
@@ -48,7 +48,7 @@ class MyClips(MediaSource):
 {"picture": "...", "cause": "...", "seconds": 3, "fetch": {"plugin": "my-clips", "ref": "harbour-12", "in_s": 4.5}}
 ```
 
-FrameCraft decodes the file once, keeps it in `sources` of the state folder and converts it like any other clip. Raise `BackendError` with a message for the user; of any other error only the type is shown. `ref` never begins with `-` and has no line breaks. It comes from a brief, which somebody else may have written, so check it all the same.
+ReelForge decodes the file once, keeps it in `sources` of the state folder and converts it like any other clip. Raise `BackendError` with a message for the user; of any other error only the type is shown. `ref` never begins with `-` and has no line breaks. It comes from a brief, which somebody else may have written, so check it all the same.
 
 ### Rights: what a source plugin can and cannot do
 
@@ -62,7 +62,7 @@ A program cannot know what you may do with a clip, so its `allowed` is only kept
 
 ### Rules for a yt-dlp plugin
 
-FrameCraft contains no downloader and does not recommend one. Whoever writes such a plugin keeps to this:
+ReelForge contains no downloader and does not recommend one. Whoever writes such a plugin keeps to this:
 
 1. Start the program with a list of arguments and never through a shell. Put `--` before the address, so that it cannot become an option.
 2. Always pass `--ignore-config`. A configuration file can hold `--exec`, cookies or a proxy that nobody sees in the brief.
@@ -74,8 +74,8 @@ FrameCraft contains no downloader and does not recommend one. Whoever writes suc
 
 ```python
 import json, subprocess
-from framecraft.backends.base import BackendError
-from framecraft.sources.base import Download, MediaSource
+from reelforge.backends.base import BackendError
+from reelforge.sources.base import Download, MediaSource
 
 class YtDlp(MediaSource):  # a sketch, never run against a site by this project
     name = "ytdlp"
@@ -98,7 +98,7 @@ class YtDlp(MediaSource):  # a sketch, never run against a site by this project
 ### Exporters, and CapCut
 
 ```python
-from framecraft.export.base import Exporter
+from reelforge.export.base import Exporter
 
 class MyFormat(Exporter):
     name = "my-format"
@@ -112,7 +112,7 @@ class MyFormat(Exporter):
 
 `edit` counts in whole frames: `fps`, `width`, `height`, `total_frames`, `shots` (`id`, `first`, `frames`, `trim`, `media`), `stems` (`role`, `media`) and `subtitles`. `media.url` is relative to `folder` and percent-encoded; with `--absolute-paths` it is a `file:` address. Do not make a relative one absolute: it would put a user name into the file. Everything an `Edit` does not hold is already in the report under `lost`; add what your format loses beyond that, and claim nothing more.
 
-CapCut and Jianying have no published project format, so FrameCraft has no exporter for them. Without a plugin: import the clips from `media`, the tracks from `audio` and the `.srt` by hand. A plugin can write a draft folder from `edit` and return its name. Such drafts rest on what others found out about the format; they can break with any update, and newer versions of Jianying encrypt drafts. Say in your plugin which version you tried, write a new draft instead of changing one, and do not get around the encryption.
+CapCut and Jianying have no published project format, so ReelForge has no exporter for them. Without a plugin: import the clips from `media`, the tracks from `audio` and the `.srt` by hand. A plugin can write a draft folder from `edit` and return its name. Such drafts rest on what others found out about the format; they can break with any update, and newer versions of Jianying encrypt drafts. Say in your plugin which version you tried, write a new draft instead of changing one, and do not get around the encryption.
 
 ### Safe Bridge Templates (Flow, Colab, Blender, ComfyUI, SwarmUI)
 
@@ -121,11 +121,11 @@ v2.2.0 ships four zero-secret, zero-personal-path bridge templates in `examples/
 | Tool | Template | Security & Delivery Contract |
 |---|---|---|
 | Google Flow / external transport | [flow_bridge_template.py](../examples/plugins/flow_bridge_template.py) | Accepts `-- job.json`, reads allowlisted fields only, validates keyframe SHA-256, keeps delivery on `HOLD` |
-| Remote Colab GPU | [colab_notebook_bridge_template.py](../examples/plugins/colab_notebook_bridge_template.py) | Enforces `FRAMECRAFT_DISABLE_LOCAL_GPU=1` (zero local GPU), auto-cleans temp sessions, verifies downloaded media via `is_media()` + SHA-256 |
+| Remote Colab GPU | [colab_notebook_bridge_template.py](../examples/plugins/colab_notebook_bridge_template.py) | Enforces `REELFORGE_DISABLE_LOCAL_GPU=1` (zero local GPU), auto-cleans temp sessions, verifies downloaded media via `is_media()` + SHA-256 |
 | Blender CLI headless | [blender_cli_bridge_template.py](../examples/plugins/blender_cli_bridge_template.py) | Strict `subprocess.run([...], shell=False)` with `--`, extension allowlist (`.json`, `.py`, `.blend`, `.glb`, `.gltf`), workspace sandbox check |
 | ComfyUI API workflow | [comfyui_workflow_template.json](../examples/plugins/comfyui_workflow_template.json) | Parameterized bindings (`prompt`, `negative_prompt`, `seed`, `width`, `height`, `steps`, `cfg`), `commercial_use: "unknown"` until declared |
 
-For **SwarmUI** and generic cloud async endpoints (**Modal / Replicate / fal / RunPod**), FrameCraft also includes built-in `swarmui` (`FRAMECRAFT_SWARMUI_URL`) and `http_job` (`FRAMECRAFT_HTTP_JOB_SUBMIT_URL` + mandatory `--max-usd` budget lock, default `0.0`), both routing all HTTP requests through `framecraft/net_guard.py`.
+For **SwarmUI** and generic cloud async endpoints (**Modal / Replicate / fal / RunPod**), ReelForge also includes built-in `swarmui` (`REELFORGE_SWARMUI_URL`) and `http_job` (`REELFORGE_HTTP_JOB_SUBMIT_URL` + mandatory `--max-usd` budget lock, default `0.0`), both routing all HTTP requests through `reelforge/net_guard.py`.
 
 Bridge security checklist:
 1. Always pass `--` before `job.json` (and never pass brief strings directly to a shell).
@@ -139,29 +139,29 @@ Bridge security checklist:
 
 ## 繁體中文
 
-插件是裝在 FrameCraft 旁邊的 Python 套件，用 entry points 登記類別，FrameCraft 會自己找到。
+插件是裝在 ReelForge 旁邊的 Python 套件，用 entry points 登記類別，ReelForge 會自己找到。
 
-**插件是任意程式碼。** 它擁有你的全部權限：能讀你的檔案與環境變數，也能連網。FrameCraft 不做隔離，以下規則只約束願意遵守的作者。只安裝你信任的套件，安裝前先看過內容。
+**插件是任意程式碼。** 它擁有你的全部權限：能讀你的檔案與環境變數，也能連網。ReelForge 不做隔離，以下規則只約束願意遵守的作者。只安裝你信任的套件，安裝前先看過內容。
 
 ### 五個群組
 
 | Entry point 群組 | 物件 | 用在哪裡 |
 |---|---|---|
-| `framecraft.backends` | `framecraft.backends.registry` 的 `Backend(...)`，其 `cls` 為 `RenderBackend` | 鏡頭的 `engine` |
-| `framecraft.tts` | `TTSProvider` 類別 | 旁白段落的 `provider` |
-| `framecraft.publishers` | `SocialPublisher` 類別 | `--platforms` |
-| `framecraft.sources` | `framecraft.sources.base` 的 `MediaSource` 類別 | 鏡頭的 `fetch` |
-| `framecraft.exporters` | `framecraft.export.base` 的 `Exporter` 類別 | `framecraft export --to` |
+| `reelforge.backends` | `reelforge.backends.registry` 的 `Backend(...)`，其 `cls` 為 `RenderBackend` | 鏡頭的 `engine` |
+| `reelforge.tts` | `TTSProvider` 類別 | 旁白段落的 `provider` |
+| `reelforge.publishers` | `SocialPublisher` 類別 | `--platforms` |
+| `reelforge.sources` | `reelforge.sources.base` 的 `MediaSource` 類別 | 鏡頭的 `fetch` |
+| `reelforge.exporters` | `reelforge.export.base` 的 `Exporter` 類別 | `reelforge export --to` |
 
 - entry point 的名稱必須等於類別的 `name` 屬性，只能用英數字、`-`、`_`。
 - 名稱已被占用，或有兩個套件搶同名，都不採用。插件不會取代既有項目。
 - 類別以無參數方式建立；後端與發布平台依各自的基底類別。
-- `framecraft doctor` 列出每個插件的群組、套件，以及未採用的原因。
+- `reelforge doctor` 列出每個插件的群組、套件，以及未採用的原因。
 - MCP 伺服器不會執行來源插件、匯出插件或插件的發布平台。
 
 ### 素材來源
 
-範例程式見上方英文段落。`fetch(ref, folder)` 把一個影片檔放進 `folder`，回傳 `Download`。FrameCraft 會解碼檢查一次，保存在狀態資料夾的 `sources`，再與其他片段走同一套轉檔。要讓使用者看到原因，請丟出 `BackendError`；其他例外只顯示類型。`ref` 不會以 `-` 開頭，也沒有換行，但它來自企劃，而企劃可能是別人寫的，仍要自己檢查。
+範例程式見上方英文段落。`fetch(ref, folder)` 把一個影片檔放進 `folder`，回傳 `Download`。ReelForge 會解碼檢查一次，保存在狀態資料夾的 `sources`，再與其他片段走同一套轉檔。要讓使用者看到原因，請丟出 `BackendError`；其他例外只顯示類型。`ref` 不會以 `-` 開頭，也沒有換行，但它來自企劃，而企劃可能是別人寫的，仍要自己檢查。
 
 ### 權利：來源插件能做與不能做的
 
@@ -175,7 +175,7 @@ Bridge security checklist:
 
 ### yt-dlp 插件的規則
 
-FrameCraft 不含下載器，也不推薦任何一個。要寫這種插件，請遵守：
+ReelForge 不含下載器，也不推薦任何一個。要寫這種插件，請遵守：
 
 1. 以參數清單啟動程式，絕不經過 shell。網址前面加 `--`，讓它不可能變成選項。
 2. 一定要加 `--ignore-config`。設定檔裡可能藏有 `--exec`、cookie 或代理，從企劃完全看不出來。
@@ -191,7 +191,7 @@ FrameCraft 不含下載器，也不推薦任何一個。要寫這種插件，請
 
 `write(edit, folder)` 寫出檔案並回傳名稱，`lost(edit)` 列出該格式裝不下的東西。`edit` 一律以整數幀計。`media.url` 相對於 `folder` 且經百分號編碼；請勿自行改成絕對路徑，那會把使用者名稱寫進檔案。`Edit` 沒有的內容，報告的 `lost` 已經列出，請只補充你的格式額外遺失的部分，不要多作宣稱。
 
-CapCut 與剪映沒有公開的專案格式，所以 FrameCraft 不內建。沒有插件時，手動匯入 `media` 的片段、`audio` 的分軌與 `.srt` 即可。插件可以依 `edit` 寫出一個草稿資料夾並回傳其名稱。這類草稿依據的是他人整理出來的格式，任何更新都可能失效，新版剪映還會加密草稿。請在插件註明試過的版本，一律寫新草稿、不改既有草稿，也不要破解加密。
+CapCut 與剪映沒有公開的專案格式，所以 ReelForge 不內建。沒有插件時，手動匯入 `media` 的片段、`audio` 的分軌與 `.srt` 即可。插件可以依 `edit` 寫出一個草稿資料夾並回傳其名稱。這類草稿依據的是他人整理出來的格式，任何更新都可能失效，新版剪映還會加密草稿。請在插件註明試過的版本，一律寫新草稿、不改既有草稿，也不要破解加密。
 
 ### 安全外部工具橋接範本（Flow／Colab／Blender／ComfyUI／SwarmUI）
 
@@ -200,11 +200,11 @@ v2.2.0 在 `examples/plugins/` 提供四份零密鑰、零本機個人路徑的�
 | 工具 | 範本檔案 | 安全與交付契約 |
 |---|---|---|
 | Google Flow／外部傳輸 | [flow_bridge_template.py](../examples/plugins/flow_bridge_template.py) | 接收 `-- job.json`、白名單欄位驗證、關鍵幀 SHA-256 校驗，交付強制維持 `HOLD` |
-| 遠端 Colab GPU | [colab_notebook_bridge_template.py](../examples/plugins/colab_notebook_bridge_template.py) | 強制 `FRAMECRAFT_DISABLE_LOCAL_GPU=1`（零本機 GPU）、暫存 session 自動清理、回傳成片經 `is_media()` 與 SHA-256 驗證 |
+| 遠端 Colab GPU | [colab_notebook_bridge_template.py](../examples/plugins/colab_notebook_bridge_template.py) | 強制 `REELFORGE_DISABLE_LOCAL_GPU=1`（零本機 GPU）、暫存 session 自動清理、回傳成片經 `is_media()` 與 SHA-256 驗證 |
 | Blender CLI 無介面算圖 | [blender_cli_bridge_template.py](../examples/plugins/blender_cli_bridge_template.py) | 強制 `subprocess.run([...], shell=False)` 搭配 `--`、副檔名白名單（`.json`、`.py`、`.blend`、`.glb`、`.gltf`）與工作區沙盒驗證 |
 | ComfyUI API 工作流 | [comfyui_workflow_template.json](../examples/plugins/comfyui_workflow_template.json) | 標準化參數注入（`prompt`、`negative_prompt`、`seed`、`width`、`height`、`steps`、`cfg`），授權預設 `unknown` 待人工申報 |
 
-若需對接 **SwarmUI** 或通用雲端非同步端點（**Modal／Replicate／fal／RunPod**），FrameCraft 亦內建 `swarmui`（`FRAMECRAFT_SWARMUI_URL`）與 `http_job`（`FRAMECRAFT_HTTP_JOB_SUBMIT_URL`＋強制 `--max-usd` 預算鎖，預設 `0.0`），所有網路請求皆強制經由 `framecraft/net_guard.py`。
+若需對接 **SwarmUI** 或通用雲端非同步端點（**Modal／Replicate／fal／RunPod**），ReelForge 亦內建 `swarmui`（`REELFORGE_SWARMUI_URL`）與 `http_job`（`REELFORGE_HTTP_JOB_SUBMIT_URL`＋強制 `--max-usd` 預算鎖，預設 `0.0`），所有網路請求皆強制經由 `reelforge/net_guard.py`。
 
 橋接插件安全紅線：
 1. 外部參數一律以 `-- job.json` 傳入，絕不把企劃文字送進 shell。

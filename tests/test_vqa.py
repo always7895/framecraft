@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 from conftest import moving, needs_ffmpeg
 
-from framecraft.media import decode, probe, read_image, run, tool, write_image
-from framecraft.post.master_assembler import Cut, Timeline
-from framecraft.qa.vqa_gate import Thresholds, compare, detect_frozen_background, duplicate_frames, main, psnr, run_gate, sound_delay, split_by_camera, ssim, static_runs
+from reelforge.media import decode, probe, read_image, run, tool, write_image
+from reelforge.post.master_assembler import Cut, Timeline
+from reelforge.qa.vqa_gate import Thresholds, compare, detect_frozen_background, duplicate_frames, main, psnr, run_gate, sound_delay, split_by_camera, ssim, static_runs
 
 W, H = 180, 320
 T = Thresholds(width=W, height=H)
@@ -175,7 +175,7 @@ def test_bad_input_is_one_line(tmp_path, original, monkeypatch, capsys):
 
     def slow(*a, **k):
         raise subprocess.TimeoutExpired("ffmpeg", 1)
-    monkeypatch.setattr("framecraft.qa.vqa_gate.probe", slow)
+    monkeypatch.setattr("reelforge.qa.vqa_gate.probe", slow)
     assert main([str(original)]) == 1 and "timed out" in capsys.readouterr().err
 
 

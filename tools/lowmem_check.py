@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from framecraft.media import probe
+from reelforge.media import probe
 
 CGROUP = Path("/sys/fs/cgroup")
 TEXT = ("光線穿過水面時會彎曲，方向在一瞬間改變。水波把光聚成一條一條的亮線，在池底慢慢移動。空氣中的微粒讓光散開，所以我們看得見光的路徑。"
@@ -32,12 +32,12 @@ def brief() -> dict:
             "voiceover": {"segments": [{"id": "all", "start_s": 0.25, "end_s": 59.75, "text": TEXT, "provider": "silent"}]}}
 
 
-def framecraft(*args: str) -> str:
+def reelforge(*args: str) -> str:
     at = time.monotonic()
-    p = subprocess.run([sys.executable, "-m", "framecraft", *args], stdout=subprocess.PIPE, encoding="utf-8")
+    p = subprocess.run([sys.executable, "-m", "reelforge", *args], stdout=subprocess.PIPE, encoding="utf-8")
     print(p.stdout if args[0] == "autopilot" else "", f"{args[0]} took {time.monotonic() - at:.0f} s, exit code {p.returncode}", flush=True)
     if p.returncode:
-        raise SystemExit(f"framecraft {' '.join(args)} failed: {p.stdout[-3000:]}")
+        raise SystemExit(f"reelforge {' '.join(args)} failed: {p.stdout[-3000:]}")
     return p.stdout
 
 
@@ -51,10 +51,10 @@ def verify_longform_streaming() -> dict:
 
     import numpy as np
 
-    from framecraft.post import grade
-    from framecraft.post.grade import Look
-    from framecraft.post.master_assembler import CardLayer
-    from framecraft.qa.stream_bus import DuplicateTracker, FrozenBgTracker, StaticRunTracker
+    from reelforge.post import grade
+    from reelforge.post.grade import Look
+    from reelforge.post.master_assembler import CardLayer
+    from reelforge.qa.stream_bus import DuplicateTracker, FrozenBgTracker, StaticRunTracker
 
     tracemalloc.start()
     # 600s @ 24fps = 14,400 frames streamed through O(1)-RAM QA trackers
@@ -101,14 +101,14 @@ def main(argv=None) -> int:
     chosen = ["--memory-profile", a.profile] if a.profile != "auto" else []  # auto has to work without being asked for
     if a.cgroup:
         print("memory.max", (CGROUP / "memory.max").read_text().strip())
-    memory = next(r["detail"] for r in json.loads(framecraft("doctor", "--json", *chosen))["checks"] if r["check"] == "memory")
+    memory = next(r["detail"] for r in json.loads(reelforge("doctor", "--json", *chosen))["checks"] if r["check"] == "memory")
     print("doctor:", memory)
     if "profile low" not in memory or a.cgroup and "limited by the container" not in memory:
         raise SystemExit("the low profile was not chosen, or the limit of the container was not seen")
 
     path = a.out / "brief-60s.json"
     path.write_text(json.dumps(brief(), ensure_ascii=False), encoding="utf-8")
-    if "memory profile low" not in framecraft("autopilot", str(path), "--ab", "--out", str(a.out / "film"), *chosen):
+    if "memory profile low" not in reelforge("autopilot", str(path), "--ab", "--out", str(a.out / "film"), *chosen):
         raise SystemExit("autopilot did not run in the low profile")
     films = json.loads((a.out / "film/report.json").read_text(encoding="utf-8"))["stages"][7]["films"]
     for v in "AB":
@@ -119,9 +119,9 @@ def main(argv=None) -> int:
     timeline["cards"] = [{"text": "六十秒\n同一張字卡", "first": 0, "last": 1439, "position": "top", "backing": "clean_shadow"},
                          {"mode": "karaoke", "words": str(a.out / "film/words_A.json"), "first": 0, "last": 1439, "backing": "edge_band"}]
     (a.out / "card.timeline.json").write_text(json.dumps(timeline), encoding="utf-8")
-    made = json.loads(framecraft("assemble", str(a.out / "card.timeline.json"), "--out", str(a.out / "card.mp4"), *chosen))
+    made = json.loads(reelforge("assemble", str(a.out / "card.timeline.json"), "--out", str(a.out / "card.mp4"), *chosen))
     print("one card for 60 s:", made["cards"][0], "captions:", made["cards"][1]["captions"])
-    framecraft("structure", str(a.out / "card.mp4"), "--timeline", str(a.out / "card.timeline.json"))
+    reelforge("structure", str(a.out / "card.mp4"), "--timeline", str(a.out / "card.timeline.json"))
     for f in (a.out / "film/film_A.mp4", a.out / "film/film_B.mp4", a.out / "card.mp4"):
         info = probe(f)
         if (info["width"], info["height"], info["frames"]) != (1080, 1920, 1440):

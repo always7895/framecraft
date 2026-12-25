@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from framecraft import cli
-from framecraft.analytics.ingest import number, read_csv, summarize
+from reelforge import cli
+from reelforge.analytics.ingest import number, read_csv, summarize
 
 STUDIO = """Content,Video title,Video publish time,Duration,Views,Average view duration,Average percentage viewed (%),Impressions,Impressions click-through rate (%)
 Total,,,,"6,000",0:00:18,60.0,"50,000",4.1

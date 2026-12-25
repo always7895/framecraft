@@ -1,7 +1,7 @@
 """Safe community plugin bridge template for remote Google Colab GPU execution.
 
 Security & Hardware Contract:
-  1. Strictly enforces zero local GPU usage (`FRAMECRAFT_DISABLE_LOCAL_GPU=1`).
+  1. Strictly enforces zero local GPU usage (`REELFORGE_DISABLE_LOCAL_GPU=1`).
   2. Packages ONLY allowlisted job fields + content-addressed keyframes (zero personal paths, zero secrets).
   3. Uses temporary staging sessions (`tempfile.TemporaryDirectory`) that always clean up after execution.
   4. Validates downloaded artifacts with `is_media()` and SHA-256 checksums before placing them in output.
@@ -17,16 +17,16 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from framecraft.backends.base import BackendError, JobSpec
-from framecraft.backends.colab import ColabBackend
-from framecraft.media import is_media, sha256_file
+from reelforge.backends.base import BackendError, JobSpec
+from reelforge.backends.colab import ColabBackend
+from reelforge.media import is_media, sha256_file
 
 ALLOWED_EXTS = frozenset({".mp4", ".png", ".jpg", ".jpeg", ".webp"})
 
 
 def enforce_zero_local_gpu() -> None:
     """Guarantee this bridge never invokes local GPU backends."""
-    os.environ["FRAMECRAFT_DISABLE_LOCAL_GPU"] = "1"
+    os.environ["REELFORGE_DISABLE_LOCAL_GPU"] = "1"
 
 
 def stage_colab_bundle(job_path: Path, workspace_root: Path, out_dir: Path) -> dict[str, Any]:
@@ -61,7 +61,7 @@ def stage_colab_bundle(job_path: Path, workspace_root: Path, out_dir: Path) -> d
 
 
 def verify_downloaded_artifact(downloaded: Path, dest_dir: Path, job_id: str) -> dict[str, Any]:
-    """Verify a remote Colab artifact before moving it into FrameCraft's output directory."""
+    """Verify a remote Colab artifact before moving it into ReelForge's output directory."""
     if downloaded.suffix.lower() not in ALLOWED_EXTS:
         raise ValueError(f"unsupported artifact extension: {downloaded.suffix}")
     if not downloaded.is_file():

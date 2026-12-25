@@ -1,4 +1,4 @@
-"""Tests for FrameCraft v2.0.0 upgrades: enforced rules, JSON Schema CLI, audio realism gate, visual rhythm gate,
+"""Tests for ReelForge v2.0.0 upgrades: enforced rules, JSON Schema CLI, audio realism gate, visual rhythm gate,
 pluggable OSS TTS/MMAudio adapters, OpenCut/Remotion export, and ComfyUI workflow recipes."""
 from __future__ import annotations
 
@@ -12,15 +12,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from framecraft import cli
-from framecraft.audio.tts_adapters import ChatterboxTTSProvider, F5TTSProvider, KokoroFastAPIProvider, MMAudioFoleyAdapter
-from framecraft.backends.base import BackendError
-from framecraft.export.bundle import EXPORTERS
-from framecraft.export.opencut_remotion import to_opencut, to_remotion_props, write_web_exports
-from framecraft.post.master_assembler import Card, Cut, Look, Timeline
-from framecraft.qa.audio_realism_gate import analyze_waveform, check_foley
-from framecraft.qa.enforced_rules import export_schema, lint_brief, lint_prompt, lint_web_renderer
-from framecraft.qa.visual_rhythm_gate import PRESETS, analyze_sequence, check_brief
+from reelforge import cli
+from reelforge.audio.tts_adapters import ChatterboxTTSProvider, F5TTSProvider, KokoroFastAPIProvider, MMAudioFoleyAdapter
+from reelforge.backends.base import BackendError
+from reelforge.export.bundle import EXPORTERS
+from reelforge.export.opencut_remotion import to_opencut, to_remotion_props, write_web_exports
+from reelforge.post.master_assembler import Card, Cut, Look, Timeline
+from reelforge.qa.audio_realism_gate import analyze_waveform, check_foley
+from reelforge.qa.enforced_rules import export_schema, lint_brief, lint_prompt, lint_web_renderer
+from reelforge.qa.visual_rhythm_gate import PRESETS, analyze_sequence, check_brief
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -177,7 +177,7 @@ def test_opencut_and_remotion_export_and_comfy_recipes(tmp_path):
     oc, oc_lost = to_opencut(tl, voice=tmp_path / "v.wav", bed=tmp_path / "b.wav")
     rm, rm_lost = to_remotion_props(tl, voice=tmp_path / "v.wav", bed=tmp_path / "b.wav")
     assert oc["schema"] == "opencut.project.v1" and len(oc["tracks"]) == 4 and oc_lost
-    assert rm["schema"] == "framecraft.remotion.props.v1" and sum(s["durationInFrames"] for s in rm["sequences"]) == 48 and rm_lost
+    assert rm["schema"] == "reelforge.remotion.props.v1" and sum(s["durationInFrames"] for s in rm["sequences"]) == 48 and rm_lost
     res = write_web_exports(tl, tmp_path / "web")
     assert (tmp_path / "web/opencut_project.json").is_file() and (tmp_path / "web/remotion_props.json").is_file() and len(res["files"]) == 2
 
@@ -189,10 +189,10 @@ def test_opencut_and_remotion_export_and_comfy_recipes(tmp_path):
 
 # 6. Zero-to-viral blueprint, procedural micro-SFX, 5-platform safezone, and unified Flow/Colab production audit
 def test_viral_blueprint_sfx_safezone_and_production_audit(tmp_path, capsys):
-    from framecraft.audio.sfx_synth import write_sfx_wav
-    from framecraft.planner.viral_blueprint import ARCHETYPES, build_viral_blueprint
-    from framecraft.qa.production_audit import audit_production_plan
-    from framecraft.qa.safezone_gate import check_box
+    from reelforge.audio.sfx_synth import write_sfx_wav
+    from reelforge.planner.viral_blueprint import ARCHETYPES, build_viral_blueprint
+    from reelforge.qa.production_audit import audit_production_plan
+    from reelforge.qa.safezone_gate import check_box
 
     # Every viral archetype generates a valid Brief passing rhythm & Foley caps
     for arch in ARCHETYPES:

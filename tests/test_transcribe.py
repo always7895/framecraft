@@ -1,4 +1,4 @@
-"""framecraft transcribe with a stand-in for the speech model: what it hears becomes a words.json that every other tool takes."""
+"""reelforge transcribe with a stand-in for the speech model: what it hears becomes a words.json that every other tool takes."""
 import json
 import sys
 import types
@@ -7,13 +7,13 @@ import numpy as np
 import pytest
 from conftest import needs_ffmpeg
 
-from framecraft import cli
-from framecraft.audio import transcribe
-from framecraft.audio.asr import RATE, FasterWhisperAligner
-from framecraft.audio.words import Words
-from framecraft.backends.base import BackendError
-from framecraft.clip.silence import Run, retime
-from framecraft.media import run, tool
+from reelforge import cli
+from reelforge.audio import transcribe
+from reelforge.audio.asr import RATE, FasterWhisperAligner
+from reelforge.audio.words import Words
+from reelforge.backends.base import BackendError
+from reelforge.clip.silence import Run, retime
+from reelforge.media import run, tool
 
 TALK = [(" 今天的 AI 影片，", [(" 今天", 0.2, 0.5), ("的", 0.5, 0.6), (" AI", 0.6, 1.0), (" 影片，", 1.0, 1.4)]),
         ("  ", [(" ", 1.4, 1.4)]),

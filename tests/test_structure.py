@@ -5,11 +5,11 @@ import pytest
 from conftest import moving, needs_ffmpeg
 from test_assembler import FONT, needs_font
 
-from framecraft import cli
-from framecraft.media import decode
-from framecraft.post.master_assembler import TARGET_CONTRAST, Card, Cut, Timeline, assemble
-from framecraft.qa import structure_gate as vg
-from framecraft.qa.declarative_eval import PRESETS, load_suite, run
+from reelforge import cli
+from reelforge.media import decode
+from reelforge.post.master_assembler import TARGET_CONTRAST, Card, Cut, Timeline, assemble
+from reelforge.qa import structure_gate as vg
+from reelforge.qa.declarative_eval import PRESETS, load_suite, run
 
 W, H, FPS = 180, 320, 24
 CUTS = [20, 34, 62]
@@ -129,7 +129,7 @@ def test_old_names_still_work_for_one_version(tmp_path, capsys):
     with pytest.warns(DeprecationWarning, match="structure_gate"):
         import importlib
 
-        import framecraft.qa.viral_retention_gate as old
+        import reelforge.qa.viral_retention_gate as old
         importlib.reload(old)
     assert old.RetentionPolicy is vg.StructurePolicy and old.run_gate is vg.run_gate and old.text_contrast is vg.text_contrast
     f = tmp_path / "axes.json"

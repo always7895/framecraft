@@ -12,13 +12,13 @@ import pytest
 from conftest import ROOT, moving, needs_ffmpeg
 from test_assembler import needs_font
 
-from framecraft import cli
-from framecraft.export.base import Edit, Media, Shot, Stem
-from framecraft.export.bundle import export
-from framecraft.export.fcpxml import document
-from framecraft.export.otio import timeline as otio
-from framecraft.media import probe, run, sha256_file, tool
-from framecraft.post.master_assembler import Timeline
+from reelforge import cli
+from reelforge.export.base import Edit, Media, Shot, Stem
+from reelforge.export.bundle import export
+from reelforge.export.fcpxml import document
+from reelforge.export.otio import timeline as otio
+from reelforge.media import probe, run, sha256_file, tool
+from reelforge.post.master_assembler import Timeline
 
 EVIL = 'a "b" <c> & \'d\' ]]> \x0b\ud800 雨&amp;\n'
 
@@ -248,10 +248,10 @@ def test_a_clip_in_the_media_folder_is_never_overwritten(film, tmp_path):
 @needs_ffmpeg
 @needs_font
 def test_autopilot_films_bring_their_own_tracks_and_words(tmp_path, capsys):
-    brief = json.loads((ROOT / "framecraft/pipeline/demo_brief.json").read_text(encoding="utf-8"))
+    brief = json.loads((ROOT / "reelforge/pipeline/demo_brief.json").read_text(encoding="utf-8"))
     voice = {"captions": {"preset": "bold_pop"}, "segments": [{"id": "a", "shot_id": "shot-02", "text": "Look here", "provider": "silent"}]}
     brief |= {"width": 540, "height": 960, "voiceover": voice}
-    from framecraft.pipeline.autopilot import Autopilot, Brief
+    from reelforge.pipeline.autopilot import Autopilot, Brief
     pilot = Autopilot(Brief.model_validate(brief), tmp_path / "o")
     r = pilot.run()
     assert (tmp_path / "o/film_A.timeline.json").is_file(), r["stages"][-1]["detail"]

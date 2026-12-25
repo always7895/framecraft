@@ -14,10 +14,10 @@ import pytest
 from conftest import ROOT, moving, needs_ffmpeg
 from test_assembler import needs_font
 
-from framecraft import cli
-from framecraft.pipeline.autopilot import DEMO
-from framecraft.studio import server as studio
-from framecraft.studio.server import ACTIONS, Server, byte_range, command
+from reelforge import cli
+from reelforge.pipeline.autopilot import DEMO
+from reelforge.studio import server as studio
+from reelforge.studio.server import ACTIONS, Server, byte_range, command
 
 EVIL = '<img src=x onerror="document.title=1">'
 
@@ -50,7 +50,7 @@ def web(root):
 
 def ask(web, method, path, body=None, raw=False, **headers):
     c = http.client.HTTPConnection("127.0.0.1", web.server_address[1], timeout=20)
-    own = {"Host": web.address, "Origin": f"http://{web.address}", "X-FrameCraft-Token": web.studio.token, "Content-Type": "application/json"}
+    own = {"Host": web.address, "Origin": f"http://{web.address}", "X-ReelForge-Token": web.studio.token, "Content-Type": "application/json"}
     own |= {k.replace("_", "-"): v for k, v in headers.items()}
     c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
     data = b"" if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -69,7 +69,7 @@ def ask(web, method, path, body=None, raw=False, **headers):
 def media(web, file="film_A.mp4", project="影片", token=None, method="GET", **headers):
     from urllib.parse import urlencode
     q = urlencode({"project": project, "file": file, "token": web.studio.media_token if token is None else token})
-    return ask(web, method, f"/media?{q}", raw=True, Origin=None, X_FrameCraft_Token=None, **headers)
+    return ask(web, method, f"/media?{q}", raw=True, Origin=None, X_ReelForge_Token=None, **headers)
 
 
 # ---------- who may talk to it ----------
@@ -78,7 +78,7 @@ def test_only_this_machine_is_served(web, root):
     for args in (["--host", "0.0.0.0"], ["--bind", "0.0.0.0"]):
         with pytest.raises(SystemExit):
             cli.main(["studio", "--root", str(root), *args])
-    assert "0.0.0.0" not in (ROOT / "framecraft/studio/server.py").read_text(encoding="utf-8")
+    assert "0.0.0.0" not in (ROOT / "reelforge/studio/server.py").read_text(encoding="utf-8")
     assert cli.main(["studio", "--root", str(root / "none")]) == 1
 
 
@@ -94,12 +94,12 @@ def test_every_action_needs_the_origin_and_the_token(web):
     other = "http://evil.example"
     for path in ACTIONS:
         for bad in ({"Origin": None}, {"Origin": other}, {"Origin": "null"}, {"Origin": f"http://localhost:{web.server_address[1]}"}, {"Origin": f"https://{web.address}"},
-                    {"X_FrameCraft_Token": None}, {"X_FrameCraft_Token": "x"}, {"X_FrameCraft_Token": web.studio.media_token}, {"X_FrameCraft_Token": "ü"}):
+                    {"X_ReelForge_Token": None}, {"X_ReelForge_Token": "x"}, {"X_ReelForge_Token": web.studio.media_token}, {"X_ReelForge_Token": "ü"}):
             assert ask(web, "POST", path, {"project": "影片", "action": "film"}, **bad)[0] == 403, bad
     assert web.studio.runner.rows() == []
     for path in ("/api/projects", "/api/project?name=x", "/api/jobs"):
-        assert ask(web, "GET", path, X_FrameCraft_Token=None)[0] == 403
-        assert ask(web, "GET", f"{path}{'&' if '?' in path else '?'}token={web.studio.token}", X_FrameCraft_Token=None)[0] == 403  # never from an address
+        assert ask(web, "GET", path, X_ReelForge_Token=None)[0] == 403
+        assert ask(web, "GET", f"{path}{'&' if '?' in path else '?'}token={web.studio.token}", X_ReelForge_Token=None)[0] == 403  # never from an address
     assert media(web, token="")[0] == media(web, token=web.studio.token)[0] == 403
 
 
@@ -116,7 +116,7 @@ def test_headers_and_page(web):
         assert policy.startswith("default-src 'self';") and "unsafe" not in policy and "frame-ancestors 'none'" in policy
         assert (h["X-Content-Type-Options"], h["Referrer-Policy"], h["Cross-Origin-Resource-Policy"]) == ("nosniff", "no-referrer", "same-origin")
         assert "Access-Control-Allow-Origin" not in h
-    folder = ROOT / "framecraft/studio"
+    folder = ROOT / "reelforge/studio"
     page, script = (folder / "index.html").read_text(encoding="utf-8"), (folder / "app.js").read_text(encoding="utf-8")
     assert not re.search(r"<script>|<style|\son\w+=|style=|https?://", page)
     assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|localStorage|sessionStorage|https?://", script)
@@ -138,13 +138,13 @@ def test_there_is_no_way_to_publish_or_to_spend(web):
     web.studio.runner.add = lambda name, action, cmd: started.append(cmd) or {}
     for action in ("film", "draft"):
         assert ask(web, "POST", "/api/run", {"project": "影片", "action": action})[0] == 200
-    assert [c[:5] for c in started] == [[sys.executable, "-P", "-m", "framecraft", "autopilot"]] * 2
+    assert [c[:5] for c in started] == [[sys.executable, "-P", "-m", "reelforge", "autopilot"]] * 2
     assert [c[8:] for c in started] == [["--ab"], ["--ab", "--draft"]]
     for bad in ({"action": "publish"}, {"action": "film", "args": ["--approve-publish"]}, {"action": "film", "command": "x"}, {"action": "film", "engine": "x"},
                 {"action": "film --submit"},                {"action": "film", "workflow": "w.json"}, {"action": "covers", "variant": "../A"}, {}):
         assert ask(web, "POST", "/api/run", {"project": "影片"} | bad)[0] == 422
     assert len(started) == 2
-    code = (ROOT / "framecraft/studio/server.py").read_text(encoding="utf-8")
+    code = (ROOT / "reelforge/studio/server.py").read_text(encoding="utf-8")
     assert "shell=True" not in code and not re.search(r"import.*publish|publish_all|--submit\"", code)
 
 
@@ -162,9 +162,9 @@ def test_a_film_on_hold_shows_the_command_only(web, root):
 def test_a_folder_name_cannot_become_an_instruction(monkeypatch):
     bad = "a$(calc)"
     if os.name == "nt":
-        assert all("rename" in command(["framecraft", x]) for x in (bad, 'a"b', "a`b", "a%PATH%", "a\u201db")) and command(["framecraft", "a b & c"]) == 'framecraft "a b & c"'
+        assert all("rename" in command(["reelforge", x]) for x in (bad, 'a"b', "a`b", "a%PATH%", "a\u201db")) and command(["reelforge", "a b & c"]) == 'reelforge "a b & c"'
     else:
-        assert command(["framecraft", bad]) == f"framecraft '{bad}'"
+        assert command(["reelforge", bad]) == f"reelforge '{bad}'"
 
 
 # ---------- the folder ----------
@@ -362,7 +362,7 @@ def test_the_page_in_a_browser(web, root, make_video):
         page.wait_for_selector("#stages td")
         assert page.url == f"http://{web.address}/" and web.studio.token not in page.evaluate("JSON.stringify([location.href, document.referrer, document.cookie])")
         assert not any(web.studio.token in u for u in urls[1:]) and all(u.startswith(f"http://{web.address}/") for u in urls)
-        assert page.inner_text("#stages td") == EVIL and page.locator("main img[src=x]").count() == 0 and page.title() == "FrameCraft Studio"
+        assert page.inner_text("#stages td") == EVIL and page.locator("main img[src=x]").count() == 0 and page.title() == "ReelForge Studio"
         assert page.locator("#films video").count() == 2 and "--approve-publish" in page.inner_text("#commands") and page.locator("#hold button").count() == 0
         # evaluate(), because the policy of the page also stops the eval that wait_for_function() needs
         page.evaluate("Promise.all([...document.querySelectorAll('video')].map(v => v.error || v.readyState || new Promise(r => v.onloadedmetadata = v.onerror = r)))")

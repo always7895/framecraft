@@ -3,7 +3,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from framecraft.qa import ablation_harness as ab
+from reelforge.qa import ablation_harness as ab
 
 LONG = "Always describe the light source before the subject.\nNever reuse a shot from an earlier film.\n"
 SHORT = "Keep every answer short and check your work.\n"

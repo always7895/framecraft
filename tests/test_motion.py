@@ -8,14 +8,14 @@ from PIL import Image, ImageDraw
 from pydantic import ValidationError
 from test_assembler import FONT, H, W, cut, needs_font, tl
 
-from framecraft.audio.words import Words, estimate_words
-from framecraft.media import Encoder, atomic_write_json, decode, probe, run, tool
-from framecraft.post import grade, master_assembler
-from framecraft.post.grade import Look, graded, read_cube
-from framecraft.post.master_assembler import POP, Card, CardLayer, _frames, _over, assemble, captions
-from framecraft.post.transitions import Transition
-from framecraft.qa import flash_gate, vqa_gate
-from framecraft.qa.structure_gate import text_contrast
+from reelforge.audio.words import Words, estimate_words
+from reelforge.media import Encoder, atomic_write_json, decode, probe, run, tool
+from reelforge.post import grade, master_assembler
+from reelforge.post.grade import Look, graded, read_cube
+from reelforge.post.master_assembler import POP, Card, CardLayer, _frames, _over, assemble, captions
+from reelforge.post.transitions import Transition
+from reelforge.qa import flash_gate, vqa_gate
+from reelforge.qa.structure_gate import text_contrast
 
 KINDS = ("flash", "zoom", "whip", "dissolve", "slide")
 

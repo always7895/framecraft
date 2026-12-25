@@ -48,8 +48,8 @@ jobs:
       - run: ruff check .
       - run: pytest -rs --ignore=tests/test_wheel.py # the wheel job covers it
       - run: |
-          for s in general_creative commercial_brand short_drama documentary tech_explainer; do framecraft copy "$s"; done
-          framecraft copy
+          for s in general_creative commercial_brand short_drama documentary tech_explainer; do reelforge copy "$s"; done
+          reelforge copy
   render-regression: # a reminder: a commit that is meant to change the picture differs too, and a person decides
     if: github.event_name == 'pull_request'
     needs: privacy
@@ -95,11 +95,11 @@ jobs:
           "$bin/python" -m pip install "$(ls "$GITHUB_WORKSPACE"/dist/*.whl)[ffmpeg]"
           echo "$bin" >> "$GITHUB_PATH"
         working-directory: ${{ runner.temp }}
-      - run: framecraft doctor
+      - run: reelforge doctor
         working-directory: ${{ runner.temp }}
-      - run: framecraft autopilot --demo --out demo && test -s demo/film_A.mp4 && test -s demo/provenance.json
+      - run: reelforge autopilot --demo --out demo && test -s demo/film_A.mp4 && test -s demo/provenance.json
         working-directory: ${{ runner.temp }}
-      - run: framecraft skills install --dest skills && test -s skills/cloud-video-production/SKILL.md
+      - run: reelforge skills install --dest skills && test -s skills/cloud-video-production/SKILL.md
         working-directory: ${{ runner.temp }}
   docker:
     needs: privacy
@@ -108,14 +108,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build -t framecraft .
-      - run: docker run --rm framecraft doctor
-      - run: docker run --rm --entrypoint sh framecraft -c 'framecraft skills install --dest skills && test -s skills/cloud-video-production/SKILL.md'
+      - run: docker build -t reelforge .
+      - run: docker run --rm reelforge doctor
+      - run: docker run --rm --entrypoint sh reelforge -c 'reelforge skills install --dest skills && test -s skills/cloud-video-production/SKILL.md'
       - run: |
           mkdir work
-          docker run --rm -v "$PWD/work:/work" --user "$(id -u):$(id -g)" framecraft autopilot --demo --out demo
+          docker run --rm -v "$PWD/work:/work" --user "$(id -u):$(id -g)" reelforge autopilot --demo --out demo
           test -s work/demo/film_A.mp4
-      - run: echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | docker run --rm -i framecraft mcp --root /work | grep -q framecraft_audit_qa
+      - run: echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | docker run --rm -i reelforge mcp --root /work | grep -q reelforge_audit_qa
   docker-lowmem:
     needs: privacy
     runs-on: ubuntu-latest
@@ -128,26 +128,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build -t framecraft .
+      - run: docker build -t reelforge .
       - name: Add a CJK font, for this test only
         run: |
-          docker build -t framecraft-lowmem - <<'EOF'
-          FROM framecraft
+          docker build -t reelforge-lowmem - <<'EOF'
+          FROM reelforge
           USER root
           RUN apt-get update && apt-get install -y --no-install-recommends fonts-noto-cjk
-          USER framecraft
+          USER reelforge
           EOF
       - name: 60 seconds with cards, karaoke, A and B and both gates in 3 GB
         run: |
           mkdir work
           docker run --rm --memory=3g --memory-swap=3g -v "$PWD/work:/work" -v "$PWD/tools:/tools:ro" --user "$(id -u):$(id -g)" \
-            --entrypoint python framecraft-lowmem -u /tools/lowmem_check.py --out out --profile ${{ matrix.profile }} --cgroup
+            --entrypoint python reelforge-lowmem -u /tools/lowmem_check.py --out out --profile ${{ matrix.profile }} --cgroup
   remotion-template:
     needs: privacy
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: framecraft/backends/web_renderer/remotion_template
+        working-directory: reelforge/backends/web_renderer/remotion_template
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

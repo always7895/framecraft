@@ -10,20 +10,20 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from framecraft.audio.voiceover import RATE as VO_RATE
-from framecraft.audio.voiceover import track
-from framecraft.audio.words import Word, Words, estimate_words
-from framecraft.backends.base import JobSpec
-from framecraft.backends.fal_video import FalVideoBackend
-from framecraft.backends.flow import FlowPolicy
-from framecraft.clip.beatsync import snap_brief
-from framecraft.clip.silence import keep, retime, silences
-from framecraft.mcp_server import RpcError, Workspace
-from framecraft.orchestration.cpm_dag import Task, index, schedule, verify_schedule
-from framecraft.post.master_assembler import Card, CardLayer, Cut, Timeline
-from framecraft.qa import ablation_harness as ah
-from framecraft.qa import flash_gate
-from framecraft.qa.vqa_gate import sound_delay
+from reelforge.audio.voiceover import RATE as VO_RATE
+from reelforge.audio.voiceover import track
+from reelforge.audio.words import Word, Words, estimate_words
+from reelforge.backends.base import JobSpec
+from reelforge.backends.fal_video import FalVideoBackend
+from reelforge.backends.flow import FlowPolicy
+from reelforge.clip.beatsync import snap_brief
+from reelforge.clip.silence import keep, retime, silences
+from reelforge.mcp_server import RpcError, Workspace
+from reelforge.orchestration.cpm_dag import Task, index, schedule, verify_schedule
+from reelforge.post.master_assembler import Card, CardLayer, Cut, Timeline
+from reelforge.qa import ablation_harness as ah
+from reelforge.qa import flash_gate
+from reelforge.qa.vqa_gate import sound_delay
 
 
 # Counterexample 1: silence.py zero-width word slice & trailing partial sound window
@@ -118,7 +118,7 @@ def test_ce09_provenance_strictness_downgrade():
     rank = {"allowed": 0, "unknown": 1, "forbidden": 2}
     assert rank["unknown"] > rank["allowed"] and rank["forbidden"] > rank["unknown"]
     # Verify autopilot.py uses strictness ranking
-    src = (Path(__file__).resolve().parents[1] / "framecraft/pipeline/autopilot.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "reelforge/pipeline/autopilot.py").read_text(encoding="utf-8")
     assert 'rank = {"allowed": 0, "unknown": 1, "forbidden": 2}' in src
 
 
@@ -145,7 +145,7 @@ def test_ce11_words_place_short_span_clean_error():
 def test_ce12_vqa_sound_delay_empty_and_finite_antiphase():
     assert sound_delay(np.zeros((0, 2), np.float32), np.zeros((0, 2), np.float32), 48000) == 0
     # Verify JSON-finite guard exists in vqa_gate.py for -inf mono LUFS
-    src = (Path(__file__).resolve().parents[1] / "framecraft/qa/vqa_gate.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "reelforge/qa/vqa_gate.py").read_text(encoding="utf-8")
     assert "99.0" in src and 'np.isfinite(mono["lufs"])' in src
 
 
@@ -178,8 +178,8 @@ def test_ce13_cpm_dag_finite_tiny_dur_and_no_starvation():
 
 # Counterexample 14 & 15: ablation_harness substring CROSS_LEAK & string-concat OUTSIDE_ACCESS
 def test_ce14_15_ablation_harness_no_false_positives():
-    own = {"a.md": "framecraft assemble timeline.json --out film.mp4 --caption-style bold_pop\n"}
-    others = [{"b.md": "framecraft assemble timeline.json --out film.mp4\n"}]
+    own = {"a.md": "reelforge assemble timeline.json --out film.mp4 --caption-style bold_pop\n"}
+    others = [{"b.md": "reelforge assemble timeline.json --out film.mp4\n"}]
     events = [
         {"type": "init", "cwd": "D:/sandbox/t1", "model": "m1"},
         {"type": "tool", "name": "read_file", "input": {"Path": "D:/sandbox/t1/a.md"}, "output": own["a.md"], "error": False},

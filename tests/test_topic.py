@@ -7,9 +7,9 @@ import pytest
 from conftest import needs_ffmpeg
 from test_assembler import needs_font
 
-from framecraft import cli
-from framecraft.planner import topic
-from framecraft.planner.topic import TopicError, parse_json, plan_topic
+from reelforge import cli
+from reelforge.planner import topic
+from reelforge.planner.topic import TopicError, parse_json, plan_topic
 
 
 def shot(seconds=1.5, effect="caustics", **kw):
@@ -43,9 +43,9 @@ def llm(monkeypatch):
 
     s = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=s.serve_forever, daemon=True).start()
-    monkeypatch.setenv("FRAMECRAFT_LLM_BASE_URL", f"http://127.0.0.1:{s.server_port}/v1")
-    monkeypatch.setenv("FRAMECRAFT_LLM_MODEL", "tiny")
-    for e in ("FRAMECRAFT_TTS_COMMAND", "FRAMECRAFT_KOKORO_PYTHON"):
+    monkeypatch.setenv("REELFORGE_LLM_BASE_URL", f"http://127.0.0.1:{s.server_port}/v1")
+    monkeypatch.setenv("REELFORGE_LLM_MODEL", "tiny")
+    for e in ("REELFORGE_TTS_COMMAND", "REELFORGE_KOKORO_PYTHON"):
         monkeypatch.delenv(e, raising=False)
     yield state
     s.shutdown()
@@ -109,18 +109,18 @@ def test_the_plan_cannot_reach_files_rights_or_publishing(llm):
 def test_missing_settings_are_named_and_no_sample_is_passed_off(monkeypatch, tmp_path, capsys):
     assert cli.main(["autopilot", "--topic", "rivers", "--out", str(tmp_path / "o")]) == 1
     err = capsys.readouterr().err
-    assert "LLM_NOT_CONFIGURED" in err and "FRAMECRAFT_LLM_BASE_URL, FRAMECRAFT_LLM_MODEL" in err and not (tmp_path / "o").exists()
-    monkeypatch.setenv("FRAMECRAFT_LLM_MODEL", "m")
-    for url, word in (("https://llm.example.com/v1", "FRAMECRAFT_LLM_API_KEY"), ("http://llm.example.com/v1", "https")):
-        monkeypatch.setenv("FRAMECRAFT_LLM_BASE_URL", url)
+    assert "LLM_NOT_CONFIGURED" in err and "REELFORGE_LLM_BASE_URL, REELFORGE_LLM_MODEL" in err and not (tmp_path / "o").exists()
+    monkeypatch.setenv("REELFORGE_LLM_MODEL", "m")
+    for url, word in (("https://llm.example.com/v1", "REELFORGE_LLM_API_KEY"), ("http://llm.example.com/v1", "https")):
+        monkeypatch.setenv("REELFORGE_LLM_BASE_URL", url)
         with pytest.raises(TopicError, match=word) as e:
             plan_topic("rivers")
         assert e.value.code == "LLM_NOT_CONFIGURED"
-        monkeypatch.setenv("FRAMECRAFT_LLM_API_KEY", "abc")
+        monkeypatch.setenv("REELFORGE_LLM_API_KEY", "abc")
 
 
 def test_server_errors_do_not_show_the_key(llm, monkeypatch):
-    monkeypatch.setenv("FRAMECRAFT_LLM_API_KEY", "k3y-of-the-test")
+    monkeypatch.setenv("REELFORGE_LLM_API_KEY", "k3y-of-the-test")
     llm |= {"status": 401, "raw": b"wrong key k3y-of-the-test"}
     with pytest.raises(TopicError, match="LLM_REQUEST_FAILED.*401") as e:
         plan_topic("rivers")
@@ -148,8 +148,8 @@ def test_the_voice_fits_the_language(monkeypatch, tmp_path):
     assert topic._voice("en") is None
     python = tmp_path / "python"
     python.write_bytes(b"")
-    monkeypatch.setenv("FRAMECRAFT_KOKORO_PYTHON", str(python))
-    monkeypatch.delenv("FRAMECRAFT_TTS_COMMAND", raising=False)
+    monkeypatch.setenv("REELFORGE_KOKORO_PYTHON", str(python))
+    monkeypatch.delenv("REELFORGE_TTS_COMMAND", raising=False)
     assert (topic._voice("en-US"), topic._voice("zh-Hant"), topic._voice("fi")) == ("af_heart", "zf_xiaobei", None)
 
 

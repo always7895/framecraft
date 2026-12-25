@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 from conftest import ROOT
 
-import framecraft
-from framecraft import cli, skills
-from framecraft.backends import JobSpec
-from framecraft.backends.registry import BACKENDS, backend
-from framecraft.media import write_image
+import reelforge
+from reelforge import cli, skills
+from reelforge.backends import JobSpec
+from reelforge.backends.registry import BACKENDS, backend
+from reelforge.media import write_image
 
 
 def test_backends_lists_every_backend(capsys):
@@ -49,8 +49,8 @@ def test_tools_are_reachable(capsys):
 def test_version_is_the_same_everywhere():
     meta = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     release = json.loads((ROOT / "GITHUB_METADATA_BILINGUAL.json").read_text(encoding="utf-8"))["release"]
-    assert meta["name"] == "framecraft-studio" and set(meta["scripts"]) == {"framecraft", "framecraft-studio"} and len(set(meta["scripts"].values())) == 1
-    assert "publish" not in meta["optional-dependencies"] and meta["version"] == framecraft.__version__ == release["tag"].removeprefix("v")
+    assert meta["name"] == "reelforge" and set(meta["scripts"]) == {"reelforge"} and len(set(meta["scripts"].values())) == 1
+    assert "publish" not in meta["optional-dependencies"] and meta["version"] == reelforge.__version__ == release["tag"].removeprefix("v")
     assert f"v{meta['version']}" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
 
@@ -67,21 +67,21 @@ def test_skill_is_short_and_every_command_exists(path):
     head = re.match(r"---\nname: (\S+)\ndescription: (.+)\n---\n", text)
     assert head and head[1] == path.parent.name and len(head[2]) <= 1024 and len(text.splitlines()) <= 90
     known = {"backends", "lock", "plan", "submit", "assemble", "schema", *cli.TOOLS}
-    used = re.findall(r"^framecraft (\S+)", text, re.M)
+    used = re.findall(r"^reelforge (\S+)", text, re.M)
     assert used and set(used) <= known
-    for flag_line in re.findall(r"^framecraft (?:plan|submit) (\S+)", text, re.M):
+    for flag_line in re.findall(r"^reelforge (?:plan|submit) (\S+)", text, re.M):
         assert flag_line in BACKENDS
-    for rel in re.findall(r"`((?:framecraft|examples|tools)/[\w./]+)`", text):
+    for rel in re.findall(r"`((?:reelforge|examples|tools)/[\w./]+)`", text):
         assert (ROOT / rel).exists(), rel
 
 
 def test_nothing_asks_pip_for_a_package_that_is_not_on_pypi():
     """Somebody else could take the free name. Until it is ours, pip gets the tagged source."""
-    files = [p for d in ("framecraft", "docs", "notebooks", "examples") for p in (ROOT / d).rglob("*") if p.suffix in (".py", ".md", ".ipynb")] + list(ROOT.glob("README*.md"))
+    files = [p for d in ("reelforge", "docs", "notebooks", "examples") for p in (ROOT / d).rglob("*") if p.suffix in (".py", ".md", ".ipynb")] + list(ROOT.glob("README*.md"))
     for p in files:
         text = p.read_text(encoding="utf-8")
-        assert "uvx" not in text and not re.search(r"""pip install [^\n`]*framecraft-studio(?!\S* @ git\+)""", text), p
-    assert framecraft.requirement("ffmpeg") == f'"framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v{framecraft.__version__}"'
+        assert "uvx" not in text and not re.search(r"""pip install [^\n`]*(?<!/)reelforge(?!\S* @ git\+)""", text), p
+    assert reelforge.requirement("ffmpeg") == f'"reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v{reelforge.__version__}"'
 
 
 def test_skills_install_copies_everything_and_overwrites_nothing(tmp_path, capsys):
@@ -117,14 +117,19 @@ def test_job_examples_validate():
 
 
 def test_readme_languages_match():
+    langs = ("README.md", "README.zh-TW.md", "README.zh-CN.md", "README.ja.md", "README.ko.md", "README.es.md")
+    for fn in langs:
+        assert (ROOT / fn).is_file(), f"missing multilingual README: {fn}"
     en, zh = ((ROOT / n).read_text(encoding="utf-8") for n in ("README.md", "README.zh-TW.md"))
-    assert "README.zh-TW.md" in en.splitlines()[0] and "README.md" in zh.splitlines()[0]
+    for fn in langs:
+        t = (ROOT / fn).read_text(encoding="utf-8")
+        assert f'pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v{reelforge.__version__}"' in t and "[mcp]" not in t
+        assert "README.md" in t.splitlines()[0] or "**English**" in t.splitlines()[0]
+        assert "README.zh-TW.md" in t.splitlines()[0] or "**繁體中文**" in t.splitlines()[0]
     assert not re.search("[\u3000-\u9fff]", en.split("\n", 1)[1]), "README.md is English only, below the line that switches the language"
     for text in (en, zh):
-        assert f'pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v{framecraft.__version__}"' in text and "[mcp]" not in text
         assert "docs/TESTED.md" in text and "not recorded" not in text and "無紀錄" not in text
-        assert text.index("pip install framecraft`") < text.index("## ")  # the warning about the other package comes first
-    assert re.findall(r"^#+ ", en, re.M) == re.findall(r"^#+ ", zh, re.M) and re.findall(r"^framecraft .*?(?=  |$)", en, re.M) == re.findall(r"^framecraft .*?(?=  |$)", zh, re.M)
+    assert re.findall(r"^#+ ", en, re.M) == re.findall(r"^#+ ", zh, re.M) and re.findall(r"^reelforge .*?(?=  |$)", en, re.M) == re.findall(r"^reelforge .*?(?=  |$)", zh, re.M)
     assert re.findall(r"!\[.*?\]\((.*?)\)", en) == re.findall(r"!\[.*?\]\((.*?)\)", zh)
 
 
@@ -136,7 +141,7 @@ def test_demo_pictures_are_small_and_used():
 
 
 def test_brief_and_meta_examples_validate():
-    from framecraft.pipeline.autopilot import Brief
-    from framecraft.publish import Meta
+    from reelforge.pipeline.autopilot import Brief
+    from reelforge.publish import Meta
     Brief.model_validate_json((ROOT / "examples/brief.json").read_bytes())
     Meta.model_validate_json((ROOT / "examples/publish_meta.json").read_bytes())

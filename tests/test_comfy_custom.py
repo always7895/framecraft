@@ -9,12 +9,12 @@ from conftest import ROOT, moving, needs_ffmpeg
 from test_assembler import needs_font
 from test_autopilot import brief
 
-from framecraft.backends import comfy_custom as cc
-from framecraft.backends.base import BackendError, JobSpec, StartEndFrameSpec
-from framecraft.backends.comfy_custom import ComfyCustomBackend
-from framecraft.backends.registry import native
-from framecraft.media import probe, read_image, write_image
-from framecraft.pipeline.autopilot import Autopilot
+from reelforge.backends import comfy_custom as cc
+from reelforge.backends.base import BackendError, JobSpec, StartEndFrameSpec
+from reelforge.backends.comfy_custom import ComfyCustomBackend
+from reelforge.backends.registry import native
+from reelforge.media import probe, read_image, write_image
+from reelforge.pipeline.autopilot import Autopilot
 
 FLOWS = ROOT / "examples/comfy_workflows"
 STILL = {"prompt": "6.inputs.text", "negative_prompt": "7.inputs.text", "seed": "3.inputs.seed", "width": "5.inputs.width", "height": "5.inputs.height"}
@@ -71,7 +71,7 @@ def comfy(tmp_path, monkeypatch):
 
     s = ThreadingHTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=s.serve_forever, daemon=True).start()
-    monkeypatch.setenv("FRAMECRAFT_COMFY_LOCAL_URL", f"http://127.0.0.1:{s.server_port}")
+    monkeypatch.setenv("REELFORGE_COMFY_LOCAL_URL", f"http://127.0.0.1:{s.server_port}")
     yield seen
     s.shutdown()
     s.server_close()
@@ -83,7 +83,7 @@ def test_values_are_put_into_a_copy_of_the_workflow(tmp_path, frame_files):
     g = meta["workflow"]
     assert (g["6"]["inputs"]["text"], g["3"]["inputs"]["seed"], g["55"]["inputs"]["width"], g["55"]["inputs"]["length"]) == ("wind", 0, 64, 9)
     assert g["7"]["inputs"]["text"].startswith("static")  # the job has no negative prompt, so the one of the file stays
-    assert g["52"]["inputs"]["image"].startswith("framecraft_") and "首幀" not in json.dumps(g, ensure_ascii=False) and meta["not_bound"] == ["fps"]
+    assert g["52"]["inputs"]["image"].startswith("reelforge_") and "首幀" not in json.dumps(g, ensure_ascii=False) and meta["not_bound"] == ["fps"]
     both = {**STILL, "prompt": ["6.inputs.text", "7.inputs.text"]}
     del both["negative_prompt"]
     g = ComfyCustomBackend(tmp_path).plan(still(params={**still().params, "bind": both})).metadata["workflow"]
@@ -130,7 +130,7 @@ def test_a_missing_node_stops_before_anything_is_sent(comfy, tmp_path, frame_fil
 
 @needs_ffmpeg
 def test_pictures_become_a_clip_and_a_busy_queue_is_respected(comfy, tmp_path, frame_files, monkeypatch):
-    monkeypatch.setenv("FRAMECRAFT_COMFY_TOKEN", "remote-only")
+    monkeypatch.setenv("REELFORGE_COMFY_TOKEN", "remote-only")
     b = ComfyCustomBackend(tmp_path / "o", poll_s=0.01)
     comfy["running"] = ["x"]
     with pytest.raises(BackendError, match="already has 1 jobs"):

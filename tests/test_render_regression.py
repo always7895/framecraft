@@ -5,7 +5,7 @@ import render_regression
 from conftest import ROOT, moving, needs_ffmpeg
 from render_regression import differences, main
 
-from framecraft.media import run, tool
+from reelforge.media import run, tool
 
 pytestmark = needs_ffmpeg
 MUSIC = "aevalsrc=0.2*sin(2*PI*(200+90*t)*t):s=48000"
@@ -65,7 +65,7 @@ def test_one_frame_shown_at_another_time_differs(film, tmp_path):
 def tree(tmp_path_factory):
     """The package as it is now, committed to a repository of its own."""
     root = tmp_path_factory.mktemp("程式 tree")
-    shutil.copytree(ROOT / "framecraft", root / "framecraft", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "reelforge", root / "reelforge", ignore=shutil.ignore_patterns("__pycache__"))
     for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"]):
         run(["git", "-C", str(root), "-c", "core.autocrlf=false", *args])
     return root
@@ -79,7 +79,7 @@ def tree(tmp_path_factory):
 def test_old_code_against_new_code(tree, monkeypatch, capsys, file, old, new, code, said, unsaid):
     monkeypatch.setattr(render_regression, "ROOT", tree)
     if file:
-        path = tree / "framecraft" / file
+        path = tree / "reelforge" / file
         before = path.read_bytes()
         assert before.count(old.encode()) == 1
         path.write_bytes(before.replace(old.encode(), new.encode()))

@@ -6,9 +6,9 @@ import pytest
 from pydantic import ValidationError
 from test_publish import FACTS, META, POSTIZ_URL, TOKEN, FakeWeb, no_tokens_and_no_network, record, send, tokens  # noqa: F401  fixtures
 
-from framecraft.publish import Meta
-from framecraft.publish import base as pub
-from framecraft.publish.receipts import Receipts
+from reelforge.publish import Meta
+from reelforge.publish import base as pub
+from reelforge.publish.receipts import Receipts
 
 SOON = datetime.now(UTC) + timedelta(days=2)
 TWO = META.model_copy(update={"postiz": pub.PostizTarget(channels=[{"id": "ch-1", "type": "youtube"}, {"id": "ch-2", "type": "mastodon", "settings": {"x": 1}}], schedule_at=SOON)})

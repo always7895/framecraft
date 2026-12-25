@@ -1,7 +1,7 @@
 # data_shock
 
 ```bash
-framecraft autopilot examples/templates/data_shock/brief.json --out out/data_shock
+reelforge autopilot examples/templates/data_shock/brief.json --out out/data_shock
 ```
 
 Six seconds, one number: large outlined text, `flash`, `whip` and `dissolve`, table `cool_tech`, grain 1. Every figure is about the film itself. Put your own number in `card` and be able to name its source.

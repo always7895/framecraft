@@ -22,14 +22,14 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
 from privacy_scan import scan_blob  # noqa: E402
 
-from framecraft.backends import JobSpec  # noqa: E402
-from framecraft.backends.procedural import ProceduralBackend, ProceduralSpec, painter  # noqa: E402
-from framecraft.media import Encoder, decode, run, tool  # noqa: E402
-from framecraft.pipeline.autopilot import DEMO, Autopilot, Brief  # noqa: E402
-from framecraft.post import audio_master  # noqa: E402
-from framecraft.post.master_assembler import Card, Cut, Timeline, assemble, find_font  # noqa: E402
-from framecraft.publish import PLATFORMS  # noqa: E402
-from framecraft.qa import structure_gate, visual_report, vqa_gate  # noqa: E402
+from reelforge.backends import JobSpec  # noqa: E402
+from reelforge.backends.procedural import ProceduralBackend, ProceduralSpec, painter  # noqa: E402
+from reelforge.media import Encoder, decode, run, tool  # noqa: E402
+from reelforge.pipeline.autopilot import DEMO, Autopilot, Brief  # noqa: E402
+from reelforge.post import audio_master  # noqa: E402
+from reelforge.post.master_assembler import Card, Cut, Timeline, assemble, find_font  # noqa: E402
+from reelforge.publish import PLATFORMS  # noqa: E402
+from reelforge.qa import structure_gate, visual_report, vqa_gate  # noqa: E402
 
 OUT = ROOT / "docs" / "demos"
 BG, PANEL, INK, DIM, LINE = "#0C1117", "#151C25", "#F1F5F9", "#9AA8B8", "#2F3D4D"
@@ -91,8 +91,8 @@ def gif(frames: list[np.ndarray], fps: int, out: Path, colors: int = 128) -> Non
 
 def architecture(work: Path) -> None:
     b = Board(1600, 900)
-    b.text(60, 44, "FrameCraft: from a brief to an upload package", 36)
-    b.text(60, 96, "從企劃到發布包，八個階段，一個指令    framecraft autopilot BRIEF.json", 20, DIM)
+    b.text(60, 44, "ReelForge: from a brief to an upload package", 36)
+    b.text(60, 96, "從企劃到發布包，八個階段，一個指令    reelforge autopilot BRIEF.json", 20, DIM)
     stages = (("1", "Storyboard", "分鏡與 A/B 鉤子", "one hook, or two to test", BLUE), ("2", "Schedule", "排程與預算", "critical path, credit budget", BLUE),
               ("3", "Engines", "引擎路由", "first engine that accepts the job", BLUE), ("4", "Look", "視覺與字卡", "text motion, backings, transitions", BLUE),
               ("5", "Sound", "聲音母帶", "LUFS and dBTP after AAC", AMBER), ("6", "Quality gates", "品質硬閘", "frozen background, WCAG, mono", GREEN),
@@ -135,7 +135,7 @@ def architecture(work: Path) -> None:
 def shader(work: Path) -> None:
     w, h, n, fps = 180, 320, 20, 10
     panels = [("GLSL in Three.js", "threejs", None)]
-    from framecraft.backends.threejs_fx import ThreeJsBackend
+    from reelforge.backends.threejs_fx import ThreeJsBackend
     job = JobSpec(id="glsl", project="demo", kind="fx", width=1080, height=1920, fps=fps, num_frames=n, seed=7,
                   params={"subject": {"shape": "torus", "color": "#C9D2D6", "metalness": 0.5}, "effects": {"caustics": 1.3, "volumetric": 1.0, "particles": 320, "glow": 1.4}})
     clips = [list(decode(ThreeJsBackend(work).submit(job).outputs[0], w, h))]
@@ -275,7 +275,7 @@ def publish(work: Path) -> None:
     for i, line in enumerate(("dry run unless --approve-publish", "token from the environment only", "known hosts only, https only",
                               "receipts stop a second post", "asset rights must be declared")):
         b.text(1174, 634 + i * 28, line, 17, GREEN)
-    b.text(60, 806, "framecraft publish --video film.mp4 --platforms all --meta meta.json", 20)
+    b.text(60, 806, "reelforge publish --video film.mp4 --platforms all --meta meta.json", 20)
     b.text(60, 842, "Limits: platform documents read in December 2026, some set stricter here. They can change. Text limits of package-only platforms only warn.", 16, DIM)
     page = b.pixels()
     page[206:206 + 270, 1370:1370 + 152] = cv2.resize(cover, (152, 270), interpolation=cv2.INTER_AREA)

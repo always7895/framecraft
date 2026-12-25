@@ -1,4 +1,4 @@
-"""framecraft voice: the installation against a repository on this machine, and the speech process with a stand-in for the model."""
+"""reelforge voice: the installation against a repository on this machine, and the speech process with a stand-in for the model."""
 import hashlib
 import http.server
 import json
@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 from conftest import ROOT, needs_ffmpeg
 
-from framecraft import cli
-from framecraft.audio import breezy_runner, tts, voice_setup, voiceover
-from framecraft.audio.voiceover import Segment, provider, synthesize
-from framecraft.backends.base import BackendError
+from reelforge import cli
+from reelforge.audio import breezy_runner, tts, voice_setup, voiceover
+from reelforge.audio.voiceover import Segment, provider, synthesize
+from reelforge.backends.base import BackendError
 
 DATA = {"a.onnx": b"weights" * 1000, "voices/v.json": b"{}"}
 FAKE = '''
@@ -40,9 +40,9 @@ def home(tmp_path, monkeypatch):
     state = tmp_path / "使用者 小明"
     runner = tmp_path / "執行 fake.py"
     runner.write_text(FAKE, encoding="utf-8")
-    monkeypatch.setenv("FRAMECRAFT_STATE_DIR", str(state))
+    monkeypatch.setenv("REELFORGE_STATE_DIR", str(state))
     monkeypatch.setenv("LOADS", str(tmp_path / "loads"))
-    for e in ("FRAMECRAFT_TTS_COMMAND", "FRAMECRAFT_KOKORO_PYTHON"):
+    for e in ("REELFORGE_TTS_COMMAND", "REELFORGE_KOKORO_PYTHON"):
         monkeypatch.delenv(e, raising=False)
     monkeypatch.setattr(tts, "BREEZY_RUNNER", runner)
     monkeypatch.setattr(voice_setup, "FILES", {k: (len(v), hashlib.sha256(v).hexdigest()) for k, v in DATA.items()})
@@ -168,15 +168,15 @@ def test_other_languages_are_refused_instead_of_silent(ready, tmp_path, text):
 
 
 def test_without_any_voice_the_error_names_the_command(home):
-    with pytest.raises(BackendError, match="framecraft voice install"):
+    with pytest.raises(BackendError, match="reelforge voice install"):
         provider(seg("你好"))
-    with pytest.raises(BackendError, match="framecraft voice install"):
+    with pytest.raises(BackendError, match="reelforge voice install"):
         voiceover.provider(seg("你好", provider="breezyvoice")).speak("你好", home / "x.wav")
     assert "no voice nobody" in tts.BreezyVoiceTTSProvider().errors("nobody")[1]
 
 
 def test_the_pinned_packages_have_hashes():
-    lines = (ROOT / "framecraft/audio/voice_requirements.txt").read_text(encoding="utf-8")
+    lines = (ROOT / "reelforge/audio/voice_requirements.txt").read_text(encoding="utf-8")
     assert {"onnxruntime", "numpy"} <= {x.split("==")[0] for x in lines.splitlines() if "==" in x and not x.startswith((" ", "#"))}
     assert all("--hash=sha256:" in x for x in lines.split("==")[1:])
 

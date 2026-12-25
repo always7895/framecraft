@@ -2,20 +2,20 @@
 
 兩個指令都在本機以 CPU 執行，不上傳任何內容，也不需要帳號。
 
-## 旁白：`framecraft voice`
+## 旁白：`reelforge voice`
 
 ```bash
-framecraft voice install --yes
-framecraft voice say "今天天氣很好，我們出門走走。" --out hello.wav
+reelforge voice install --yes
+reelforge voice say "今天天氣很好，我們出門走走。" --out hello.wav
 ```
 
 - `install` 會先列出來源、大小與每個元件的授權，同意後才下載。模型 523 MB，連同獨立的 Python 環境約 650 MB。檔案釘死版本與 SHA-256，不符就刪除並停止；下載中斷可重跑續傳。需要 onnxruntime 有提供輪檔的平台：Windows、Linux、Apple 晶片的 macOS 14 以上，Python 3.11 到 3.14。其中只有 Windows 實測過。
-- 安裝後，企劃的旁白段落不寫 `provider` 和 `voice` 就會用它。你自己的錄音、`FRAMECRAFT_TTS_COMMAND` 與 kokoro 設定仍優先。
+- 安裝後，企劃的旁白段落不寫 `provider` 和 `voice` 就會用它。你自己的錄音、`REELFORGE_TTS_COMMAND` 與 kokoro 設定仍優先。
 - 同一輪不論幾段，模型只載入一次；全部唸完就關閉並釋放記憶體。
 - 支援華語（可夾英文）與英文。其他文字會明確報錯。模型未安裝、程式中斷或沒有聲音時也一律報錯，不會輸出靜音。
 - 阿拉伯數字會先轉成中文讀法。多音字沒有額外處理，偶爾會讀錯，請聽過再發布。
-- 音色：`female_tw`（預設）、`female_zh`、`male_zh`。都是合成的聲音，不是任何人的錄音；FrameCraft 不提供聲音複製。
-- `framecraft voice remove` 刪除安裝時寫入的全部檔案。
+- 音色：`female_tw`（預設）、`female_zh`、`male_zh`。都是合成的聲音，不是任何人的錄音；ReelForge 不提供聲音複製。
+- `reelforge voice remove` 刪除安裝時寫入的全部檔案。
 
 ### 預設音色怎麼選的
 
@@ -56,12 +56,12 @@ framecraft voice say "今天天氣很好，我們出門走走。" --out hello.wa
 
 樣本與完整數字：[female_tw](voice/female_tw.ogg)、[female_tw 另外 20 句](voice/female_tw_new_sentences.ogg)、[female_zh](voice/female_zh.ogg)、[male_zh](voice/male_zh.ogg)、[evaluation.json](voice/evaluation.json)。Kokoro 與 MeloTTS 只留數字，不附樣本。各模型的來源與授權見 [NOTICE.md](../NOTICE.md)。
 
-## 轉逐字稿：`framecraft transcribe`
+## 轉逐字稿：`reelforge transcribe`
 
 ```bash
 pip install faster-whisper
-framecraft transcribe talk.mp4 --out talk --language zh --model breeze-asr-25 --yes
-framecraft clip talk.mp4 --words talk/words.json --out clips
+reelforge transcribe talk.mp4 --out talk --language zh --model breeze-asr-25 --yes
+reelforge clip talk.mp4 --words talk/words.json --out clips
 ```
 
 - 輸出 `words.json` 與 `words.srt`，前者可直接給 `clip`、`trim-silence` 與 `assemble --words`。

@@ -2,6 +2,13 @@
 
 ## 繁體中文
 
+### v3.0.0
+
+- **專案更名為 ReelForge（`reelforge`）**：解決既有 PyPI 套件名稱衝突；`state_dir()` 自動一次性遷移 `~/.framecraft` 既有的 `receipts.json` 與 `fal_ledger.json`，並透過 `reelforge/env.py` 保留 `FRAMECRAFT_*` 環境變數向下相容。
+- **動態顯存協調（`reelforge/vram.py`）**：於 ComfyUI、本機 GPU LLM、Diffusers 與 Blender 間切換時自動以 `POST /free` 釋放閒置顯存並輪詢 `nvidia-smi` 確認，完整尊重 `--no-local-gpu`、`REELFORGE_DISABLE_LOCAL_GPU=1` 與 `CUDA_VISIBLE_DEVICES`。
+- **五大開源精粹自動剪輯引擎升級**：內建 MIT YuNet ONNX 人臉偵測（支援 OpenCV 4/5）與臨界阻尼彈簧／主動講者／雙講者分割重構圖；300 至 3400 Hz 分聲道 FFT 雙峰自適應去靜音（選配 Silero-VAD ONNX）；三層絕不切字精華切分與 `--llm` 第二階段獨立評分；串流 HSV+Luma 閃光濾除切點＋重拍／Drop＋剪內動作峰值對拍；零幀口型同步漂移的時間軸 B-Roll 自動插入（`reelforge broll`）。
+- **跨硬體 `init`、安全 `harness setup`、三行 `Studio` SDK 與升級 Studio Web UI**：提供一鍵硬體偵測、五款 AI 代理安全 MCP／Skill 設定、`from reelforge import Studio`、`/api/vram`、`/api/autocut` 與 `/api/workflows`，並新增六國語言 README。
+
 ### v2.2.0
 
 - **生態系雲端／分散式後端**：新增 `SwarmUIBackend`（`POST /API/GetNewSession` ＋ `/API/GenerateText2Image`／`/API/GenerateVideo`，全部流量經 `net_guard.py`，本機位址在 `FRAMECRAFT_DISABLE_LOCAL_GPU=1`／`--no-local-gpu` 時鎖定，遠端 HTTPS 仍可用）與 `HttpJobBackend`（通用 Modal／Replicate／fal／RunPod 非同步 Submit+Poll，強制 `--max-usd` 預設 `0.0` 預算鎖、超額拋出 `BudgetLimitError`、支援 `dry_run=True` 估算報告與金鑰全程遮罩），並接入 `registry`、`route` 與 `doctor`。

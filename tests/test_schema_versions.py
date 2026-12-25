@@ -1,19 +1,19 @@
-"""Files of v1.0.1 stay readable, and files of a newer FrameCraft are refused."""
+"""Files of v1.0.1 stay readable, and files of a newer ReelForge are refused."""
 import json
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from framecraft.audio.voiceover import Captions, Segment, Voiceover
-from framecraft.backends.base import JobSpec, Quiet, SourceRef
-from framecraft.media import sha256_file
-from framecraft.pipeline.autopilot import DEMO, Brief, BriefShot, cache_key
-from framecraft.pipeline.report import Report
-from framecraft.post.grade import Look
-from framecraft.post.master_assembler import Card, Cut, Timeline
-from framecraft.post.transitions import Transition
-from framecraft.publish.receipts import Book
-from framecraft.schema.provenance import Asset, Provenance
+from reelforge.audio.voiceover import Captions, Segment, Voiceover
+from reelforge.backends.base import JobSpec, Quiet, SourceRef
+from reelforge.media import sha256_file
+from reelforge.pipeline.autopilot import DEMO, Brief, BriefShot, cache_key
+from reelforge.pipeline.report import Report
+from reelforge.post.grade import Look
+from reelforge.post.master_assembler import Card, Cut, Timeline
+from reelforge.post.transitions import Transition
+from reelforge.publish.receipts import Book
+from reelforge.schema.provenance import Asset, Provenance
 
 # written by Timeline.model_dump_json() and JobSpec.model_dump_json() of v1.0.1
 OLD_TIMELINE = """{"width":360,"height":640,"fps":24,"total_frames":20,"cuts":[{"id":"a","first":0,"last":19,"source":"a.mp4","trim":3,"sha256":null}],
