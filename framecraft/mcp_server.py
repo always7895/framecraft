@@ -16,6 +16,7 @@ import functools
 import json
 import math
 import os
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -115,8 +116,12 @@ class Workspace:
     def path(self, name: str) -> Path:
         """The real place of a path, links followed. Relative paths start at the root."""
         raw = Path(name) if "\0" not in name else None
-        if raw is not None and (raw.drive and not raw.root or name.startswith(("\\", "/"))):
-            # Windows drive-relative (e.g. C:secret.yaml) or root-relative (\outside) must be checked directly, never joined silently
+        if raw is not None and (
+            (raw.drive and not raw.root)
+            or name.startswith(("\\", "/"))
+            or (re.match(r"^[A-Za-z]:", name) and not raw.is_absolute())
+        ):
+            # Windows drive-relative (e.g. C:secret.yaml) or root-relative (\outside) rejected on all OSes
             if not raw.is_absolute():
                 raise RpcError(OUTSIDE_ROOT, "PATH_OUTSIDE_ROOT", f"{name!r} is outside the root folder of this server")
         try:
@@ -163,7 +168,7 @@ class Workspace:
         if isinstance(x, (list, tuple)):
             return [self._inside(v, loose) for v in x]
         if loose and isinstance(x, str):
-            if "\0" in x:
+            if "\0" in x or re.match(r"^[A-Za-z]:", x) or x.startswith(("\\", "/")):
                 self.path(x)
             with contextlib.suppress(OSError, ValueError):  # text that is no path at all
                 p = Path(x)
