@@ -10,9 +10,9 @@ from pydantic import ValidationError
 from test_assembler import needs_font
 from test_autopilot import brief
 
-from framecraft.media import sha256_file
-from framecraft.pipeline.autopilot import Autopilot
-from framecraft.sources import stock
+from reelforge.media import sha256_file
+from reelforge.pipeline.autopilot import Autopilot
+from reelforge.sources import stock
 
 KEY = "k3y-of-the-test"
 
@@ -139,7 +139,7 @@ def test_no_key_names_both_variables():
 def test_stock_query_in_a_brief():
     shot = {"picture": "p", "cause": "c", "seconds": 1, "stock_query": "sea"}
     assert json.loads(brief(shots=[shot]).model_dump_json())["shots"][0]["stock_query"] == "sea"
-    assert "stock_query" not in brief().model_dump_json()  # an older FrameCraft can read a brief that does not use it
+    assert "stock_query" not in brief().model_dump_json()  # an older ReelForge can read a brief that does not use it
     for bad in ({"source": "a.mp4"}, {"engine": "procedural"}):
         with pytest.raises(ValidationError, match="stock_query finds the clip"):
             brief(shots=[{**shot, **bad}])

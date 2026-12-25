@@ -10,18 +10,18 @@ from pydantic import ValidationError
 from test_assembler import needs_font
 from test_publish import tiktok
 
-from framecraft import cli, media
-from framecraft.backends import JobSpec
-from framecraft.backends.procedural import ProceduralBackend, ProceduralSpec, painter
-from framecraft.backends.registry import BACKENDS, native
-from framecraft.media import find_tool, probe, read_image, sha256_file
-from framecraft.pipeline import autopilot
-from framecraft.pipeline.autopilot import DEMO, Autopilot, Brief, cache_key, from_template
-from framecraft.pipeline.timing import resolve_timing
-from framecraft.post import master_assembler
-from framecraft.post.audio_master import master, score
-from framecraft.publish import PLATFORMS, publish_all
-from framecraft.qa.declarative_eval import PRESETS
+from reelforge import cli, media
+from reelforge.backends import JobSpec
+from reelforge.backends.procedural import ProceduralBackend, ProceduralSpec, painter
+from reelforge.backends.registry import BACKENDS, native
+from reelforge.media import find_tool, probe, read_image, sha256_file
+from reelforge.pipeline import autopilot
+from reelforge.pipeline.autopilot import DEMO, Autopilot, Brief, cache_key, from_template
+from reelforge.pipeline.timing import resolve_timing
+from reelforge.post import master_assembler
+from reelforge.post.audio_master import master, score
+from reelforge.publish import PLATFORMS, publish_all
+from reelforge.qa.declarative_eval import PRESETS
 
 
 def brief(**kw):
@@ -87,7 +87,7 @@ def approve(demo, tmp_path, monkeypatch):
     shutil.copytree(demo[1], out)
     web = tiktok("PROCESSING_UPLOAD")
     web.answers = list(web.answers)
-    monkeypatch.setenv("FRAMECRAFT_TIKTOK_TOKEN", "t0ken-for-tests")
+    monkeypatch.setenv("REELFORGE_TIKTOK_TOKEN", "t0ken-for-tests")
     fakes = {n: functools.partial(c, http=web, sleep=lambda s: None) for n, c in PLATFORMS.items()}
     monkeypatch.setattr(autopilot, "publish_all", functools.partial(publish_all, publishers=fakes))
     for owner, name in ((autopilot, "assemble"), (autopilot.audio_master, "master"), (autopilot.vqa_gate, "run_gate"), (autopilot.structure_gate, "run_gate"),
@@ -156,7 +156,7 @@ def forget(out, field):
     (lambda out: (out / "provenance.json").unlink(), "no finished film on HOLD"), (lambda out: change_report(out, status="FAIL"), "ended with FAIL"),
     (lambda out: change_report(out, stages=[]), "made no film A"),
     (lambda out: (out / "provenance.json").write_text((out / "provenance.json").read_text(encoding="utf-8") + " ", encoding="utf-8"), "provenance.json is not the one"),
-    (lambda out: forget(out, "provenance_sha256"), "an older version of FrameCraft")])
+    (lambda out: forget(out, "provenance_sha256"), "an older version of ReelForge")])
 def test_an_approval_without_the_watched_film_is_refused(approve, capsys, change, why):
     change(approve.out)
     before = {p: p.stat().st_mtime_ns for p in approve.out.rglob("*")}
@@ -200,7 +200,7 @@ def test_an_approval_before_any_run_is_refused_and_leaves_no_folder(tmp_path):
 @needs_ffmpeg
 @needs_font
 def test_a_film_that_changes_while_it_is_copied_is_not_sent(approve, monkeypatch):
-    from framecraft.publish import package
+    from reelforge.publish import package
     monkeypatch.setattr(package.shutil, "copyfile", lambda a, b, real=shutil.copyfile: (change_film(approve.out), real(a, b)))
     assert approve() == 1 and approve.web.calls == []
 
@@ -367,7 +367,7 @@ def test_frame_rules_come_from_the_registry():
 
 
 def test_a_backend_that_is_added_to_the_registry_is_accepted_everywhere(monkeypatch):
-    from framecraft.orchestration.cpm_dag import Task
+    from reelforge.orchestration.cpm_dag import Task
     monkeypatch.setitem(BACKENDS, "my_renderer", BACKENDS["procedural"].__class__("procedural", "ProceduralBackend", "local CPU", "nothing"))
     assert brief(shots=[{"picture": "a", "cause": "b", "seconds": 2, "engine": "my_renderer"}]).shots[0].engine == "my_renderer"
     assert Task(id="a", lane="my_renderer", duration_s=1).lane == "my_renderer"
@@ -403,7 +403,7 @@ def test_own_clip_with_trim_locked_camera_and_own_mix(tmp_path, make_video):
 def test_demo_runs_without_ffprobe_and_without_a_cjk_font(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "find_tool", lambda name, real=find_tool: None if name == "ffprobe" else real(name))
     monkeypatch.setattr(master_assembler, "FONTS", ())
-    monkeypatch.delenv("FRAMECRAFT_FONT", raising=False)
+    monkeypatch.delenv("REELFORGE_FONT", raising=False)
     assert cli.main(["autopilot", "--demo", "--out", str(tmp_path / "d")]) == 0
     assert (tmp_path / "d/film_A.mp4").is_file() and not (tmp_path / "d/film_B.mp4").exists()
 
@@ -414,7 +414,7 @@ def test_demo_runs_without_ffprobe_and_without_a_cjk_font(tmp_path, monkeypatch)
     (["blocked", "failed"], "FAIL", "PUBLISH_FAILED"), (["blocked", "unknown"], "FAIL", "PUBLISH_UNKNOWN"), (["blocked", "processing"], "WAITING", "PUBLISH_PROCESSING"),
     (["blocked", "dry_run"], "HOLD", ""), (["dry_run"], "HOLD", "")])
 def test_publish_results_have_stable_codes(states, status, code, tmp_path, monkeypatch):
-    from framecraft.publish import PublishResult
+    from reelforge.publish import PublishResult
     pilot, film = Autopilot(brief(), tmp_path), tmp_path / "film_A.mp4"
     film.write_bytes(b"x")
     asset = {"asset_id": "film-A", "sha256": sha256_file(film), "role": "film", "origin": "assembled", "commercial_use": "allowed"}
@@ -445,6 +445,6 @@ def test_master_reaches_the_target(tmp_path):
     assert abs(r["lufs"] + 14) <= 0.5 and r["true_peak"] <= -1.2
     score([], 48, 24, tmp_path / "quiet.wav")
     with pytest.raises(ValueError, match="silent"):
-        from framecraft.media import run, tool
+        from reelforge.media import run, tool
         run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc", "-t", "2", str(tmp_path / "none.wav")])
         master(tmp_path / "none.wav", tmp_path / "n.wav")

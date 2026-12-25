@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 from conftest import moving, needs_ffmpeg
 
-from framecraft import media
-from framecraft.media import AudioDurationMismatchError, Encoder, audio_seconds, conform, decode, find_tool, missing_colors, probe, run, tool
-from framecraft.post import master_assembler
-from framecraft.post.master_assembler import Card, CardLayer, Cut, Timeline, load_font
+from reelforge import media
+from reelforge.media import AudioDurationMismatchError, Encoder, audio_seconds, conform, decode, find_tool, missing_colors, probe, run, tool
+from reelforge.post import master_assembler
+from reelforge.post.master_assembler import Card, CardLayer, Cut, Timeline, load_font
 
 W, H = 180, 320
 
@@ -49,11 +49,11 @@ def test_probe_without_ffprobe_refuses_a_file_without_picture(tmp_path, monkeypa
 def test_ffmpeg_of_the_extra_is_the_last_resort(monkeypatch):
     extra = pytest.importorskip("imageio_ffmpeg")
     monkeypatch.setattr(media.shutil, "which", lambda name: None)
-    monkeypatch.delenv("FRAMECRAFT_FFMPEG", raising=False)
-    monkeypatch.delenv("FRAMECRAFT_FFPROBE", raising=False)
+    monkeypatch.delenv("REELFORGE_FFMPEG", raising=False)
+    monkeypatch.delenv("REELFORGE_FFPROBE", raising=False)
     assert find_tool("ffmpeg") == extra.get_ffmpeg_exe() and find_tool("ffprobe") is None
     monkeypatch.setattr(extra, "get_ffmpeg_exe", lambda: (_ for _ in ()).throw(RuntimeError()))
-    with pytest.raises(FileNotFoundError, match=r"framecraft-studio\[ffmpeg\]"):
+    with pytest.raises(FileNotFoundError, match=r"reelforge\[ffmpeg\]"):
         tool("ffmpeg")
 
 
@@ -199,12 +199,12 @@ def test_write_passes_on_what_ffmpeg_said(tmp_path):
 # ---------- fonts ----------
 def test_latin_text_needs_no_cjk_font(monkeypatch):
     monkeypatch.setattr(master_assembler, "FONTS", ())
-    monkeypatch.delenv("FRAMECRAFT_FONT", raising=False)
+    monkeypatch.delenv("REELFORGE_FONT", raising=False)
     t = Timeline(width=360, height=640, total_frames=1, cuts=[Cut(id="a", first=0, last=0, source="x.mp4")])
     layer = CardLayer(Card(text="How light moves: 50% \u201cbent\u201d", first=0, last=0), t)
     assert layer.text.max() == 1 and layer.solve([np.full((640, 360, 3), 128, np.uint8)]) >= 5
     with pytest.raises(ValueError, match="no glyph"):  # the built-in font is small; a missing letter is an error, never a box
         CardLayer(Card(text="caf\u00e9", first=0, last=0), t)
     for text in ("光", "かな", "한글", "Latin 和中文", "\uff21"):
-        with pytest.raises(FileNotFoundError, match="FRAMECRAFT_FONT"):
+        with pytest.raises(FileNotFoundError, match="REELFORGE_FONT"):
             load_font(text, 20)

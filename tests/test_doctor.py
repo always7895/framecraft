@@ -7,10 +7,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from conftest import ROOT
 
-from framecraft import cli, doctor
-from framecraft.publish import PLATFORMS
+from reelforge import cli, doctor
+from reelforge.publish import PLATFORMS
 
-GOOD = {"framecraft-studio": "1.1.0", "opencv-python-headless": "4.13"}
+GOOD = {"reelforge": "1.1.0", "opencv-python-headless": "4.13"}
 
 
 def by(rows):
@@ -20,14 +20,14 @@ def by(rows):
 def test_the_other_framecraft_is_an_error_with_a_fix():
     assert {r["status"] for r in doctor.conflicts(GOOD)} == {"ok"}
     r = by(doctor.conflicts({**GOOD, "framecraft": "0.3"}))["package name"]
-    assert r["status"] == "error" and "uninstall -y framecraft framecraft-studio" in r["fix"] and 'install "framecraft-studio @ git+https://' in r["fix"]
+    assert r["status"] == "error" and "uninstall -y framecraft framecraft-studio" in r["fix"] and 'install "reelforge @ git+https://' in r["fix"]
 
 
 @pytest.mark.parametrize("extra", ["opencv-python", "opencv-contrib-python", "opencv-contrib-python-headless"])
 def test_two_opencv_distributions_are_an_error_with_a_fix(extra):
     r = by(doctor.conflicts({**GOOD, extra: "4.12"}))["opencv"]
     assert r["status"] == "error" and extra in r["fix"] and "--force-reinstall" in r["fix"]
-    assert by(doctor.conflicts({"framecraft-studio": "1.1.0"}))["opencv"]["status"] == "error"
+    assert by(doctor.conflicts({"reelforge": "3.0.0"}))["opencv"]["status"] == "error"
 
 
 def test_conflicts_are_read_from_the_real_metadata(tmp_path, monkeypatch, capsys):
@@ -45,7 +45,7 @@ def test_conflicts_are_read_from_the_real_metadata(tmp_path, monkeypatch, capsys
 
 def test_values_of_tokens_are_never_printed(monkeypatch, capsys):
     names = [e for c in PLATFORMS.values() for e in (*c.env, *getattr(c, "refresh_env", ()))]
-    monkeypatch.setenv("FRAMECRAFT_COMFY_URL", "http://127.0.0.1:9/private-name")
+    monkeypatch.setenv("REELFORGE_COMFY_URL", "http://127.0.0.1:9/private-name")
     for args in (["doctor"], ["doctor", "--json"]):
         for e in names:
             monkeypatch.delenv(e, raising=False)
@@ -61,7 +61,7 @@ def test_values_of_tokens_are_never_printed(monkeypatch, capsys):
 
 
 def test_comfyui_is_asked_only_with_an_address(monkeypatch):
-    for e in ("FRAMECRAFT_COMFY_URL", "FRAMECRAFT_COMFY_LOCAL_URL"):
+    for e in ("REELFORGE_COMFY_URL", "REELFORGE_COMFY_LOCAL_URL"):
         monkeypatch.delenv(e, raising=False)
     assert "not checked" in doctor.comfyui(None)[0]["detail"]
 
@@ -86,7 +86,7 @@ def test_comfyui_is_asked_only_with_an_address(monkeypatch):
 
 def test_doctor_runs_when_opencv_is_broken(tmp_path):
     (tmp_path / "cv2.py").write_text("raise ImportError('broken by a second OpenCV')", encoding="utf-8")
-    code = f"import sys; sys.path[:0] = [{str(tmp_path)!r}, {str(ROOT)!r}]; from framecraft.cli import main; sys.exit(main(['doctor', '--json']))"
+    code = f"import sys; sys.path[:0] = [{str(tmp_path)!r}, {str(ROOT)!r}]; from reelforge.cli import main; sys.exit(main(['doctor', '--json']))"
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, cwd=tmp_path)
     r = json.loads(p.stdout)
     assert p.returncode == 1 and by(r["checks"])["dependencies"]["detail"] == "cannot import cv2 (ImportError)"

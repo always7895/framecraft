@@ -9,14 +9,14 @@ import pytest
 from conftest import ROOT, needs_ffmpeg
 from pydantic import ValidationError
 
-from framecraft.backends import diffusers_local as dl
-from framecraft.backends import manim_fx as mx
-from framecraft.backends.base import BackendError, JobSpec, StartEndFrameSpec
-from framecraft.backends.blender_local import BlenderLocalBackend, scene_script
-from framecraft.backends.colab import ColabBackend
-from framecraft.backends.comfy_local import ComfyLocalBackend
-from framecraft.backends.comfy_remote import LOADERS, build_workflow, is_local
-from framecraft.media import probe, write_image
+from reelforge.backends import diffusers_local as dl
+from reelforge.backends import manim_fx as mx
+from reelforge.backends.base import BackendError, JobSpec, StartEndFrameSpec
+from reelforge.backends.blender_local import BlenderLocalBackend, scene_script
+from reelforge.backends.colab import ColabBackend
+from reelforge.backends.comfy_local import ComfyLocalBackend
+from reelforge.backends.comfy_remote import LOADERS, build_workflow, is_local
+from reelforge.media import probe, write_image
 
 
 def video(frames=(), **kw):
@@ -106,8 +106,8 @@ def comfy(tmp_path):
 @needs_ffmpeg
 def test_comfy_local_waits_for_a_free_queue_and_keeps_the_remote_token(comfy, tmp_path, frame_files, monkeypatch):
     url, seen = comfy
-    monkeypatch.setenv("FRAMECRAFT_COMFY_TOKEN", "remote-only")
-    monkeypatch.setenv("FRAMECRAFT_COMFY_LOCAL_URL", url)
+    monkeypatch.setenv("REELFORGE_COMFY_TOKEN", "remote-only")
+    monkeypatch.setenv("REELFORGE_COMFY_LOCAL_URL", url)
     b, job = ComfyLocalBackend(tmp_path / "out", poll_s=0.01), video(frame_files[:1], params={"engine": "ltx"}, height=96)
     seen["running"], seen["pending"] = ["x"], ["y"]
     assert b.queue_status() == {"running": ["x"], "pending": ["y"]}
@@ -132,14 +132,14 @@ def test_diffusers_plan_picks_the_model_by_frames(tmp_path, frame_files):
     got = {n: b.plan(video(frame_files[:n])).metadata["recipe"]["model"] for n in (0, 1, 2)}
     assert "T2V" in got[0] and "I2V" in got[1] and "FLF2V" in got[2]
     meta = b.plan(video(frame_files, params={"engine": "ltx"})).metadata
-    assert meta["recipe"]["pipeline"] == "LTXConditionPipeline" and meta["command"][1:3] == ["-m", "framecraft.backends.diffusers_local"]
+    assert meta["recipe"]["pipeline"] == "LTXConditionPipeline" and meta["command"][1:3] == ["-m", "reelforge.backends.diffusers_local"]
     for kw, msg in (({"params": {"engine": "cogvideox"}}, "no end-frame"), ({"num_frames": 8}, "4n"), ({"width": 50}, "multiple of 16"), ({"params": {"engine": "x"}}, "engine")):
         with pytest.raises(BackendError, match=msg):
             b.plan(video(frame_files, **kw))
 
 
 def test_planning_never_imports_torch():
-    code = "import sys, framecraft.cli, framecraft.backends.diffusers_local, framecraft.backends.manim_fx\n" \
+    code = "import sys, reelforge.cli, reelforge.backends.diffusers_local, reelforge.backends.manim_fx\n" \
            "print([x for x in ('torch', 'diffusers', 'manim') if x in sys.modules])"
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=ROOT).stdout.strip() == "[]"
 
@@ -194,7 +194,7 @@ FAKE_BLENDER = '''
 import json, sys
 import numpy as np
 sys.path.insert(0, ROOT)
-from framecraft.media import write_image
+from reelforge.media import write_image
 job, frames = json.load(open(sys.argv[1], encoding="utf-8")), sys.argv[2]
 from pathlib import Path
 for i in range(1, job["num_frames"] + 1):
@@ -231,7 +231,7 @@ def test_blender_local_shares_the_job_and_script_with_colab(tmp_path, monkeypatc
 
 
 def test_blender_missing_is_explained(tmp_path, monkeypatch):
-    monkeypatch.delenv("FRAMECRAFT_BLENDER", raising=False)
+    monkeypatch.delenv("REELFORGE_BLENDER", raising=False)
     monkeypatch.setattr("shutil.which", lambda _: None)
     b, job = BlenderLocalBackend(tmp_path), JobSpec(id="s", project="a", kind="scene3d")
     b.plan(job)
@@ -262,7 +262,7 @@ import json, sys
 from pathlib import Path
 import numpy as np
 sys.path.insert(0, ROOT)
-from framecraft.media import Encoder
+from reelforge.media import Encoder
 here = Path.cwd()
 assert (here / "scene.py").exists()
 s = json.loads((here / "spec.json").read_text(encoding="utf-8"))

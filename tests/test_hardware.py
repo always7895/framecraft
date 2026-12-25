@@ -10,13 +10,13 @@ from conftest import moving, needs_ffmpeg
 from test_assembler import cut, needs_font, tl
 from test_autopilot import brief
 
-from framecraft import cli, doctor, hardware, media
-from framecraft.media import DRAFT, Codec, EncodeError, is_draft, probe, sha256_file
-from framecraft.pipeline.autopilot import Autopilot
-from framecraft.post import master_assembler
-from framecraft.post.master_assembler import assemble
-from framecraft.publish import Meta
-from framecraft.publish import cli as publish_cli
+from reelforge import cli, doctor, hardware, media
+from reelforge.media import DRAFT, Codec, EncodeError, is_draft, probe, sha256_file
+from reelforge.pipeline.autopilot import Autopilot
+from reelforge.post import master_assembler
+from reelforge.post.master_assembler import assemble
+from reelforge.publish import Meta
+from reelforge.publish import cli as publish_cli
 
 REAL_CODECS = hardware.codecs  # conftest takes it away from every test
 NVENC = Codec("h264_nvenc", ("-preset", "p5", "-cq", "18"))
@@ -101,7 +101,7 @@ def test_the_test_runs_at_the_size_of_the_film_and_is_kept_for_seven_days(ffmpeg
 def test_vaapi_names_its_own_device_and_uploads(monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(hardware.sys, "platform", "linux")
-        m.setenv("FRAMECRAFT_VAAPI_DEVICE", "/dev/dri/renderD129")
+        m.setenv("REELFORGE_VAAPI_DEVICE", "/dev/dri/renderD129")
         codec = REAL_CODECS(320, 576)["h264_vaapi"]
     fake = FakeFfmpeg(monkeypatch, codec)
     assert hardware.test(codec, 320, 576) == ""
@@ -109,7 +109,7 @@ def test_vaapi_names_its_own_device_and_uploads(monkeypatch):
     assert cmd.index("-init_hw_device") < cmd.index("-filter_hw_device") < cmd.index("-i")
     assert cmd[cmd.index("-init_hw_device") + 1] == "vaapi=va:/dev/dri/renderD129" and cmd[cmd.index("-filter_hw_device") + 1] == "va"
     assert cmd[cmd.index("-vf") + 1].endswith(",format=nv12,hwupload")
-    monkeypatch.setenv("FRAMECRAFT_VAAPI_DEVICE", "/no/such/device")
+    monkeypatch.setenv("REELFORGE_VAAPI_DEVICE", "/no/such/device")
     assert hardware.listed(320, 576) == {}
 
 
@@ -210,7 +210,7 @@ def test_a_draft_is_never_approved(tmp_path):
 
 @needs_font
 def test_a_failed_gate_makes_the_film_again_with_libx264_once(ffmpeg, tmp_path, monkeypatch):
-    from framecraft.pipeline import autopilot
+    from reelforge.pipeline import autopilot
     made = []
     monkeypatch.setattr(autopilot, "assemble", lambda tl, out, real=autopilot.assemble, **k: made.append(k["encoder"]) or real(tl, out, **k))
     ffmpeg.bad = "film:black"
@@ -223,7 +223,7 @@ def test_a_failed_gate_makes_the_film_again_with_libx264_once(ffmpeg, tmp_path, 
 
 @needs_font
 def test_a_film_that_fails_with_libx264_too_stays_failed(ffmpeg, tmp_path, monkeypatch):
-    from framecraft.pipeline import autopilot
+    from reelforge.pipeline import autopilot
     monkeypatch.setattr(autopilot.hook_gate, "run_gate", lambda *a: {"fails": ["planted"], "warnings": []})
     r = Autopilot(brief(), tmp_path / "o", encoder="auto").run()
     assert r["error_code"] == "QUALITY_GATE" and r["stages"][-1]["films"]["A"]["encoder_used"] == "libx264" and "planted" in r["stages"][-1]["films"]["A"]["fallback_reason"]
@@ -231,8 +231,8 @@ def test_a_film_that_fails_with_libx264_too_stays_failed(ffmpeg, tmp_path, monke
 
 def test_only_assemble_gives_the_encoder_a_codec():
     from conftest import ROOT
-    users = [p.relative_to(ROOT).as_posix() for p in (ROOT / "framecraft").rglob("*.py") if "codec=codec" in p.read_text(encoding="utf-8")]
-    assert sorted(users) == ["framecraft/hardware.py", "framecraft/post/master_assembler.py"]
+    users = [p.relative_to(ROOT).as_posix() for p in (ROOT / "reelforge").rglob("*.py") if "codec=codec" in p.read_text(encoding="utf-8")]
+    assert sorted(users) == ["reelforge/hardware.py", "reelforge/post/master_assembler.py"]
 
 
 # ---------- reasons and store ----------

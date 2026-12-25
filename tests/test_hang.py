@@ -13,10 +13,10 @@ import pytest
 from conftest import moving, needs_ffmpeg
 from test_studio import alive
 
-from framecraft import cli, media, processes
-from framecraft.backends import threejs_fx
-from framecraft.media import EncodeError, Encoder, decode, run, tool
-from framecraft.post import grade
+from reelforge import cli, media, processes
+from reelforge.backends import threejs_fx
+from reelforge.media import EncodeError, Encoder, decode, run, tool
+from reelforge.post import grade
 
 SLEEP = "import sys, time; open(sys.argv[1], 'a').write(f'{__import__(\"os\").getpid()}\\n'); {before}time.sleep(300)"
 
@@ -67,7 +67,7 @@ def living(pids):
 
 @pytest.fixture
 def hang(monkeypatch, tmp_path):
-    monkeypatch.setenv("FRAMECRAFT_STALL_S", "3")
+    monkeypatch.setenv("REELFORGE_STALL_S", "3")
     h = Hang(monkeypatch, tmp_path)
     # only for what hangs: on a busy machine a healthy ffmpeg can need longer than these few seconds
     monkeypatch.setattr(media._Limit, "within", lambda self, seconds, real=media._Limit.within: real(self, seconds if hasattr(self._p, "hangs") else 300))
@@ -97,7 +97,7 @@ def test_a_command_that_hangs(hang, tmp_path, monkeypatch):
     hang.which, out = (lambda cmd: True), tmp_path / "x.mp4"
     hang.before = "open(sys.argv[-1], 'wb').write(b'half'); "
     at = time.monotonic()
-    monkeypatch.setenv("FRAMECRAFT_TIMEOUT_S", "4")
+    monkeypatch.setenv("REELFORGE_TIMEOUT_S", "4")
     with pytest.raises(RuntimeError, match=r"no result after 4 s$"):
         run([tool("ffmpeg"), "-i", "a", str(out)], out=out)
     assert time.monotonic() - at < 120 and hang.nothing_lives() and not out.exists()
@@ -130,7 +130,7 @@ def test_an_encoder_that_takes_no_more_frames(hang, tmp_path):
 
 @needs_ffmpeg
 def test_an_encoder_that_does_not_finish_its_file(hang, tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMECRAFT_TIMEOUT_S", "4")
+    monkeypatch.setenv("REELFORGE_TIMEOUT_S", "4")
     hang.which, hang.before = encoding, "sys.stdin.buffer.read(); open(sys.argv[-1], 'wb').write(b'half'); "
     at = time.monotonic()
     with pytest.raises(EncodeError, match="did not go on for 4 s"), Encoder(tmp_path / "f.mp4", 180, 320, 24) as e:
@@ -168,7 +168,7 @@ def test_a_decoder_that_gives_no_more_frames(hang, make_video):
 
 @needs_ffmpeg
 def test_a_look_that_hangs(hang, monkeypatch):
-    monkeypatch.setenv("FRAMECRAFT_TIMEOUT_S", "4")
+    monkeypatch.setenv("REELFORGE_TIMEOUT_S", "4")
     hang.which = lambda cmd: "lut3d=file=look.cube:interp=tetrahedral" in cmd
     frames = ((i, f) for i, f in enumerate(moving(200, 180, 320)))
     with pytest.raises(RuntimeError, match="lut3d gave no more frames for 4 s"):
@@ -214,10 +214,10 @@ def test_ps_gives_the_same_children_as_proc(monkeypatch):
 def test_the_limits_are_checked(monkeypatch):
     assert (media.stall_s(), media.total_s()) == (120, 900)
     for bad in ("0", "-1", "nan", "inf", "soon", "1e9"):
-        monkeypatch.setenv("FRAMECRAFT_STALL_S", bad)
-        with pytest.raises(ValueError, match="FRAMECRAFT_STALL_S has to be"):
+        monkeypatch.setenv("REELFORGE_STALL_S", bad)
+        with pytest.raises(ValueError, match="REELFORGE_STALL_S has to be"):
             media.stall_s()
-    monkeypatch.setenv("FRAMECRAFT_TIMEOUT_S", "2.5")
+    monkeypatch.setenv("REELFORGE_TIMEOUT_S", "2.5")
     assert media.total_s() == 2.5
 
 

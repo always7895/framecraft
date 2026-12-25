@@ -5,9 +5,9 @@ import pytest
 from conftest import moving, needs_ffmpeg
 from pydantic import ValidationError
 
-from framecraft.media import AudioDurationMismatchError, contrast, decode, luminance, probe, sha256_file
-from framecraft.post.master_assembler import TARGET_CONTRAST, Card, CardLayer, Cut, Timeline, assemble, find_font, wrap
-from framecraft.qa.structure_gate import text_contrast
+from reelforge.media import AudioDurationMismatchError, contrast, decode, luminance, probe, sha256_file
+from reelforge.post.master_assembler import TARGET_CONTRAST, Card, CardLayer, Cut, Timeline, assemble, find_font, wrap
+from reelforge.qa.structure_gate import text_contrast
 
 W, H = 360, 640
 try:

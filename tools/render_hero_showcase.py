@@ -2,9 +2,9 @@
 
   python tools/render_hero_showcase.py [--only data_shock | tech_kinetic | podcast_clip | gates]
 
-Each film is made by `framecraft autopilot examples/templates/NAME/brief.json` and has to pass every gate, or nothing is written. Its report.json is
+Each film is made by `reelforge autopilot examples/templates/NAME/brief.json` and has to pass every gate, or nothing is written. Its report.json is
 kept next to the GIF. "gates" takes the finished clips of tech_kinetic and edits them twice: once by drawing the text and joining the shots with
-no gate at all, with three planted defects, and once through FrameCraft. Both films are measured by the same gates. No other program is shown or meant.
+no gate at all, with three planted defects, and once through ReelForge. Both films are measured by the same gates. No other program is shown or meant.
 """
 from __future__ import annotations
 
@@ -19,10 +19,10 @@ import numpy as np
 from make_demos import AMBER, BG, DIM, GREEN, INK, ROOT, ROSE, Board, gif
 from privacy_scan import scan_blob
 
-from framecraft.media import Encoder, decode, write_image
-from framecraft.pipeline.autopilot import Autopilot, Brief
-from framecraft.post.master_assembler import CardLayer, Timeline, _frames, captions
-from framecraft.qa import flash_gate, hook_gate, structure_gate
+from reelforge.media import Encoder, decode, write_image
+from reelforge.pipeline.autopilot import Autopilot, Brief
+from reelforge.post.master_assembler import CardLayer, Timeline, _frames, captions
+from reelforge.qa import flash_gate, hook_gate, structure_gate
 
 OUT = ROOT / "docs" / "assets"
 NAMES = ("data_shock", "tech_kinetic", "podcast_clip")
@@ -84,7 +84,7 @@ def gates(folder: Path) -> None:
     page = Board(1200, 840)
     page.text(600, 32, "Same clips, same words, two edits", 26, INK, "mm")
     page.text(600, 64, "同一批畫面與文字，兩種剪法", 17, DIM, "mm")
-    sides = ((20, a, "Gates off", "關閉閘門", ROSE), (620, b, "FrameCraft: stopped, then fixed", "FrameCraft 擋下並修好", GREEN))
+    sides = ((20, a, "Gates off", "關閉閘門", ROSE), (620, b, "ReelForge: stopped, then fixed", "ReelForge 擋下並修好", GREEN))
     for x, r, en, zh, tone in sides:
         page.text(x, 92, en, 21, tone)
         page.text(x + 560, 96, zh, 16, DIM, "ra")

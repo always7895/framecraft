@@ -1,4 +1,4 @@
-"""Comprehensive tests for FrameCraft v2.1.0 (C1-C5 hard requirements)."""
+"""Comprehensive tests for ReelForge v2.1.0 (C1-C5 hard requirements)."""
 from __future__ import annotations
 
 import json
@@ -14,30 +14,30 @@ from conftest import ROOT, moving, needs_ffmpeg
 from pydantic import ValidationError
 from test_assembler import FONT, H, W, cut, needs_font, tl
 
-import framecraft
-from framecraft import cache, cli, doctor, memory, net_guard
-from framecraft.audio.words import Words, estimate_words
-from framecraft.backends.base import BackendError, JobSpec, Quiet, SourceRef, cache_key
-from framecraft.backends.comfy_custom import ComfyCustomBackend
-from framecraft.backends.comfy_remote import ComfyRemoteBackend
-from framecraft.backends.registry import BACKENDS, local_gpu_disabled, route_candidates
-from framecraft.crew.ideation import TRACK_SPECS, ideate
-from framecraft.media import atomic_write_json, probe, sha256_file, write_image
-from framecraft.pipeline.autopilot import DEMO, Autopilot, Brief, BriefShot
-from framecraft.post import grade, longform, master_assembler, smart_edit
-from framecraft.post.grade import Look
-from framecraft.post.master_assembler import Card, CardLayer, Chapter, Cut, Timeline, assemble
-from framecraft.post.transitions import CROSS, Transition, cross, own
-from framecraft.publish.platforms import PLATFORMS, YouTubeLongform, pick
-from framecraft.qa import enforced_rules, flash_gate, stream_bus, structure_gate, viral_benchmark, vqa_gate
-from framecraft.schema.drama_bible import Character, SeriesBible
+import reelforge
+from reelforge import cache, cli, doctor, memory, net_guard
+from reelforge.audio.words import Words, estimate_words
+from reelforge.backends.base import BackendError, JobSpec, Quiet, SourceRef, cache_key
+from reelforge.backends.comfy_custom import ComfyCustomBackend
+from reelforge.backends.comfy_remote import ComfyRemoteBackend
+from reelforge.backends.registry import BACKENDS, local_gpu_disabled, route_candidates
+from reelforge.crew.ideation import TRACK_SPECS, ideate
+from reelforge.media import atomic_write_json, probe, sha256_file, write_image
+from reelforge.pipeline.autopilot import DEMO, Autopilot, Brief, BriefShot
+from reelforge.post import grade, longform, master_assembler, smart_edit
+from reelforge.post.grade import Look
+from reelforge.post.master_assembler import Card, CardLayer, Chapter, Cut, Timeline, assemble
+from reelforge.post.transitions import CROSS, Transition, cross, own
+from reelforge.publish.platforms import PLATFORMS, YouTubeLongform, pick
+from reelforge.qa import enforced_rules, flash_gate, stream_bus, structure_gate, viral_benchmark, vqa_gate
+from reelforge.schema.drama_bible import Character, SeriesBible
 
 
 # ==================== C1: Schema, Quiet.NEW, Provenance Closure & YouTubeLongform ====================
 def test_c1_version_and_core_constraints():
-    assert tuple(map(int, framecraft.__version__.split(".")[:3])) >= (2, 1, 0)
+    assert tuple(map(int, reelforge.__version__.split(".")[:3])) >= (2, 1, 0)
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert f'version = "{framecraft.__version__}"' in pyproject
+    assert f'version = "{reelforge.__version__}"' in pyproject
     # Core dependencies strictly remain 5
     block = pyproject.split("dependencies = [", 1)[1].split("]", 1)[0]
     deps = [line.strip() for line in block.splitlines() if line.strip() and not line.strip().startswith("#")]
@@ -115,7 +115,7 @@ def test_c1_youtube_longform_platform_profile():
     assert len(pick("all")) == 6 and "youtube_longform" not in pick("all")
     assert pick("youtube_longform") == ["youtube_longform"]
     assert len([k for k, c in PLATFORMS.items() if c.in_all]) == 6
-    from framecraft.publish.base import Meta
+    from reelforge.publish.base import Meta
     meta = Meta(title="Longform Doc", cover_s=1.0)
     f_169 = {"width": 1920, "height": 1080, "fps": 24.0, "cfr": True, "frames": 24000, "duration_s": 1000.0,
              "bytes": 50_000_000, "container": "mp4", "codec": "h264", "pix_fmt": "yuv420p", "audio_codec": "aac", "sample_rate": 48000, "channels": 2, "sha256": "a" * 64}
@@ -205,7 +205,7 @@ def test_c2_autopilot_film_deduplicates_sha256_calls(make_video, tmp_path, monke
     pilot.out.mkdir(parents=True, exist_ok=True)
     hashed = []
     real_sha = sha256_file
-    monkeypatch.setattr("framecraft.pipeline.autopilot.sha256_file", lambda p: (hashed.append(Path(p).resolve()), real_sha(p))[1])
+    monkeypatch.setattr("reelforge.pipeline.autopilot.sha256_file", lambda p: (hashed.append(Path(p).resolve()), real_sha(p))[1])
     pilot.film("A", t, "libx264")
     # Source clip v hashed only ONCE across 8 cuts sharing the same source!
     assert hashed.count(v.resolve()) == 1
@@ -270,8 +270,8 @@ def test_c3_dip_dark_and_glitch_cut_safety_invariants():
     bright_frames = moving(12, W, H)
     glitched = [own(bright_frames[i], t_glitch, i) if i < 6 else bright_frames[i] for i in range(12)]
     for i in range(6):
-        l0 = float(framecraft.media.luminance(bright_frames[i][..., ::-1]).mean())
-        l1 = float(framecraft.media.luminance(glitched[i][..., ::-1]).mean())
+        l0 = float(reelforge.media.luminance(bright_frames[i][..., ::-1]).mean())
+        l1 = float(reelforge.media.luminance(glitched[i][..., ::-1]).mean())
         assert abs(l1 - l0) < 0.08
     most, _, _ = stream_bus.stream_flash(iter(glitched * 3), 24.0)
     assert most <= flash_gate.MAX_FLASHES
@@ -356,9 +356,9 @@ def test_c4_net_guard_allows_loopback_only_when_whitelisted_and_stops_dns_rebind
 
 
 def test_c4_remote_token_cleared_on_local_fallback(tmp_path, monkeypatch):
-    monkeypatch.setenv("FRAMECRAFT_COMFY_TOKEN", "remote-secret-token")
-    monkeypatch.delenv("FRAMECRAFT_COMFY_URL", raising=False)
-    monkeypatch.delenv("FRAMECRAFT_COMFY_LOCAL_URL", raising=False)
+    monkeypatch.setenv("REELFORGE_COMFY_TOKEN", "remote-secret-token")
+    monkeypatch.delenv("REELFORGE_COMFY_URL", raising=False)
+    monkeypatch.delenv("REELFORGE_COMFY_LOCAL_URL", raising=False)
     c1 = ComfyCustomBackend(tmp_path)
     assert c1.local and c1._token is None
     c2 = ComfyRemoteBackend(tmp_path, "http://127.0.0.1:8188", allow_loopback=True)
@@ -366,7 +366,7 @@ def test_c4_remote_token_cleared_on_local_fallback(tmp_path, monkeypatch):
 
 
 def test_c4_local_gpu_hard_isolation(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("FRAMECRAFT_DISABLE_LOCAL_GPU", "1")
+    monkeypatch.setenv("REELFORGE_DISABLE_LOCAL_GPU", "1")
     assert local_gpu_disabled() is True
     r = route_candidates("video")
     assert r["local_gpu_locked"] is True
@@ -376,13 +376,13 @@ def test_c4_local_gpu_hard_isolation(tmp_path, monkeypatch, capsys):
             assert all(c["backend"] != name for c in r["candidates"])
 
     # CLI route --no-local-gpu works cleanly
-    monkeypatch.delenv("FRAMECRAFT_DISABLE_LOCAL_GPU", raising=False)
+    monkeypatch.delenv("REELFORGE_DISABLE_LOCAL_GPU", raising=False)
     assert cli.main(["route", "--kind", "video", "--no-local-gpu"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["local_gpu_locked"] is True and "comfy_local" in out["routes"]["video"]["skipped"]
 
     # Doctor reports local gpu lock row
-    monkeypatch.setenv("FRAMECRAFT_DISABLE_LOCAL_GPU", "1")
+    monkeypatch.setenv("REELFORGE_DISABLE_LOCAL_GPU", "1")
     doc = doctor.report()
     row = next(c for c in doc["checks"] if c["check"] == "local gpu")
     assert row["status"] == "ok" and "locked" in row["detail"]

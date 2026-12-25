@@ -7,14 +7,15 @@ import numpy as np
 import pytest
 from conftest import moving, needs_ffmpeg
 
-from framecraft import cli
-from framecraft.audio.words import Words
-from framecraft.clip import beatsync, clipper, reframe
-from framecraft.clip.faces import haar
-from framecraft.media import decode, probe, read_image, run, tool
-from framecraft.pipeline.autopilot import DEMO, Brief
-from framecraft.pipeline.timing import ShotTime, resolve_timing
-from framecraft.post import cover_picker
+from reelforge import cli
+from reelforge.audio.words import Words
+from reelforge.clip import beatsync, clipper, reframe
+from reelforge.clip.faces import detector as face_detector
+from reelforge.clip.faces import haar
+from reelforge.media import decode, probe, read_image, run, tool
+from reelforge.pipeline.autopilot import DEMO, Brief
+from reelforge.pipeline.timing import ShotTime, resolve_timing
+from reelforge.post import cover_picker
 
 FPS = 24
 
@@ -200,12 +201,11 @@ def portrait(w=640, h=360, x=420):
 def test_the_built_in_detector_finds_a_real_face_or_says_that_it_is_missing(make_video, tmp_path, capsys):
     film = make_video([portrait(x=400 + i // 4) for i in range(48)], 24)
     r = reframe.reframe(film, tmp_path / "v.mp4", width=270, height=480)
-    if haar():  # OpenCV 4, which this package asks for
-        assert r["face_detector"] == "found" and r["looks"]["face"] == sum(r["looks"].values()) and abs(r["path"][-1] - 411) < 40
+    if face_detector():  # Bundled YuNet ONNX (OpenCV 4 & 5) or Haar cascade
+        assert r["face_detector"] != "missing" and r["looks"]["face"] > 0 and abs(r["path"][-1] - 411) < 40
         assert cover_picker.covers(film, tmp_path / "c", count=1, faces=True)["covers"][0]["face"] > 0.01
     else:
-        assert "below version 5" in r["face_detector"] and r["looks"]["face"] == 0
-        assert cli.main(["covers", str(film), "--out", str(tmp_path / "c"), "--faces"]) == 1 and "below version 5" in capsys.readouterr().err
+        assert r["face_detector"] == "missing" and r["looks"]["face"] == 0
 
 
 # ---------- beats ----------

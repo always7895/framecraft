@@ -8,14 +8,14 @@ import pytest
 from conftest import moving, needs_ffmpeg
 from test_autopilot import brief
 
-from framecraft import cli, doctor
-from framecraft.backends import fal_video
-from framecraft.backends.base import BackendError, JobSpec
-from framecraft.backends.fal_video import FalVideoBackend, Ledger
-from framecraft.backends.registry import BACKENDS, backend, ready
-from framecraft.media import probe
-from framecraft.pipeline import autopilot
-from framecraft.pipeline.autopilot import Autopilot
+from reelforge import cli, doctor
+from reelforge.backends import fal_video
+from reelforge.backends.base import BackendError, JobSpec
+from reelforge.backends.fal_video import FalVideoBackend, Ledger
+from reelforge.backends.registry import BACKENDS, backend, ready
+from reelforge.media import probe
+from reelforge.pipeline import autopilot
+from reelforge.pipeline.autopilot import Autopilot
 
 MODEL = "fal-ai/wan-25-preview/text-to-video"
 Q = "https://queue.fal.run/fal-ai/wan-25-preview/requests/r-1"
@@ -105,7 +105,7 @@ def test_only_text_becomes_video(make, change, word):
 
 
 def test_keyframes_are_refused(make, frame_files):
-    from framecraft.backends.base import StartEndFrameSpec
+    from reelforge.backends.base import StartEndFrameSpec
     assert "from text only" in "; ".join(make().validate(job(frames=StartEndFrameSpec.lock(frame_files[0]))))
 
 
@@ -252,7 +252,7 @@ def test_a_bad_download_is_thrown_away_and_can_be_repeated(fal, make, file, word
 
 
 def test_redirects_are_refused_by_the_opener():
-    from framecraft.backends.comfy_remote import _NoRedirect
+    from reelforge.backends.comfy_remote import _NoRedirect
     assert _NoRedirect().redirect_request(None, None, 302, "", {}, "https://evil.example") is None
 
 

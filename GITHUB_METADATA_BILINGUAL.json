@@ -1,45 +1,45 @@
 {
   "repository": {
-    "full_name": "always7895/framecraft",
+    "full_name": "always7895/reelforge",
     "visibility": "public",
-    "description": "跨領域影音製作引擎：從企劃到發布包，雲端＋本機＋程式化後端，含品質硬閘 | Video engine from brief to upload package: Flow, Colab, ComfyUI, Diffusers, Blender, Three.js, Manim, with QA gates and approval-gated publishing",
-    "description_zh_hant": "跨領域影音製作引擎：雲端、本機、程式化後端共用一份規格，含排程、品質硬閘、逐幀精確組裝與六平台發布包，不強制需要本機顯示卡。",
-    "description_en": "Video production engine for any genre. Cloud, local and programmatic backends share one job format, with scheduling, QA gates, frame-exact assembly and upload packages for six platforms. No local GPU required.",
+    "description": "Cross-hardware AI video engine & auto-editor: ComfyUI, local LLMs, Blender, Three.js, Manim, dynamic VRAM handoff, YuNet active-speaker reframe, QA gates & approval-gated publishing",
+    "description_zh_hant": "跨硬體 AI 影音製作與自動剪輯引擎：串聯 ComfyUI、本機 LLM、Blender、Three.js、Manim，具備動態顯存切換、YuNet 主動講者重構圖、品質硬閘與簽核發布包，零 GPU 亦可離線運作。",
+    "description_en": "Cross-hardware AI video production engine and auto-editor: ComfyUI, local LLMs, Blender, Three.js, Manim, dynamic VRAM handoff, YuNet active-speaker reframe, adaptive silence trim, QA gates, and approval-gated publishing. Runs on CPU, Apple Silicon, or single/multi-GPU.",
     "homepage": "",
     "topics": [
       "video-generation",
       "ai-video",
+      "video-editing",
+      "auto-editor",
       "comfyui",
+      "local-llm",
+      "vram-management",
       "threejs",
       "glsl",
       "manim",
-      "remotion",
       "blender",
       "diffusers",
-      "google-colab",
       "ffmpeg",
       "motion-graphics",
-      "video-editing",
       "quality-assurance",
-      "local-llm",
       "agent-skills",
       "python",
       "youtube-shorts",
-      "social-media",
-      "mcp-server"
+      "mcp-server",
+      "opencv"
     ]
   },
   "release": {
-    "tag": "v2.2.0",
+    "tag": "v3.0.0",
     "target": "main",
-    "title": "FrameCraft v2.2.0",
+    "title": "ReelForge v3.0.0",
     "draft": false,
     "prerelease": false,
     "assets": [
-      "dist/framecraft-v2.2.0.zip",
-      "dist/framecraft-v2.2.0.tar.gz",
+      "dist/reelforge-v3.0.0.zip",
+      "dist/reelforge-v3.0.0.tar.gz",
       "dist/SHA256SUMS.txt"
     ],
-    "notes": "## 繁體中文\n\nv2.2.0\n\n- **生態系雲端／分散式後端**：新增 `SwarmUIBackend`（`POST /API/GetNewSession` + `/API/GenerateText2Image`／`/API/GenerateVideo`，全面經 `net_guard` 並尊重 `FRAMECRAFT_DISABLE_LOCAL_GPU=1`／`--no-local-gpu`）與 `HttpJobBackend`（通用 Modal／Replicate／fal／RunPod 非同步 Submit+Poll，強制 `--max-usd` 預設 `0.0` 預算鎖、`BudgetLimitError`、`dry_run` 估算報告與金鑰全程遮罩），並整合進 `registry`、`route` 與 `doctor`。\n- **Tella 風格保留音軌錄屏包裝器（`framecraft screen`）**：純 CPU 逐幀串流，支援 16:9 與 9:16、柔和漸層／模糊畫布、圓角視窗與陰影、三次緩動邊界夾緊關鍵影格縮放（`zoom_events`）、安全區子母畫面攝影機（`pip`）與 `CardLayer` WCAG >= 4.5 步驟字卡；預設保留原始錄音並正規化至 `-14 LUFS`（選配 BGM 自動 sidechain ducking），僅在原片無音軌時回報 `audio_mode: \"silent_source\"`。\n- **安全外掛橋接範本與文件**：於 `examples/plugins/` 新增 Flow、Colab、Blender CLI 與 ComfyUI 四份零密鑰、零個人路徑範本，並於 `docs/PLUGINS.md` 詳述 `-- job.json`、`shell=False`、工作區沙盒與 `HOLD` 交付契約。\n- **互動 Studio 單鏡重抽與 12 閘門診斷**：於本機 Studio 新增 `POST /api/reroll-shot`（僅更新並重跑目標單鏡、保留其他鏡頭與原子備份、強制維持 `HOLD`）與 `GET/POST /api/benchmark`（12 條閘門即時診斷，`forecast.status` 維持 `UNVERIFIED`），介面純原生 HTML/JS 零外部 CDN。\n- **等時多語配音本地化與口型活動同步閘門**：新增 `framecraft localize`（支援 `words.json`／JSON／SRT、強制 `atempo` 夾限 `[0.85, 1.25]`、超長回報 `DURATION_OVERFLOW_WARN` 並附縮字建議、支援重混 BGM ducking 與多語 SRT/ASS）與 `framecraft lip-sync`（純 CPU 口部 ROI 動態能量與語音 RMS 包絡互相關，偵測 `LIP_SYNC_LAG` > 180 ms 與 `LIP_ACTIVITY_MISMATCH`，無臉或無偵測器時優雅降級不崩潰）。\n\n## English\n\nv2.2.0\n\n- **Ecosystem cloud & distributed backends**: Added `SwarmUIBackend` (`POST /API/GetNewSession` + `/API/GenerateText2Image` / `/API/GenerateVideo`, routed via `net_guard`, respecting `FRAMECRAFT_DISABLE_LOCAL_GPU=1` / `--no-local-gpu`) and `HttpJobBackend` (generic async Submit+Poll for Modal / Replicate / fal / RunPod with mandatory `--max-usd` default `0.0` budget lock, `BudgetLimitError`, `dry_run` estimate reports, and strict token masking), integrated into `registry`, `route`, and `doctor`.\n- **Tella-style audio-preserving ScreenComposer (`framecraft screen`)**: Pure CPU frame-by-frame streaming for 16:9 and 9:16 with soft gradient/blur canvas, rounded window + drop shadow, cubic ease-in-out clamped cursor zoom (`zoom_events`), safe-zone webcam PiP, and WCAG >= 4.5 `CardLayer` step cards; preserves source audio at `-14 LUFS` by default (with automatic BGM sidechain ducking) and reports `audio_mode: \"silent_source\"` only when input truly has no audio.\n- **Safe plugin bridge templates & docs**: Added four zero-secret, zero-personal-path templates in `examples/plugins/` (Flow, Colab, Blender CLI, ComfyUI) and updated `docs/PLUGINS.md` with the `-- job.json`, `shell=False`, sandbox, and `HOLD` delivery security contract.\n- **Interactive Studio single-shot reroll & 12-gate benchmark panel**: Added local-only `POST /api/reroll-shot` (updates and reruns only the target shot with atomic backup, untouched sibling shots, and forced `HOLD`) and `GET/POST /api/benchmark` (12-gate diagnostics with `forecast.status == \"UNVERIFIED\"`), built in zero-CDN vanilla HTML/JS.\n- **Isochronous multilingual localization & lip-activity sync gate**: Added `framecraft localize` (supports `words.json` / JSON / SRT, clamps `atempo` strictly to `[0.85, 1.25]`, emits `DURATION_OVERFLOW_WARN` with trim advice, remixes with BGM ducking, and writes localized SRT/ASS) and `framecraft lip-sync` (CPU mouth-ROI vs speech-RMS cross-correlation detecting `LIP_SYNC_LAG` > 180 ms and `LIP_ACTIVITY_MISMATCH` with graceful `SKIPPED_NO_FACE` / `SKIPPED_NO_DETECTOR` fallback).\n"
+    "notes": "## 繁體中文\n\nv3.0.0（專案正式更名為 **ReelForge**，消除 PyPI 命名衝突；完整保留 `~/.framecraft` 歷史帳本／收據自動遷移與 `FRAMECRAFT_*` 環境變數向下相容）\n\n- **動態顯存協調（`reelforge/vram.py`）**：單卡工作站在 ComfyUI、本機 GPU LLM、Diffusers 與 Blender 之間切換時自動透過 `POST /free` 釋放閒置顯存並以 `nvidia-smi` 輪詢確認，全程尊重 `--no-local-gpu`／`REELFORGE_DISABLE_LOCAL_GPU=1` 與 `CUDA_VISIBLE_DEVICES`，絕不中斷執行中佇列。\n- **五大開源精粹自動剪輯升級（全離線純 CPU）**：\n  1. 內建 MIT 授權 YuNet ONNX 人臉偵測（支援 OpenCV 4 與 5、記憶體緩衝載入相容非 ASCII 路徑）、解析臨界阻尼二階彈簧追蹤、口部 ROI 主動講者偵測與雙講者鏡次級自動分割（`reframe --layout single|auto|split`）。\n  2. 300 至 3400 Hz 語音頻帶分聲道 FFT 雙峰自適應門檻去靜音（門檻夾限 `[-50, -28] dBFS`、非對稱 80/120 ms 保護墊、選配本機 Silero-VAD ONNX）。\n  3. 三層絕不切字邊界對齊與選配獨立第二階段本機 LLM 語意評分（`clip --llm`）。\n  4. 串流 HSV+Luma 自適應切點偵測（過濾單幀閃光，低於 50 MB 記憶體）＋重拍／Drop 節拍偵測＋不破壞轉場 handle 與同源不重疊的剪內峰值對拍（`align_peaks_to_beats`）。\n  5. 零幀口型同步漂移的時間軸 B-Roll 自動插入（`reelforge broll`，強制 `resumed_trim` 精準跳過覆蓋幀數並檢查幀率與全域開頭保護）。\n- **跨硬體一鍵設定、AI Harness 接入與精簡 Python SDK**：新增 `reelforge init`（雙軸硬體／雲端偵測）、`reelforge harness setup`（預設 dry-run、強制沙盒 `--root`、`0o600` 原子備份、JSONC／TOML 1.0 安全寫入，支援 Claude Code／Codex／Cursor／Antigravity／Pi）、`from reelforge import Studio` 三行介面，以及升級版 Studio Web UI（`/api/vram`、`/api/autocut`、`/api/workflows`）。\n- **六國語言文件與完整發布包**：新增英文、繁體中文、簡體中文、日文、韓文與西班牙文六語 README，並通過嚴格脫敏掃描（`privacy_scan.py` 0 發現）。\n\n## English\n\nv3.0.0 (Renamed to **ReelForge** for a collision-free PyPI/GitHub identity; automatically migrates legacy `~/.framecraft` receipts/ledgers and preserves `FRAMECRAFT_*` env var fallback)\n\n- **Dynamic Local VRAM Handoff (`reelforge/vram.py`)**: Coordinates single-GPU workstations across ComfyUI, local GPU LLMs, Diffusers, and Blender by unloading idle ComfyUI models via `POST /free` and verifying release via `nvidia-smi`, while strictly enforcing `--no-local-gpu` / `REELFORGE_DISABLE_LOCAL_GPU=1` and `CUDA_VISIBLE_DEVICES` without interrupting running jobs.\n- **Five Curated Open-Source Auto-Editing Upgrades (100% offline CPU)**:\n  1. Bundled MIT YuNet ONNX face detection (works on OpenCV 4 & 5, buffer-loaded for Unicode paths), analytic critically-damped 2nd-order spring reframing, active-speaker mouth-ROI tracking, and shot-level 2-speaker split (`reframe --layout single|auto|split`).\n  2. Per-channel 300-3400 Hz speech-band bimodal adaptive silence trimming (`[-50, -28] dBFS` clamped, asymmetric 80/120 ms plosive/decay padding, optional local Silero-VAD ONNX).\n  3. Three-tier word-never-split boundary snapping with optional independent Stage-2 local LLM scoring (`clip --llm`).\n  4. Streaming HSV+Luma adaptive scene detection with 1-frame flash rejection (<50 MB RAM), bar downbeats/drops detection, and windowed in-cut peak-to-beat trim alignment (`align_peaks_to_beats`) preserving transition handles and same-source non-overlap.\n  5. Zero-frame lip-sync Timeline B-Roll inserter (`reelforge broll`) enforcing exact `resumed_trim` continuity, FPS matching, deduplication, and global opening protection.\n- **Cross-Hardware Init, AI Harness Setup & 3-Line Python SDK**: Added `reelforge init` (2-axis local/cloud hardware profiling), `reelforge harness setup` (dry-run default, mandatory sandbox `--root`, `0o600` atomic backups, JSONC/TOML 1.0 safe for Claude Code / Codex / Cursor / Antigravity / Pi), `from reelforge import Studio`, and upgraded Studio Web UI (`/api/vram`, `/api/autocut`, `/api/workflows`).\n- **Six-Language Documentation & Clean Release Archives**: Added READMEs in English, Traditional Chinese, Simplified Chinese, Japanese, Korean, and Spanish, verified with zero privacy-scan findings.\n"
   }
 }

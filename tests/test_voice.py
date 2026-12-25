@@ -13,27 +13,27 @@ from pydantic import ValidationError
 from test_assembler import FONT, H, W, cut, needs_font, tl
 from test_autopilot import brief
 
-from framecraft import cli, doctor
-from framecraft.audio import asr, tts
-from framecraft.audio.asr import FasterWhisperAligner, ScriptTimingEstimator
-from framecraft.audio.tts import ExternalCLITTSProvider, KokoroSubprocessTTSProvider, PrerecordedAudioProvider, SilentStubTTSProvider
-from framecraft.audio.voiceover import Ducking, Voiceover
-from framecraft.audio.words import Word, Words, align_script_to_asr_words, estimate_words, join, script_lines
-from framecraft.backends.base import BackendError
-from framecraft.media import AudioDurationMismatchError, audio_seconds, contrast, decode, luminance, probe, run, sha256_file, tool
-from framecraft.pipeline.autopilot import Autopilot, Brief
-from framecraft.pipeline.timing import resolve_timing
-from framecraft.post import subtitles
-from framecraft.post.audio_master import duck, master
-from framecraft.post.master_assembler import TARGET_CONTRAST, Card, CardLayer, assemble, captions
-from framecraft.qa.structure_gate import text_contrast
+from reelforge import cli, doctor
+from reelforge.audio import asr, tts
+from reelforge.audio.asr import FasterWhisperAligner, ScriptTimingEstimator
+from reelforge.audio.tts import ExternalCLITTSProvider, KokoroSubprocessTTSProvider, PrerecordedAudioProvider, SilentStubTTSProvider
+from reelforge.audio.voiceover import Ducking, Voiceover
+from reelforge.audio.words import Word, Words, align_script_to_asr_words, estimate_words, join, script_lines
+from reelforge.backends.base import BackendError
+from reelforge.media import AudioDurationMismatchError, audio_seconds, contrast, decode, luminance, probe, run, sha256_file, tool
+from reelforge.pipeline.autopilot import Autopilot, Brief
+from reelforge.pipeline.timing import resolve_timing
+from reelforge.post import subtitles
+from reelforge.post.audio_master import duck, master
+from reelforge.post.master_assembler import TARGET_CONTRAST, Card, CardLayer, assemble, captions
+from reelforge.qa.structure_gate import text_contrast
 
 SCRIPT = "他說：「AI 時代來了！」We're \"ready\" for v3.5, 100% sure."
 
 
 @pytest.fixture(autouse=True)
 def no_engines(monkeypatch):
-    for e in ("FRAMECRAFT_TTS_COMMAND", "FRAMECRAFT_KOKORO_PYTHON"):
+    for e in ("REELFORGE_TTS_COMMAND", "REELFORGE_KOKORO_PYTHON"):
         monkeypatch.delenv(e, raising=False)
     monkeypatch.setattr(FasterWhisperAligner, "installed", staticmethod(lambda: False))
 
@@ -63,11 +63,11 @@ def test_the_words_of_a_script_are_the_script():
 
 def test_alignment_shows_the_script_and_takes_only_times():
     # misheard, simplified, one word too many, one missed
-    heard = [(" Frame", 0.5, 0.8), ("Kraft", 0.8, 1.1), ("让", 1.2, 1.4), ("影片", 1.4, 1.8), ("嗯", 1.8, 1.9), ("說話", 2.1, 2.5)]
-    got = align_script_to_asr_words("FrameCraft 讓影片會說話，真的。", heard, "s1", 0, 4)
-    assert "".join(w.word for w in got) == "FrameCraft 讓影片會說話，真的。" and not {"Kraft", "让", "嗯"} & {w.word.strip() for w in got}
+    heard = [(" Reel", 0.5, 0.8), ("Forje", 0.8, 1.1), ("让", 1.2, 1.4), ("影片", 1.4, 1.8), ("嗯", 1.8, 1.9), ("說話", 2.1, 2.5)]
+    got = align_script_to_asr_words("ReelForge 讓影片會說話，真的。", heard, "s1", 0, 4)
+    assert "".join(w.word for w in got) == "ReelForge 讓影片會說話，真的。" and not {"Forje", "让", "嗯"} & {w.word.strip() for w in got}
     at = {w.word.strip(): (w.start_s, w.end_s) for w in got}
-    assert at["FrameCraft"] == (0.5, 1.1) and at["讓"] == (1.2, 1.4) and at["影"] == (1.4, 1.6) and at["說"][0] == 2.1 and 1.8 <= at["會"][0] < at["會"][1] <= 2.1
+    assert at["ReelForge"] == (0.5, 1.1) and at["讓"] == (1.2, 1.4) and at["影"] == (1.4, 1.6) and at["說"][0] == 2.1 and 1.8 <= at["會"][0] < at["會"][1] <= 2.1
     assert at["真"][0] == 2.5 and at["的。"][1] == 4 and {w.segment_id for w in got} == {"s1"}
 
 
@@ -155,7 +155,7 @@ def probe_audio(path):
 
 
 def test_no_source_file_uses_a_shell():
-    for f in (ROOT / "framecraft").rglob("*.py"):
+    for f in (ROOT / "reelforge").rglob("*.py"):
         assert not re.search(r"shell\s*=\s*True|os\.system|os\.popen", f.read_text(encoding="utf-8")), f
 
 
@@ -163,7 +163,7 @@ def test_external_command_problems_are_named(tmp_path, monkeypatch):
     def errors(command, *a):
         return " ".join(ExternalCLITTSProvider(command).errors(*a))
 
-    assert "FRAMECRAFT_TTS_COMMAND" in errors(None) and "no {out_wav}" in errors([sys.executable, "{text}"]) and "not found" in errors(["no-such-tts", "{text}", "{out_wav}"])
+    assert "REELFORGE_TTS_COMMAND" in errors(None) and "no {out_wav}" in errors([sys.executable, "{text}"]) and "not found" in errors(["no-such-tts", "{text}", "{out_wav}"])
     assert "needs a voice" in errors([sys.executable, "{text}{out_wav}{voice}"]) and "no {speed}" in errors([sys.executable, "{text}{out_wav}"], "", 1.5)
     batch = tmp_path / "say.cmd"
     batch.write_text("@echo off")
@@ -176,17 +176,17 @@ def test_external_command_problems_are_named(tmp_path, monkeypatch):
         ExternalCLITTSProvider([sys.executable, "-c", "import sys; sys.exit(3)", "{text}{out_wav}"]).speak("x", tmp_path / "a.wav")
     with pytest.raises(BackendError, match="wrote no sound"):
         ExternalCLITTSProvider([sys.executable, "-c", "", "{text}{out_wav}"]).speak("x", tmp_path / "a.wav")
-    monkeypatch.setenv("FRAMECRAFT_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("REELFORGE_STATE_DIR", str(tmp_path))
     (tmp_path / "voice.json").write_text(json.dumps({"tts_command": ["mine", "{text}"], "kokoro_python": "py"}))
     assert ExternalCLITTSProvider().command == ["mine", "{text}"] and KokoroSubprocessTTSProvider().python == "py"
-    monkeypatch.setenv("FRAMECRAFT_TTS_COMMAND", '["other", "{text}"]')
+    monkeypatch.setenv("REELFORGE_TTS_COMMAND", '["other", "{text}"]')
     assert ExternalCLITTSProvider().command[0] == "other"
 
 
 @needs_ffmpeg
 def test_kokoro_runs_in_its_own_process(tmp_path, monkeypatch):
     text = "; ".join(KokoroSubprocessTTSProvider().errors("af_heart"))
-    assert "pip install kokoro" in text and "FRAMECRAFT_KOKORO_PYTHON" in text
+    assert "pip install kokoro" in text and "REELFORGE_KOKORO_PYTHON" in text
     assert "does not exist" in KokoroSubprocessTTSProvider(str(tmp_path / "none")).errors("af_heart")[0]
     p = KokoroSubprocessTTSProvider(sys.executable)
     assert p.errors("af_heart") == [] and "af_heart" in p.errors("../../evil.pt")[0]
@@ -208,20 +208,20 @@ def test_no_speech_engine_is_a_dependency_or_an_import():
     import tomllib
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert not re.search("kokoro|espeak|mmaudio|f5-tts|whisper", json.dumps([project["dependencies"], project["optional-dependencies"]]).lower())
-    code = ("import sys, framecraft.cli, framecraft.audio.voiceover, framecraft.pipeline.autopilot, framecraft.doctor as d; d.voice(); "
+    code = ("import sys, reelforge.cli, reelforge.audio.voiceover, reelforge.pipeline.autopilot, reelforge.doctor as d; d.voice(); "
             "sys.exit(any(m.split('.')[0] in ('kokoro', 'faster_whisper', 'misaki', 'torch') for m in sys.modules))")
     assert subprocess.run([sys.executable, "-c", code], cwd=ROOT).returncode == 0
-    users = [f.name for f in (ROOT / "framecraft").rglob("*.py") if re.search(r"^\s*(from|import) kokoro\b", f.read_text(encoding="utf-8"), re.M)]
+    users = [f.name for f in (ROOT / "reelforge").rglob("*.py") if re.search(r"^\s*(from|import) kokoro\b", f.read_text(encoding="utf-8"), re.M)]
     assert users == ["kokoro_runner.py"] and "kokoro_runner" not in "".join(
-        x for f in (ROOT / "framecraft").rglob("*.py") for x in re.findall(r"^\s*(?:from|import) .*", f.read_text(encoding="utf-8"), re.M))
+        x for f in (ROOT / "reelforge").rglob("*.py") for x in re.findall(r"^\s*(?:from|import) .*", f.read_text(encoding="utf-8"), re.M))
 
 
 def test_doctor_lists_voices_as_optional(tmp_path, monkeypatch):
     rows = {r["check"]: r for r in doctor.voice()}
     assert set(rows) == {"voice external", "voice kokoro", "voice breezyvoice", "voice faster-whisper"}
     assert all(r["status"] == "info" and "optional, skipped" in r["detail"] and r["fix"] for r in rows.values())
-    monkeypatch.setenv("FRAMECRAFT_KOKORO_PYTHON", str(tmp_path / "private-name"))
-    monkeypatch.setenv("FRAMECRAFT_TTS_COMMAND", json.dumps([sys.executable, "{text}", "{out_wav}"]))
+    monkeypatch.setenv("REELFORGE_KOKORO_PYTHON", str(tmp_path / "private-name"))
+    monkeypatch.setenv("REELFORGE_TTS_COMMAND", json.dumps([sys.executable, "{text}", "{out_wav}"]))
     rows = {r["check"]: r for r in doctor.voice()}
     assert rows["voice kokoro"]["status"] == "warning" and rows["voice external"]["status"] == "ok" and "private-name" not in json.dumps(rows)
 
@@ -422,7 +422,7 @@ def test_voiceover_timing_and_rules(tmp_path):
 
 
 def test_a_missing_voice_stops_before_any_engine_runs(tmp_path):
-    for provider, word in (("auto", "FRAMECRAFT_TTS_COMMAND"), ("kokoro", "FRAMECRAFT_KOKORO_PYTHON"), ("external", "no command")):
+    for provider, word in (("auto", "REELFORGE_TTS_COMMAND"), ("kokoro", "REELFORGE_KOKORO_PYTHON"), ("external", "no command")):
         r = Autopilot(brief(voiceover={"segments": [seg("a", shot_id="hook-a") | {"provider": provider}]}), tmp_path / provider).run()
         assert (r["error_code"], len(r["stages"])) == ("ENGINE_UNAVAILABLE", 1) and word in r["stages"][0]["detail"]
 

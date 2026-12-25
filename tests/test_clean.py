@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from framecraft import clean, cli
-from framecraft.media import sha256_file
+from reelforge import clean, cli
+from reelforge.media import sha256_file
 
 OLD = time.time() - 40 * 86400
 
@@ -109,7 +109,7 @@ def test_the_report_of_an_approval_stays(root, last, status):
 
 
 def test_downloads_only_when_named_and_never_receipts_or_ledgers(root, tmp_path):
-    state = tmp_path / "state"  # FRAMECRAFT_STATE_DIR of the tests
+    state = tmp_path / "state"  # REELFORGE_STATE_DIR of the tests
     kept = [put(state / f) for f in ("receipts.json", "fal_ledger.json", "voice.json", "hardware.json", "locks/receipts", "stock/holiday.mp4")]
     cached = [put(state / f) for f in (f"stock/{'a' * 32}.mp4", f"stock/{'a' * 32}.json", f"stock/search-{'b' * 32}.json", f"stock/{'c' * 32}.77.part",
                                        "sources/web/0a/source.json", "sources/web/0a/clip.mp4")]

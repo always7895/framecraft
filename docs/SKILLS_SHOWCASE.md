@@ -10,10 +10,10 @@ Every picture is rendered by `python tools/make_demos.py` on the CPU. The number
 
 ![Eight stages](demos/demo_pipeline_architecture.png)
 
-Manual: [framecraft/_skills/cloud-video-production](../framecraft/_skills/cloud-video-production/SKILL.md)
+Manual: [reelforge/_skills/cloud-video-production](../reelforge/_skills/cloud-video-production/SKILL.md)
 
 ```bash
-framecraft autopilot --demo --out out/demo
+reelforge autopilot --demo --out out/demo
 ```
 
 Eight stages, one film, one package. `--ab` makes a second film with the other hook. A stage that does not pass stops the run.
@@ -22,10 +22,10 @@ Eight stages, one film, one package. `--ab` makes a second film with the other h
 
 ![Shader effects](demos/demo_skill_glsl_shader.gif)
 
-Manual: [framecraft/_skills/creator-visual-grammar](../framecraft/_skills/creator-visual-grammar/SKILL.md)
+Manual: [reelforge/_skills/creator-visual-grammar](../reelforge/_skills/creator-visual-grammar/SKILL.md)
 
 ```bash
-framecraft fx examples/fx_scene.json --out fx.mp4
+reelforge fx examples/fx_scene.json --out fx.mp4
 ```
 
 | Engine | Effects | Use it for |
@@ -57,11 +57,11 @@ The strength is solved per card on the real frames, then contrast is measured ag
 
 ![Gate report](demos/demo_skill_vqa_frozen_bg.png)
 
-Manual: [framecraft/_skills/cloud-video-production](../framecraft/_skills/cloud-video-production/SKILL.md)
+Manual: [reelforge/_skills/cloud-video-production](../reelforge/_skills/cloud-video-production/SKILL.md)
 
 ```bash
-framecraft vqa master.mp4 --size 720x1280
-framecraft structure master.mp4 --timeline timeline.json
+reelforge vqa master.mp4 --size 720x1280
+reelforge structure master.mp4 --timeline timeline.json
 ```
 
 In this sample the ball moves, so an ordinary static check passes. The border of the picture does not move for 1.75 s, so the frozen background check fails the film.
@@ -73,30 +73,30 @@ How it works: the outer 11% of the picture is split into tiles, and flat tiles a
 ![Publish matrix](demos/demo_publish_matrix.png)
 
 ```bash
-framecraft publish --video film.mp4 --platforms all --meta examples/publish_meta.json --out out/publish
+reelforge publish --video film.mp4 --platforms all --meta examples/publish_meta.json --out out/publish
 ```
 
 `post.md` has the text to paste, `post.json` has the exact request, and `precheck.json` lists every check, including the rights of the assets. Nothing is sent without `--approve-publish`.
 
 ### More manuals
 
-[hook-lab](../framecraft/_skills/hook-lab/SKILL.md), [creator-visual-grammar](../framecraft/_skills/creator-visual-grammar/SKILL.md) (4 redundant manuals were pruned by blinded ablation; see [PROSE_AUDIT_AND_ABLATION.md](PROSE_AUDIT_AND_ABLATION.md))
+[hook-lab](../reelforge/_skills/hook-lab/SKILL.md), [creator-visual-grammar](../reelforge/_skills/creator-visual-grammar/SKILL.md) (4 redundant manuals were pruned by blinded ablation; see [PROSE_AUDIT_AND_ABLATION.md](PROSE_AUDIT_AND_ABLATION.md))
 
 ## 繁體中文
 
 ### 1. 從零到發布
 
-圖見上方第 1 節。手冊：[framecraft/_skills/cloud-video-production](../framecraft/_skills/cloud-video-production/SKILL.md)
+圖見上方第 1 節。手冊：[reelforge/_skills/cloud-video-production](../reelforge/_skills/cloud-video-production/SKILL.md)
 
 ```bash
-framecraft autopilot --demo --out out/demo
+reelforge autopilot --demo --out out/demo
 ```
 
 八個階段、一支影片、一份發布包；加 `--ab` 會多一支換鉤子的影片。任何階段沒過就停。
 
 ### 2. 著色器與光影
 
-手冊：[framecraft/_skills/creator-visual-grammar](../framecraft/_skills/creator-visual-grammar/SKILL.md)
+手冊：[reelforge/_skills/creator-visual-grammar](../reelforge/_skills/creator-visual-grammar/SKILL.md)
 
 | 引擎 | 效果 | 適合 |
 |---|---|---|
@@ -117,7 +117,7 @@ framecraft autopilot --demo --out out/demo
 
 ### 4. 品質閘門
 
-手冊：[framecraft/_skills/cloud-video-production](../framecraft/_skills/cloud-video-production/SKILL.md)
+手冊：[reelforge/_skills/cloud-video-production](../reelforge/_skills/cloud-video-production/SKILL.md)
 
 範例中的球一直在動，所以一般靜止檢查會通過；但畫面外框有 1.75 秒沒動，凍結背景檢查因此判定失敗。
 
@@ -129,4 +129,4 @@ framecraft autopilot --demo --out out/demo
 
 ### 其他手冊
 
-[hook-lab](../framecraft/_skills/hook-lab/SKILL.md)、[creator-visual-grammar](../framecraft/_skills/creator-visual-grammar/SKILL.md)（其餘 4 份手冊依盲測消融規則裁除，見 [PROSE_AUDIT_AND_ABLATION.md](PROSE_AUDIT_AND_ABLATION.md)）
+[hook-lab](../reelforge/_skills/hook-lab/SKILL.md)、[creator-visual-grammar](../reelforge/_skills/creator-visual-grammar/SKILL.md)（其餘 4 份手冊依盲測消融規則裁除，見 [PROSE_AUDIT_AND_ABLATION.md](PROSE_AUDIT_AND_ABLATION.md)）

@@ -4,8 +4,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from framecraft.backends import local_llm_router as lr
-from framecraft.backends.base import BackendError
+from reelforge.backends import local_llm_router as lr
+from reelforge.backends.base import BackendError
 
 DEAD = lr.Route(name="dead", url="http://127.0.0.1:9/v1")
 
@@ -94,5 +94,5 @@ def test_routes_config(tmp_path, monkeypatch):
         lr.LocalLLMRouter([lr.Route(name="lan", url="http://gpu.example.com/v1")])
     f = tmp_path / "r.json"
     f.write_text('[{"name": "x", "url": "http://localhost:1/v1", "model": "m"}]', encoding="utf-8")
-    monkeypatch.setenv("FRAMECRAFT_LLM_ROUTES", str(f))
+    monkeypatch.setenv("REELFORGE_LLM_ROUTES", str(f))
     assert lr.LocalLLMRouter().routes[0].model == "m"

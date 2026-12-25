@@ -11,13 +11,13 @@ import pytest
 from conftest import ROOT
 from test_autopilot import brief
 
-from framecraft import cli
-from framecraft.backends.base import BackendError, JobSpec
-from framecraft.backends.comfy_custom import ComfyCustomBackend
-from framecraft.backends.comfy_local import ComfyLocalBackend
-from framecraft.backends.comfy_remote import ComfyRemoteBackend
-from framecraft.media import read_image, write_image
-from framecraft.pipeline.autopilot import Autopilot
+from reelforge import cli
+from reelforge.backends.base import BackendError, JobSpec
+from reelforge.backends.comfy_custom import ComfyCustomBackend
+from reelforge.backends.comfy_local import ComfyLocalBackend
+from reelforge.backends.comfy_remote import ComfyRemoteBackend
+from reelforge.media import read_image, write_image
+from reelforge.pipeline.autopilot import Autopilot
 
 BIND = {"prompt": "6.inputs.text", "seed": "3.inputs.seed", "width": "5.inputs.width", "height": "5.inputs.height"}
 
@@ -139,7 +139,7 @@ def test_after_a_timeout_the_same_run_is_fetched(server, tmp_path, name):
 
 
 def test_a_run_that_is_killed_right_after_sending_is_found_again(server, tmp_path):
-    code = ("import sys; from framecraft.backends.base import JobSpec; from framecraft.backends.comfy_remote import ComfyRemoteBackend as B\n"
+    code = ("import sys; from reelforge.backends.base import JobSpec; from reelforge.backends.comfy_remote import ComfyRemoteBackend as B\n"
             "B(sys.argv[1], sys.argv[2], allow_loopback=True).submit(JobSpec.model_validate_json(sys.argv[3]))")
     ready = threading.Event()
     p = subprocess.Popen([sys.executable, "-c", code, str(tmp_path / "o"), server.url, job().model_dump_json()], cwd=ROOT)
@@ -313,7 +313,7 @@ def test_the_record_is_on_disk_before_the_request_and_holds_no_address_or_token(
 
 
 def test_force_resend_reaches_the_engine_from_both_command_lines(server, tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("FRAMECRAFT_COMFY_LOCAL_URL", server.url)
+    monkeypatch.setenv("REELFORGE_COMFY_LOCAL_URL", server.url)
     server.on_prompt = server.finish
     (tmp_path / "job.json").write_text(job().model_dump_json(), encoding="utf-8")
     for args in ([], [], ["--force-resend", "b"]):
@@ -324,7 +324,7 @@ def test_force_resend_reaches_the_engine_from_both_command_lines(server, tmp_pat
 
 
 def test_autopilot_fetches_instead_of_sending_again(server, tmp_path, monkeypatch, frame_files):
-    monkeypatch.setenv("FRAMECRAFT_COMFY_LOCAL_URL", server.url)
+    monkeypatch.setenv("REELFORGE_COMFY_LOCAL_URL", server.url)
     monkeypatch.setattr(ComfyLocalBackend.__init__, "__kwdefaults__", {**ComfyLocalBackend.__init__.__kwdefaults__, "timeout_s": 0.1, "poll_s": 0.01})
     monkeypatch.setattr(ComfyLocalBackend, "_upload", lambda *a: None)
     shot = {"picture": "p", "cause": "c", "seconds": 1.5, "kind": "video", "engine": "comfy_local", "start": str(frame_files[0])}

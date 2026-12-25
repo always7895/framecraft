@@ -1,4 +1,4 @@
-"""Build the release archives from the committed tree: dist/framecraft-v<version>.zip, .tar.gz and SHA256SUMS.txt.
+"""Build the release archives from the committed tree: dist/reelforge-v<version>.zip, .tar.gz and SHA256SUMS.txt.
 
   python tools/build_release.py
 
@@ -26,7 +26,7 @@ def main() -> int:
     if git("status", "--porcelain"):
         print("commit or remove local changes first")
         return 1
-    name = f"framecraft-v{tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']}"
+    name = f"reelforge-v{tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']}"
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
     want = {f"{name}/{p}" for p in git("ls-tree", "-r", "-z", "--name-only", "HEAD").decode().split("\0") if p}

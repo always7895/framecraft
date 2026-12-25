@@ -14,11 +14,11 @@ from test_fal import EXACT, SENT, clip, fal, http, job, make, rows  # noqa: F401
 from test_hardware import FakeFfmpeg, timeline  # noqa: F401
 from test_studio import alive, ask, root, sha, wait, web  # noqa: F401
 
-from framecraft import cli, hardware, media
-from framecraft.backends.base import BackendError
-from framecraft.pipeline.autopilot import DEMO
-from framecraft.post import master_assembler
-from framecraft.post.master_assembler import assemble
+from reelforge import cli, hardware, media
+from reelforge.backends.base import BackendError
+from reelforge.pipeline.autopilot import DEMO
+from reelforge.post import master_assembler
+from reelforge.post.master_assembler import assemble
 
 # ruff: noqa: F811
 
@@ -231,7 +231,7 @@ def test_a_brief_that_changed_takes_the_command_for_publishing_away(web, root):
 
 @pytest.mark.parametrize("head", ["Content-Length: {n}", "Transfer-Encoding: chunked"])
 def test_the_body_of_a_refused_host_is_not_the_next_request(web, head):
-    inner = f"GET /api/projects HTTP/1.1\r\nHost: {web.address}\r\nX-FrameCraft-Token: {web.studio.token}\r\n\r\n".encode()
+    inner = f"GET /api/projects HTTP/1.1\r\nHost: {web.address}\r\nX-ReelForge-Token: {web.studio.token}\r\n\r\n".encode()
     got = b""
     with socket.create_connection(web.server_address, timeout=10) as c:
         c.sendall(f"POST /api/run HTTP/1.1\r\nHost: evil.example\r\n{head.format(n=len(inner))}\r\n\r\n".encode() + inner)

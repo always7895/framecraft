@@ -1,4 +1,4 @@
-"""Choose the default voice by measurement: Taiwan Mandarin or not, and is every word understood. For maintainers; FrameCraft never runs this.
+"""Choose the default voice by measurement: Taiwan Mandarin or not, and is every word understood. For maintainers; ReelForge never runs this.
 
   python tools/voice_accent.py features --taiwan CV_ZH_TW --mainland CV_ZH_CN --out WORK     recordings to numbers
   python tools/voice_accent.py train --out WORK                                              accent classifier, tested on speakers it never heard

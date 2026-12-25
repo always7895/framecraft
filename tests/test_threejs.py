@@ -9,9 +9,9 @@ import pytest
 from conftest import ROOT, needs_ffmpeg
 from pydantic import ValidationError
 
-from framecraft.backends import threejs_fx as fx
-from framecraft.backends.base import BackendError, JobSpec
-from framecraft.media import contrast, luminance, probe, sha256_file
+from reelforge.backends import threejs_fx as fx
+from reelforge.backends.base import BackendError, JobSpec
+from reelforge.media import contrast, luminance, probe, sha256_file
 
 
 def test_spec_is_reproducible_and_rejects_bad_input():

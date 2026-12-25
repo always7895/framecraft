@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 from conftest import needs_ffmpeg
 
-from framecraft import cli
-from framecraft.audio.words import Word, Words
-from framecraft.clip.silence import RATE, keep, retime, silences, trim
-from framecraft.media import Encoder, audio_seconds, decode, probe
-from framecraft.post.master_assembler import Timeline, assemble
+from reelforge import cli
+from reelforge.audio.words import Word, Words
+from reelforge.clip.silence import RATE, keep, retime, silences, trim
+from reelforge.media import Encoder, audio_seconds, decode, probe
+from reelforge.post.master_assembler import Timeline, assemble
 
 W, H, F24 = 64, 48, Fraction(24)
 TONES = [(0.5, 1.5, 300), (3.0, 4.0, 600), (6.2, 7.4, 900)]  # start, end, Hz: what is "said"; the rest is silence

@@ -1,4 +1,4 @@
-"""How framecraft/audio/voices/female_tw.npz was made. For maintainers; FrameCraft never runs this.
+"""How reelforge/audio/voices/female_tw.npz was made. For maintainers; ReelForge never runs this.
 
   python tools/voice_make.py take --model MODEL --voice female_zh --sentence 1 --take 0 --seed 77 --out first.npz
   python tools/voice_make.py take --model MODEL --voice first.npz --sentence 4 --take 1 --seed 177 --out second.npz
@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "framecraft/audio"), str(Path(__file__).resolve().parent)]
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "reelforge/audio"), str(Path(__file__).resolve().parent)]
 from breezy_runner import MEL, WIDTH, Breezy  # noqa: E402
 
 SENTENCES = (

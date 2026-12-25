@@ -3,7 +3,7 @@
   python tools/render_regression.py --base REF
 
 Exit code 0: picture, sound and times are identical. 1: they differ; the first frame and the first piece of sound that differ are printed, and what the
-reference check of framecraft vqa says about it. 2: one of the two could not be rendered or read, so nothing was compared.
+reference check of reelforge vqa says about it. 2: one of the two could not be rendered or read, so nothing was compared.
 
 A difference is not a mistake by itself: a commit that is meant to change the picture ends with 1, and a person decides. Both films are made on this
 machine with libx264, because another machine or another FFmpeg may give other frames. For that reason no hash is ever stored. It covers what the demo
@@ -23,12 +23,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from framecraft.media import run, tool  # noqa: E402
-from framecraft.qa.vqa_gate import Thresholds, compare  # noqa: E402
+from reelforge.media import run, tool  # noqa: E402
+from reelforge.qa.vqa_gate import Thresholds, compare  # noqa: E402
 
 
 def export(ref: str, out: Path) -> Path:
-    data = run(["git", "-C", str(ROOT), "archive", "--format=tar", "--end-of-options", ref, "framecraft"]).stdout
+    data = run(["git", "-C", str(ROOT), "archive", "--format=tar", "--end-of-options", ref, "reelforge"]).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as t:
         t.extractall(out, filter="data")
     return out
@@ -36,8 +36,8 @@ def export(ref: str, out: Path) -> Path:
 
 def render(tree: Path, out: Path) -> Path:
     """A draft is assembled like the film but skips the gates, so a change that a gate would refuse is still compared."""
-    env = {**os.environ, "PYTHONPATH": str(tree), "FRAMECRAFT_STATE_DIR": str(out / "state"), "PYTHONIOENCODING": "utf-8"}
-    p = subprocess.run([sys.executable, "-m", "framecraft", "autopilot", "--demo", "--draft", "--encoder", "libx264", "--out", str(out)], cwd=tree, env=env,
+    env = {**os.environ, "PYTHONPATH": str(tree), "REELFORGE_STATE_DIR": str(out / "state"), "PYTHONIOENCODING": "utf-8"}
+    p = subprocess.run([sys.executable, "-m", "reelforge", "autopilot", "--demo", "--draft", "--encoder", "libx264", "--out", str(out)], cwd=tree, env=env,
                        capture_output=True, stdin=subprocess.DEVNULL, timeout=900)
     film = out / "draft_A.mp4"
     if p.returncode or not film.is_file():
@@ -91,7 +91,7 @@ def main(argv=None) -> int:
             return 0
         print(f"different from {a.base}", *found, sep="\n")
         try:
-            print(*(compare(old, new, Thresholds())["fails"] or ["within the limits of framecraft vqa --ref"]), sep="\n")
+            print(*(compare(old, new, Thresholds())["fails"] or ["within the limits of reelforge vqa --ref"]), sep="\n")
         except ValueError as e:  # another size or length
             print(e)
         return 1

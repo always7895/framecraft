@@ -3,18 +3,18 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "framecraft-studio"
-version = "2.2.0"
-description = "Video production engine for any genre: cloud, local and programmatic backends (Flow, Colab, ComfyUI, Diffusers, Blender, Three.js, Remotion, Manim), scheduling, QA gates, frame-exact assembly and approval-gated publishing"
+name = "reelforge"
+version = "3.0.0"
+description = "Cross-hardware AI video engine and auto-editor: ComfyUI, local LLMs, Blender, Three.js, Manim, dynamic VRAM handoff, YuNet active-speaker reframe, QA gates, and approval-gated publishing"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT AND Apache-2.0"  # Apache-2.0: framecraft/audio/voices, see NOTICE.md
-license-files = ["LICENSE", "NOTICE.md", "framecraft/backends/web_renderer/vendor/THREE_LICENSE", "framecraft/audio/voices/LICENSE.txt"]
-authors = [{ name = "FrameCraft Contributors" }]
+license = "MIT AND Apache-2.0"  # Apache-2.0: reelforge/audio/voices, see NOTICE.md
+license-files = ["LICENSE", "NOTICE.md", "reelforge/backends/web_renderer/vendor/THREE_LICENSE", "reelforge/audio/voices/LICENSE.txt"]
+authors = [{ name = "ReelForge Contributors" }]
 keywords = ["video", "comfyui", "threejs", "manim", "blender", "diffusers", "ffmpeg", "vqa"]
 dependencies = [
   "numpy>=2.0",
-  "opencv-python-headless>=4.10,<5",  # 5 has no Haar cascade
+  "opencv-python-headless>=4.10,<6",  # YuNet ONNX bundled; works on OpenCV 4 & 5
   "Pillow>=10.4",
   "pydantic>=2.8",
   "PyYAML>=6.0",
@@ -28,22 +28,22 @@ diffusers = ["torch>=2.6", "diffusers>=0.35", "transformers>=4.51", "accelerate>
 dev = ["build>=1.2", "imageio-ffmpeg>=0.6", "pytest>=8", "ruff>=0.8", "scikit-image>=0.24"]
 
 [project.scripts]
-framecraft = "framecraft.cli:main"
-framecraft-studio = "framecraft.cli:main"
+reelforge = "reelforge.cli:main"
 
 [project.urls]
-Repository = "https://github.com/always7895/framecraft"
+Repository = "https://github.com/always7895/reelforge"
 
 [tool.setuptools.packages.find]
-include = ["framecraft*"]
+include = ["reelforge*"]
 
 [tool.setuptools.package-data]
-"framecraft" = ["_skills/*/*"]
-"framecraft.audio" = ["voice_requirements.txt", "voices/*.npz", "voices/LICENSE.txt"]
-"framecraft.backends" = ["colab_templates/*.ipynb", "web_renderer/*.html", "web_renderer/*.js", "web_renderer/vendor/*", "web_renderer/remotion_template/*.json", "web_renderer/remotion_template/src/*"]
-"framecraft.pipeline" = ["demo_brief.json"]
-"framecraft.studio" = ["*.html", "*.css", "*.js"]
-"framecraft.qa" = ["rules/*.yaml", "rules/presets/*.yaml"]
+"reelforge" = ["_skills/*/*"]
+"reelforge.audio" = ["voice_requirements.txt", "voices/*.npz", "voices/LICENSE.txt"]
+"reelforge.clip" = ["models/*.onnx"]
+"reelforge.backends" = ["colab_templates/*.ipynb", "web_renderer/*.html", "web_renderer/*.js", "web_renderer/vendor/*", "web_renderer/remotion_template/*.json", "web_renderer/remotion_template/src/*"]
+"reelforge.pipeline" = ["demo_brief.json"]
+"reelforge.studio" = ["*.html", "*.css", "*.js"]
+"reelforge.qa" = ["rules/*.yaml", "rules/presets/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

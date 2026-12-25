@@ -1,4 +1,4 @@
-"""Comprehensive test suite for FrameCraft v2.2.0 (M2.1-M2.6)."""
+"""Comprehensive test suite for ReelForge v2.2.0 (M2.1-M2.6)."""
 from __future__ import annotations
 
 import ast
@@ -21,20 +21,20 @@ import pytest
 from conftest import ROOT, moving, needs_ffmpeg
 from test_assembler import FONT, needs_font
 
-import framecraft
-from framecraft import cli, doctor, net_guard
-from framecraft.audio import localize as loc_mod
-from framecraft.audio.words import Words, estimate_words
-from framecraft.backends.base import BackendError, JobSpec, StartEndFrameSpec, cache_key
-from framecraft.backends.http_job import BudgetLimitError, HttpJobBackend, mask_secret
-from framecraft.backends.registry import BACKENDS, route_candidates
-from framecraft.backends.swarmui import SwarmUIBackend
-from framecraft.mcp_server import TOOLS as MCP_TOOLS
-from framecraft.media import Encoder, atomic_write_json, probe, write_image
-from framecraft.pipeline.autopilot import DEMO
-from framecraft.post import screen_composer
-from framecraft.qa import enforced_rules, lip_sync_gate, viral_benchmark
-from framecraft.studio.server import Server
+import reelforge
+from reelforge import cli, doctor, net_guard
+from reelforge.audio import localize as loc_mod
+from reelforge.audio.words import Words, estimate_words
+from reelforge.backends.base import BackendError, JobSpec, StartEndFrameSpec, cache_key
+from reelforge.backends.http_job import BudgetLimitError, HttpJobBackend, mask_secret
+from reelforge.backends.registry import BACKENDS, route_candidates
+from reelforge.backends.swarmui import SwarmUIBackend
+from reelforge.mcp_server import TOOLS as MCP_TOOLS
+from reelforge.media import Encoder, atomic_write_json, probe, write_image
+from reelforge.pipeline.autopilot import DEMO
+from reelforge.post import screen_composer
+from reelforge.qa import enforced_rules, lip_sync_gate, viral_benchmark
+from reelforge.studio.server import Server
 
 
 class _FakeHTTPResp:
@@ -129,9 +129,9 @@ def _make_lip_video(
 
 # ==================== M2.6: Version, Hard Locks & Backward Compatibility ====================
 def test_m26_version_and_hard_locks():
-    assert framecraft.__version__ == "2.2.0"
+    assert reelforge.__version__ == "3.0.0"
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "2.2.0"' in pyproject
+    assert 'version = "3.0.0"' in pyproject
     block = pyproject.split("dependencies = [", 1)[1].split("]", 1)[0]
     deps = [line.strip() for line in block.splitlines() if line.strip() and not line.strip().startswith("#")]
     assert len(deps) == 5
@@ -143,15 +143,15 @@ def test_m26_version_and_hard_locks():
     assert callable(net_guard.build_safe_opener) and callable(net_guard.urlopen_safe)
     # Zero hype claims in metadata and docs
     meta = json.loads((ROOT / "GITHUB_METADATA_BILINGUAL.json").read_text(encoding="utf-8"))
-    assert meta["release"]["tag"] == "v2.2.0"
+    assert meta["release"]["tag"] == "v3.0.0"
     assert not enforced_rules._HYPE_RX.search(meta["release"]["notes"])
 
 
 # ==================== M2.1: SwarmUIBackend & HttpJobBackend ====================
 def test_m21_swarmui_roundtrip_and_local_gpu_isolation(tmp_path, monkeypatch):
-    # 1. Local loopback SwarmUI is blocked when FRAMECRAFT_DISABLE_LOCAL_GPU=1, while remote HTTPS stays available
-    monkeypatch.setenv("FRAMECRAFT_DISABLE_LOCAL_GPU", "1")
-    monkeypatch.setenv("FRAMECRAFT_SWARMUI_URL", "http://127.0.0.1:7801")
+    # 1. Local loopback SwarmUI is blocked when REELFORGE_DISABLE_LOCAL_GPU=1, while remote HTTPS stays available
+    monkeypatch.setenv("REELFORGE_DISABLE_LOCAL_GPU", "1")
+    monkeypatch.setenv("REELFORGE_SWARMUI_URL", "http://127.0.0.1:7801")
     local_sw = SwarmUIBackend(tmp_path / "local")
     avail, reason = local_sw.availability()
     assert not avail and "local GPU is disabled" in reason
@@ -162,8 +162,8 @@ def test_m21_swarmui_roundtrip_and_local_gpu_isolation(tmp_path, monkeypatch):
     rc = route_candidates("video")
     assert "swarmui" in rc["skipped"]
 
-    # Remote HTTPS SwarmUI stays available even when FRAMECRAFT_DISABLE_LOCAL_GPU=1
-    monkeypatch.setenv("FRAMECRAFT_SWARMUI_URL", "https://swarm.example.com")
+    # Remote HTTPS SwarmUI stays available even when REELFORGE_DISABLE_LOCAL_GPU=1
+    monkeypatch.setenv("REELFORGE_SWARMUI_URL", "https://swarm.example.com")
     remote_sw = SwarmUIBackend(tmp_path / "remote")
     assert remote_sw.availability()[0] is True
     assert "swarmui" not in route_candidates("video")["skipped"]
@@ -215,7 +215,7 @@ def test_m21_swarmui_roundtrip_and_local_gpu_isolation(tmp_path, monkeypatch):
         sw_evil.submit(img_job)
 
     # Doctor includes swarmui & http_job without leaking secret values
-    monkeypatch.setenv("FRAMECRAFT_SWARMUI_TOKEN", "s3cret-swarm-val")
+    monkeypatch.setenv("REELFORGE_SWARMUI_TOKEN", "s3cret-swarm-val")
     doc = doctor.report()
     names = {c["check"] for c in doc["checks"]}
     assert "engine swarmui" in names and "engine http_job" in names
@@ -248,7 +248,7 @@ def test_m21_http_job_budget_lock_dry_run_and_masked_errors(tmp_path, monkeypatc
 
     # 3. Sufficient --max-usd executes Submit -> Poll -> Download cleanly; auth NOT sent to third-party CDN
     fake_tok = "tok-" + "test-value-999"
-    monkeypatch.setenv("FRAMECRAFT_HTTP_JOB_API_KEY", fake_tok)
+    monkeypatch.setenv("REELFORGE_HTTP_JOB_API_KEY", fake_tok)
     seen_reqs = []
     polls = {"n": 0}
     video_bytes = b"\x00\x00\x00\x18ftypmp42" + b"A" * 80
@@ -364,7 +364,7 @@ def test_m22_screen_composer_preserves_audio_zoom_pip_cards_and_cli(make_video, 
     r3 = screen_composer.compose_screen(src_silent, out_silent, aspect="16:9", size=(320, 180))
     assert r3["audio_mode"] == "silent_source" and r3["output_audio_channels"] == 0
 
-    # 4. CLI `framecraft screen` works end-to-end
+    # 4. CLI `reelforge screen` works end-to-end
     z_json = tmp_path / "zooms.json"
     atomic_write_json(z_json, zooms)
     cli_out = tmp_path / "cli_screen.mp4"
@@ -398,7 +398,7 @@ def test_m23_plugin_bridge_templates_and_docs(tmp_path, monkeypatch):
             assert "shell=True" not in text
 
     wf = json.loads(wf_file.read_text(encoding="utf-8"))
-    assert "_framecraft_bindings" in wf and "workflow" in wf and wf["_framecraft_bindings"]["rights"]["commercial_use"] == "unknown"
+    assert "_reelforge_bindings" in wf and "workflow" in wf and wf["_reelforge_bindings"]["rights"]["commercial_use"] == "unknown"
 
     # Exercise templates inside sandbox
     ws = tmp_path / "ws"
@@ -419,7 +419,7 @@ def test_m23_plugin_bridge_templates_and_docs(tmp_path, monkeypatch):
         flow_mod.load_safe_job(outside, ws)
 
     colab_mod = _load_module(py_files[1], "colab_tpl")
-    monkeypatch.delenv("FRAMECRAFT_DISABLE_LOCAL_GPU", raising=False)
+    monkeypatch.delenv("REELFORGE_DISABLE_LOCAL_GPU", raising=False)
     staged = colab_mod.stage_colab_bundle(job_file, ws, ws / "colab_out")
     assert staged["status"] == "HOLD" and staged["local_gpu_disabled"] is True
     assert len(staged["bundle_files"]) == 3
@@ -448,7 +448,7 @@ def _studio_ask(web, method, path, body=None, **headers):
     own = {
         "Host": web.address,
         "Origin": f"http://{web.address}",
-        "X-FrameCraft-Token": web.studio.token,
+        "X-ReelForge-Token": web.studio.token,
         "Content-Type": "application/json",
     }
     own |= {k.replace("_", "-"): v for k, v in headers.items()}
@@ -486,9 +486,9 @@ def test_m24_studio_reroll_shot_and_benchmark(tmp_path, make_video):
         # 1. Security checks on new endpoints (bad Origin, bad Token, bad Host)
         for path in ("/api/reroll-shot", "/api/benchmark"):
             assert _studio_ask(s, "POST", path, {"project_dir": "demo_proj", "shot_id": "shot-02"}, Origin="http://evil.example")[0] == 403
-            assert _studio_ask(s, "POST", path, {"project_dir": "demo_proj", "shot_id": "shot-02"}, X_FrameCraft_Token="wrong")[0] == 403
+            assert _studio_ask(s, "POST", path, {"project_dir": "demo_proj", "shot_id": "shot-02"}, X_ReelForge_Token="wrong")[0] == 403
             assert _studio_ask(s, "POST", path, {"project_dir": "demo_proj", "shot_id": "shot-02"}, Host="evil.example")[0] == 403
-        assert _studio_ask(s, "GET", "/api/benchmark?name=demo_proj", X_FrameCraft_Token="wrong")[0] == 403
+        assert _studio_ask(s, "GET", "/api/benchmark?name=demo_proj", X_ReelForge_Token="wrong")[0] == 403
 
         # Sandbox escape refused
         assert _studio_ask(s, "POST", "/api/reroll-shot", {"project_dir": "../outside", "shot_id": "shot-02", "rerun": False})[0] == 404
@@ -530,8 +530,8 @@ def test_m24_studio_reroll_shot_and_benchmark(tmp_path, make_video):
         assert g_code == 200 and len(g_res["gates"]) == 12 and g_res["forecast"]["status"] == "UNVERIFIED"
 
         # 3. Frontend contains new controls with zero unsafe patterns
-        html = (ROOT / "framecraft/studio/index.html").read_text(encoding="utf-8")
-        js = (ROOT / "framecraft/studio/app.js").read_text(encoding="utf-8")
+        html = (ROOT / "reelforge/studio/index.html").read_text(encoding="utf-8")
+        js = (ROOT / "reelforge/studio/app.js").read_text(encoding="utf-8")
         assert 'id="reroll-btn"' in html and 'id="bench-btn"' in html
         assert "/api/reroll-shot" in js and "/api/benchmark" in js
     finally:

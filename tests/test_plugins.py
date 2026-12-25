@@ -8,23 +8,23 @@ from pydantic import ValidationError
 from test_assembler import needs_font
 from test_autopilot import brief
 
-from framecraft import cli, doctor, plugins
-from framecraft.audio.tts import PROVIDERS
-from framecraft.audio.voiceover import Segment, provider
-from framecraft.backends.registry import BACKENDS, backend, known
-from framecraft.export.bundle import EXPORTERS
-from framecraft.media import sha256_file
-from framecraft.pipeline.autopilot import Autopilot
-from framecraft.publish.platforms import PLATFORMS, pick
-from framecraft.sources.base import SOURCES, Fetch, SourceError, fetch
+from reelforge import cli, doctor, plugins
+from reelforge.audio.tts import PROVIDERS
+from reelforge.audio.voiceover import Segment, provider
+from reelforge.backends.registry import BACKENDS, backend, known
+from reelforge.export.bundle import EXPORTERS
+from reelforge.media import sha256_file
+from reelforge.pipeline.autopilot import Autopilot
+from reelforge.publish.platforms import PLATFORMS, pick
+from reelforge.sources.base import SOURCES, Fetch, SourceError, fetch
 
 CODE = '''
-from framecraft.audio.tts import SilentStubTTSProvider
-from framecraft.backends.procedural import ProceduralBackend
-from framecraft.backends.registry import Backend, known
-from framecraft.publish import Meta
-from framecraft.publish.platforms import Bilibili
-known("procedural")  # using FrameCraft while it loads the plugin is fine
+from reelforge.audio.tts import SilentStubTTSProvider
+from reelforge.backends.procedural import ProceduralBackend
+from reelforge.backends.registry import Backend, known
+from reelforge.publish import Meta
+from reelforge.publish.platforms import Bilibili
+known("procedural")  # using ReelForge while it loads the plugin is fine
 class Render(ProceduralBackend):
     name = "my-render"
 RENDER = Backend("", Render, "local CPU", "nothing", free=True, commercial_use="allowed")
@@ -38,9 +38,9 @@ HALF = Backend("", Half, "cloud", "nothing")
 
 import shutil
 from pathlib import Path
-from framecraft.backends.base import BackendError
-from framecraft.export.base import Exporter
-from framecraft.sources.base import Download, MediaSource
+from reelforge.backends.base import BackendError
+from reelforge.export.base import Exporter
+from reelforge.sources.base import Download, MediaSource
 class Clips(MediaSource):
     """ref: USE, a space, and the file to deliver."""
     name = "my-clips"
@@ -86,15 +86,15 @@ def install(tmp_path, monkeypatch):
         table.update(before)
 
 
-GOOD = """[framecraft.backends]
+GOOD = """[reelforge.backends]
 my-render = fc_test_plugin:RENDER
-[framecraft.tts]
+[reelforge.tts]
 my-voice = fc_test_plugin:Voice
-[framecraft.publishers]
+[reelforge.publishers]
 my-post = fc_test_plugin:Post
-[framecraft.sources]
+[reelforge.sources]
 my-clips = fc_test_plugin:Clips
-[framecraft.exporters]
+[reelforge.exporters]
 my-text = fc_test_plugin:Text
 """
 
@@ -106,18 +106,18 @@ def test_plugins_of_all_five_groups_work(install, tmp_path, capsys):
     assert cli.main(["backends"]) == 0 and "my-render" in json.loads(capsys.readouterr().out)
     cli.main(["doctor"])
     text = capsys.readouterr().out
-    assert all(f"plugin {x}" in text for x in ("my-render", "my-voice", "my-post", "my-clips", "my-text")) and "framecraft.tts from good 0.1" in text
-    assert "framecraft.sources from good 0.1; its licence claims count as unknown" in text and "framecraft.exporters from good 0.1" in text
+    assert all(f"plugin {x}" in text for x in ("my-render", "my-voice", "my-post", "my-clips", "my-text")) and "reelforge.tts from good 0.1" in text
+    assert "reelforge.sources from good 0.1; its licence claims count as unknown" in text and "reelforge.exporters from good 0.1" in text
     assert set(SOURCES) == {"my-clips"} and set(EXPORTERS) == {"otio", "fcpxml", "opencut", "remotion", "my-text"}
 
 
 def test_taken_names_and_broken_plugins_are_reported_and_left_out(install, capsys):
     before = dict(BACKENDS)
-    install("one", "[framecraft.backends]\nprocedural = fc_test_plugin:RENDER\nauto = fc_test_plugin:RENDER\ntwice = fc_test_plugin:RENDER\nother-name = fc_test_plugin:RENDER\n"
+    install("one", "[reelforge.backends]\nprocedural = fc_test_plugin:RENDER\nauto = fc_test_plugin:RENDER\ntwice = fc_test_plugin:RENDER\nother-name = fc_test_plugin:RENDER\n"
                    "half = fc_test_plugin:HALF\nbroken = fc_test_broken:X\ngone = fc_test_nowhere:X\nwrong = fc_test_plugin:Voice\n"
-                   "[framecraft.publishers]\nall = fc_test_plugin:Post\n[framecraft.sources]\npexels = fc_test_plugin:Clips\nno-source = fc_test_plugin:Text\n"
-                   "[framecraft.exporters]\notio = fc_test_plugin:Text\n")
-    install("two", "[framecraft.backends]\ntwice = fc_test_plugin:RENDER\n")
+                   "[reelforge.publishers]\nall = fc_test_plugin:Post\n[reelforge.sources]\npexels = fc_test_plugin:Clips\nno-source = fc_test_plugin:Text\n"
+                   "[reelforge.exporters]\notio = fc_test_plugin:Text\n")
+    install("two", "[reelforge.backends]\ntwice = fc_test_plugin:RENDER\n")
     got = {(p.name, p.package): p for p in plugins.load()}
     assert BACKENDS == before and len(got) == 13 and SOURCES == {} and not [p for p in got.values() if p.status == "ok"]
     assert {k for (k, _), p in got.items() if p.status == "conflict"} == {"procedural", "auto", "twice", "all", "pexels", "otio"} and ("twice", "two 0.1") in got
@@ -138,10 +138,10 @@ def test_no_plugins_is_normal(monkeypatch):
 
 def test_doctor_shows_planner_and_stock_settings_without_values(monkeypatch):
     monkeypatch.setenv("PEXELS_API_KEY", "s3cret")
-    monkeypatch.setenv("FRAMECRAFT_LLM_BASE_URL", "https://private.example.com/v1")
+    monkeypatch.setenv("REELFORGE_LLM_BASE_URL", "https://private.example.com/v1")
     rows = {r["check"]: r for r in doctor.keys()}
     assert rows["stock pexels"]["status"] == "ok" and rows["stock pixabay"]["status"] == "info"
-    assert "FRAMECRAFT_LLM_BASE_URL set, FRAMECRAFT_LLM_MODEL not set" in rows["planner llm"]["detail"]
+    assert "REELFORGE_LLM_BASE_URL set, REELFORGE_LLM_MODEL not set" in rows["planner llm"]["detail"]
     assert "s3cret" not in json.dumps(rows) and "private" not in json.dumps(rows)
 
 

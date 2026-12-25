@@ -7,13 +7,13 @@ import pytest
 from conftest import moving, needs_ffmpeg
 from test_assembler import needs_font
 
-from framecraft import cli, media, memory
-from framecraft.audio.asr import FasterWhisperAligner
-from framecraft.backends.base import BackendError
-from framecraft.media import Encoder, probe
-from framecraft.pipeline import autopilot
-from framecraft.pipeline.autopilot import DEMO, Autopilot, Brief
-from framecraft.qa import structure_gate, vqa_gate
+from reelforge import cli, media, memory
+from reelforge.audio.asr import FasterWhisperAligner
+from reelforge.backends.base import BackendError
+from reelforge.media import Encoder, probe
+from reelforge.pipeline import autopilot
+from reelforge.pipeline.autopilot import DEMO, Autopilot, Brief
+from reelforge.qa import structure_gate, vqa_gate
 
 GIB = 1024**3
 

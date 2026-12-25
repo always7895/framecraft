@@ -7,14 +7,14 @@ from conftest import ROOT, moving, needs_ffmpeg
 from test_assembler import cut, needs_font, tl
 from test_autopilot import brief
 
-from framecraft import cli
-from framecraft.audio.words import Word, Words
-from framecraft.media import atomic_write_json, probe, sha256_file, write_image
-from framecraft.pipeline.autopilot import Autopilot, Brief, BriefShot
-from framecraft.planner.hooks import variants
-from framecraft.post import compose
-from framecraft.post.master_assembler import Card
-from framecraft.qa.hook_gate import density, run_gate
+from reelforge import cli
+from reelforge.audio.words import Word, Words
+from reelforge.media import atomic_write_json, probe, sha256_file, write_image
+from reelforge.pipeline.autopilot import Autopilot, Brief, BriefShot
+from reelforge.planner.hooks import variants
+from reelforge.post import compose
+from reelforge.post.master_assembler import Card
+from reelforge.qa.hook_gate import density, run_gate
 
 TEMPLATES = sorted((ROOT / "examples/templates").iterdir())
 W, H = 360, 640
@@ -104,7 +104,7 @@ def test_a_dissolve_lengthens_only_the_clip_before_it(tmp_path, make_video):
     picture = tmp_path / "p.png"
     write_image(picture, moving(1, W, H)[0])
     compose.compose("split", make_video(moving(30, W, H)), picture, tmp_path / "s.mp4", seconds=1, width=W, height=H)
-    b = json.loads((ROOT / "framecraft/pipeline/demo_brief.json").read_text(encoding="utf-8")) | {"width": W, "height": H, "look": {"lut": "mono", "grain": 1.0}}
+    b = json.loads((ROOT / "reelforge/pipeline/demo_brief.json").read_text(encoding="utf-8")) | {"width": W, "height": H, "look": {"lut": "mono", "grain": 1.0}}
     b["shots"][1] = {"picture": "p", "cause": "c", "seconds": 1, "source": str(tmp_path / "s.mp4"), "card": "Split", "card_size": 0.1}
     old = Autopilot(Brief.model_validate(b), tmp_path / "old")
     b["shots"][1]["transition"] = {"kind": "dissolve", "frames": 6}

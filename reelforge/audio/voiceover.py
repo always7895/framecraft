@@ -1,0 +1,170 @@
+"""The voiceover of a brief: its fields, the sound of every segment, and the narration track and words of one film."""
+from __future__ import annotations
+
+import json
+import wave
+from collections.abc import Iterable
+from pathlib import Path
+from typing import ClassVar, Literal
+
+import numpy as np
+from pydantic import Field, model_validator
+
+from reelforge import plugins
+from reelforge.backends.base import SAFE_ID, BackendError, Quiet, SourceRef, Strict
+from reelforge.backends.threejs_fx import HEX
+from reelforge.media import atomic_write_json, sha256_file, sha256_json
+from reelforge.post.master_assembler import Backing, preset
+
+from . import voice_setup
+from .asr import FasterWhisperAligner, ScriptTimingEstimator
+from .tts import PROVIDERS, RATE, BreezyVoiceTTSProvider, ExternalCLITTSProvider, KokoroSubprocessTTSProvider, PrerecordedAudioProvider, TTSProvider
+from .words import Word, tokenize
+
+
+class Segment(Quiet):
+    """One piece of narration. It speaks inside its shot, or inside start_s..end_s of the film."""
+    id: str = Field(pattern=SAFE_ID)
+    text: str = Field(pattern=r"\S")  # what is spoken and what viewers read
+    shot_id: str | None = None       # a hook belongs to one variant, so this is also how A and B get their own narration
+    start_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    end_s: float | None = Field(default=None, allow_inf_nan=False)
+    voice: str = Field(default="", pattern=r"^([^\s-].*)?$")
+    speed: float = Field(default=1.0, ge=0.5, le=2)
+    provider: str = "auto"  # auto: your file, else your command, else kokoro, else the voice of "reelforge voice install". Others: prerecorded, or a name from PROVIDERS
+    audio_path: SourceRef | None = None
+    second_line: str = ""  # the same in a second language, shown under the captions while the segment lasts. It is not spoken and not timed by word
+    NEW: ClassVar[frozenset[str]] = frozenset({"second_line"})
+
+    @model_validator(mode="after")
+    def _check(self):
+        plugins.load()
+        if self.provider not in (names := ("auto", "prerecorded", *PROVIDERS)):
+            raise ValueError(f"unknown voice provider {self.provider}; choose {', '.join(names)}")
+        span = (self.start_s, self.end_s)
+        if (self.shot_id is None) == (span == (None, None)) or None in span and span != (None, None):
+            raise ValueError(f"segment {self.id} needs either shot_id, or start_s and end_s")
+        if self.start_s is not None and self.end_s <= self.start_s:
+            raise ValueError(f"segment {self.id} ends before it starts")
+        if self.audio_path and (self.provider not in ("auto", "prerecorded") or self.voice or self.speed != 1 or self.audio_path.in_s):
+            raise ValueError(f"segment {self.id} has a recording, so provider, voice, speed and in_s do not apply")
+        if self.provider == "prerecorded" and not self.audio_path:
+            raise ValueError(f"segment {self.id} needs audio_path")
+        for line in self.text.splitlines():
+            if line.strip():
+                tokenize(line)  # raises when there is nothing to speak
+        return self
+
+    @property
+    def asset_id(self) -> str:
+        """Its name in provenance.json."""
+        return self.audio_path and self.audio_path.asset_id or f"voice-{self.id}"
+
+
+class Ducking(Strict):
+    """How far the music steps back while somebody speaks. The voice is brought to one level first, so the threshold fits every recording."""
+    bed_db: float = Field(default=-6, ge=-40, le=6)            # level of music and effects at all times
+    threshold_db: float = Field(default=-38, ge=-60, le=0)
+    ratio: float = Field(default=4, ge=1, le=20)
+    attack_ms: float = Field(default=20, ge=5, le=2000)        # shorter clicks
+    release_ms: float = Field(default=350, ge=20, le=9000)
+
+
+class Captions(Quiet):
+    """{"preset": "bold_pop"} fills in backing, word_motion and size; fields next to it win."""
+    position: Literal["top", "center", "bottom"] = "bottom"
+    size: float = Field(default=0.06, ge=0.03, le=0.2)
+    color: str = Field(default="#FFFFFF", pattern=HEX)
+    highlight_color: str = Field(default="#FFC83D", pattern=HEX)  # the word that is spoken
+    backing: Backing = "edge_band"
+    word_motion: Literal["none", "pop"] = "none"  # pop: the spoken word is larger for a moment
+    NEW: ClassVar[frozenset[str]] = frozenset({"word_motion"})
+
+    _preset = model_validator(mode="before")(preset)
+
+
+class Voiceover(Quiet):
+    segments: tuple[Segment, ...] = Field(min_length=1)
+    align: Literal["auto", "faster_whisper", "estimated"] = "auto"  # auto: faster-whisper when it is installed and works
+    asr_model: str = "small"
+    ducking: Ducking = Ducking()
+    captions: Captions | None = Captions()  # null: only the .srt and .ass files, nothing burned into the picture
+
+    @model_validator(mode="after")
+    def _ids(self):
+        ids = [s.id for s in self.segments]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate segment id")
+        return self
+
+
+def provider(s: Segment) -> TTSProvider:
+    if s.audio_path:
+        return PrerecordedAudioProvider(s.audio_path)
+    if s.provider != "auto":
+        return PROVIDERS[s.provider]()
+    if (own := ExternalCLITTSProvider()).command:
+        return own
+    if (kokoro := KokoroSubprocessTTSProvider()).python:
+        return kokoro
+    if voice_setup.installed():
+        return BreezyVoiceTTSProvider()
+    raise BackendError("no voice: run reelforge voice install, give the segment an audio_path, or set REELFORGE_TTS_COMMAND or REELFORGE_KOKORO_PYTHON (see reelforge doctor)")
+
+
+def synthesize(s: Segment, folder: Path) -> Path:
+    """The sound of a segment. A finished one is kept until its text, voice, speed or engine changes."""
+    p, out, mark = provider(s), folder / f"{s.id}.wav", folder / f"{s.id}.json"
+    key = sha256_json({"provider": p.name, "engine": p.key(), "text": s.text, "voice": s.voice, "speed": s.speed,
+                       "source": sha256_file(s.audio_path.path) if s.audio_path else ""})
+    old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
+    if not out.is_file() or old != {"key": key, "wav": sha256_file(out)}:
+        p.speak(s.text, out, s.voice, s.speed)
+        atomic_write_json(mark, {"key": key, "wav": sha256_file(out)})
+    return out
+
+
+class Timer:
+    """Word times of a segment, from its start. The recognition model is loaded once."""
+
+    def __init__(self, vo: Voiceover):
+        self.vo, self.asr = vo, FasterWhisperAligner(vo.asr_model)
+
+    def words(self, s: Segment, wav: Path) -> tuple[list[Word], str, str]:
+        """(words, timing source, why the times are only estimated)"""
+        why = "asked for"
+        if s.provider == "silent":  # recognition invents words in silence
+            why = "silent placeholder"
+        elif self.vo.align == "faster_whisper" or self.vo.align == "auto" and self.asr.installed():
+            try:
+                return self.asr.words(s.text, wav, s.id), self.asr.timing_source, ""
+            except Exception as e:  # no network for the model, a broken install, a recording it cannot read
+                if self.vo.align == "faster_whisper":
+                    raise e if isinstance(e, BackendError) else BackendError(f"faster-whisper: {type(e).__name__}: {e}") from e
+                why = f"faster-whisper: {type(e).__name__}: {e}"[:300]
+        elif self.vo.align == "auto":
+            why = "faster-whisper is not installed"
+        estimate = ScriptTimingEstimator()
+        return estimate.words(s.text, wav, s.id), estimate.timing_source, why
+
+
+def track(clips: Iterable[tuple[float, Path]], seconds: float, out: Path) -> Path:
+    """The narration of one film as a WAV of its length: (start, clip from synthesize()) pairs."""
+    mix = np.zeros(round(seconds * RATE), np.int32)
+    for start, clip in clips:
+        with wave.open(str(clip), "rb") as f:
+            x = np.frombuffer(f.readframes(f.getnframes()), "<i2")
+        at = round(start * RATE)
+        if at < 0:
+            x = x[-at:]
+            at = 0
+        if at >= len(mix) or len(x) == 0:
+            continue
+        x = x[:len(mix) - at]
+        mix[at:at + len(x)] += x
+    with wave.open(str(out), "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(RATE)
+        f.writeframes(np.clip(mix, -32768, 32767).astype("<i2").tobytes())
+    return out

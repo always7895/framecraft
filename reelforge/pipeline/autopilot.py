@@ -1,0 +1,938 @@
+"""From a brief to an upload package in eight stages, with hard gates in between.
+
+  reelforge autopilot --demo --out out/demo                     offline sample on the CPU: one playable 9:16 film, report, package
+  reelforge autopilot --template "How rivers bend" --out DIR    your title on the sample storyboard; only the title is yours
+  reelforge autopilot --topic "How rivers bend" --out DIR       a storyboard about your subject, planned by the language model you set up
+  reelforge autopilot BRIEF.json --out DIR                      your storyboard; add --submit to allow cloud or GPU rendering
+  reelforge autopilot BRIEF.json --ab --out DIR                 both hooks: film_A.mp4 and film_B.mp4
+  reelforge autopilot BRIEF.json --draft --out DIR              a small, fast draft_A.mp4 of the same shots; not checked, never published
+
+1 storyboard and hooks           2 schedule and budget   3 engines and shots   4 look: text, backings, transitions
+5 sound master   6 picture, sound and structure gates    7 rules and red team   8 package, or publishing when approved
+Timing, narration and engine routing are settled before stage 1 and appear in the report as stage 0.
+
+A shot that a cloud engine has to deliver stops the run with status WAITING and says which file is missing. Put it in place and run the
+same command again; finished shots are kept, and so are the sound master and the film while nothing that goes into them has changed.
+The last stage is a dry run (HOLD). Watch the film, then give the same command with --approve-publish: it makes nothing, it only sends that very file.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, ClassVar, Literal
+
+from pydantic import Field, model_validator
+
+from reelforge import __version__, hardware, memory, vram
+from reelforge.audio.tts import close_engine
+from reelforge.audio.voiceover import Timer, Voiceover, provider, synthesize, track
+from reelforge.audio.words import Words
+from reelforge.backends import fal_video
+from reelforge.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned, cache_key
+from reelforge.backends.flow import FlowPolicy
+from reelforge.backends.registry import BACKENDS, SOURCE, backend, known, local_gpu_disabled, model, native, ready
+from reelforge.cache import atomic_cache_write, ffmpeg_version, parallel_preprocess
+from reelforge.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, sha256_file, sha256_json
+from reelforge.orchestration.cpm_dag import Task, critical_path, index, schedule, verify_schedule
+from reelforge.post import audio_master, compose, subtitles
+from reelforge.post.grade import Look
+from reelforge.post.master_assembler import Backing, Card, Chapter, Cut, Timeline, assemble, find_font
+from reelforge.post.transitions import Transition
+from reelforge.publish import Meta, publish_all
+from reelforge.publish.package import FilmChangedError
+from reelforge.publish.platforms import pick
+from reelforge.qa import declarative_eval, hook_gate, structure_gate, visual_report, vqa_gate
+from reelforge.schema.drama_bible import Character, EpisodeSpec, SeriesBible, ShotSpec, check_series
+from reelforge.schema.provenance import Asset, IntendedUse, Provenance, Rights, combined
+from reelforge.sources import stock
+from reelforge.sources.base import Fetch, SourceError, fetch
+
+from .report import ErrorCode, Report, Stage, Status
+from .timing import resolve_timing
+
+DRAFT_SIDE = 540  # short side of a draft
+DEMO = Path(__file__).with_name("demo_brief.json")
+# Which engine "auto" tries first for each kind of shot
+ENGINES = {"fx": ("procedural", "threejs", "manim"), "scene3d": ("blender_local", "colab"),
+           "video": ("comfy_remote", "colab", "flow", "diffusers_local", "comfy_local")}
+class BriefShot(Quiet):
+    id: str | None = Field(default=None, pattern=SAFE_ID)  # filled in when empty and written to brief.json; keep it when you reorder shots
+    picture: str = Field(min_length=1)
+    cause: str = Field(min_length=1)  # what drives the motion
+    seconds: float = Field(gt=0, le=60)
+    kind: Literal["fx", "scene3d", "video"] = "fx"
+    engine: str = "auto"            # auto, or a name from reelforge.backends.registry
+    params: dict[str, Any] = {}     # parameters of the engine
+    job: dict[str, Any] = {}        # other JobSpec fields, such as width, height, num_frames or negative_prompt
+    start: SourceRef | None = None  # keyframes, hashed on use
+    end: SourceRef | None = None
+    source: SourceRef | None = None  # a finished clip; nothing is rendered
+    stock_query: str = Field(default="", max_length=100)  # search Pexels and Pixabay for the clip instead of giving a source
+    fetch: Fetch | None = None      # or let a source plugin deliver it: {"plugin": NAME, "ref": what the plugin wants to know}
+    camera: Literal["locked", "moving"] = "moving"  # locked: tripod or slide, a still background is only a warning
+    card: str = ""
+    card_position: Literal["top", "center", "bottom"] = "bottom"
+    card_style: Backing = "edge_band"
+    card_motion: Literal["none", "rise"] = "rise"
+    card_size: float | None = Field(default=None, ge=0.03, le=0.2)  # share of the short side; 0.085 for a hook and 0.07 for the others when left out
+    enter: Literal["cut", "punch", "dip"] = "cut"
+    transition: Transition | None = None  # instead of enter. dissolve and slide ask the shot before for a longer clip
+    estimate_s: float | None = Field(default=None, gt=0)
+    characters: tuple[str, ...] = ()
+    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size", "fetch", "characters"})
+
+    @model_validator(mode="after")
+    def _engine(self):
+        known(self.engine, "auto", SOURCE)
+        if self.engine == SOURCE and not (self.source or self.stock_query or self.fetch):
+            raise ValueError("engine source needs a source file, a stock_query or fetch")
+        if self.stock_query and (self.source or self.engine not in ("auto", SOURCE)):
+            raise ValueError("stock_query finds the clip, so source and another engine do not apply")
+        if self.fetch and (self.source or self.stock_query or self.engine not in ("auto", SOURCE)):
+            raise ValueError("fetch delivers the clip, so source, stock_query and another engine do not apply")
+        if any(x and x.in_s for x in (self.start, self.end)):
+            raise ValueError("in_s is for clips, not for keyframes")
+        if self.transition and self.enter != "cut":
+            raise ValueError("give enter or transition, not both")
+        return self
+
+    def asset_ids(self) -> dict[str, str]:
+        """Names of the assets of this shot in provenance.json."""
+        return {"clip": self.source and self.source.asset_id or self.id, "start": self.start and self.start.asset_id or f"{self.id}-start",
+                "end": self.end and self.end.asset_id or f"{self.id}-end", "model": f"{self.id}-model"}
+
+
+class Brief(Quiet, Versioned):
+    id: str = Field(pattern=SAFE_ID)
+    meta: Meta
+    width: int = Field(default=1080, ge=16, multiple_of=2)
+    height: int = Field(default=1920, ge=16, multiple_of=2)
+    fps: int = Field(default=24, ge=1, le=60)
+    seed: int = Field(default=1, ge=0, le=2**32 - 100)
+    scene: str = "One continuous look: same light, same palette"
+    hooks: tuple[BriefShot, ...] = Field(min_length=1, max_length=2)  # ways to open the film: A, and B for a test
+    shots: tuple[BriefShot, ...] = Field(min_length=1)
+    audio: SourceRef | None = None  # a finished mix as long as the film; without it a placeholder score is synthesized
+    audio_loop: bool = False        # background music only: repeat it and cut it at the end
+    suite: str = "general_creative"  # preset or YAML path
+    budget_credits: int = Field(default=0, ge=0)
+    platforms: tuple[str, ...] = ("all",)
+    intended_use: IntendedUse = "commercial"  # commercial films are not published while the rights of any asset are unknown
+    assets: tuple[Rights, ...] = ()  # what you declare about clips, keyframes and sound
+    voiceover: Voiceover | None = None  # narration; audio, or the placeholder score, then becomes the music under it
+    look: Look | None = None  # colour table and grain of the whole film
+    characters: tuple[Character, ...] = ()
+    chapters: tuple[Chapter, ...] = ()
+    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover", "look", "characters", "chapters"})
+
+    @model_validator(mode="after")
+    def _check(self):
+        lengths = {round(h.seconds * self.fps) for h in self.hooks}
+        if len(lengths) != 1:
+            raise ValueError("both hooks need the same length, or the A/B test compares two things at once")
+        for s in (*self.hooks, *self.shots):
+            if s.transition and s.transition.frames > max(1, round(s.seconds * self.fps)):
+                raise ValueError(f"the {s.transition.kind} into {s.picture!r} is longer than the shot")
+        if any(h.transition and h.transition.handle for h in self.hooks):
+            raise ValueError("a hook opens the film, so there is nothing to dissolve or slide from")
+        pick(list(self.platforms))
+        if self.audio and self.audio.in_s:
+            raise ValueError("in_s is for clips, not for the mix")
+        char_ids = [c.id for c in self.characters]
+        if len(set(char_ids)) != len(char_ids):
+            raise ValueError("duplicate character id")
+        for c in self.characters:
+            if any(x and x.in_s for x in (c.reference_image, c.style_anchor)):
+                raise ValueError(f"character {c.id}: in_s is for clips, not for reference images")
+        char_set = set(char_ids)
+        used = {s.id for s in (*self.hooks, *self.shots) if s.id}
+
+        def named(shot: BriefShot, name: str) -> BriefShot:
+            if shot.id:
+                return shot
+            free = next(x for x in (name, *(f"{name}-{i}" for i in range(2, 10**6))) if x not in used)
+            used.add(free)
+            return shot.model_copy(update={"id": free})
+
+        object.__setattr__(self, "hooks", tuple(named(h, f"hook-{x}") for h, x in zip(self.hooks, "ab")))
+        object.__setattr__(self, "shots", tuple(named(s, f"shot-{i:02d}") for i, s in enumerate(self.shots, 2)))
+        shots = (*self.hooks, *self.shots)
+        if len({s.id for s in shots}) != len(shots):
+            raise ValueError("duplicate shot id")
+        for s in shots:
+            if bad := set(s.characters) - char_set:
+                raise ValueError(f"{s.id}: unknown characters {sorted(bad)}")
+        total_s = sum(max(1, round(s.seconds * self.fps)) for s in (self.hooks[0], *self.shots)) / self.fps
+        prev_start, prev_end = -1.0, -1.0
+        for ch in self.chapters:
+            if ch.start_s <= prev_start:
+                raise ValueError(f"chapter {ch.title!r} start_s {ch.start_s} must strictly increase")
+            if ch.start_s >= total_s:
+                raise ValueError(f"chapter {ch.title!r} start_s {ch.start_s} is outside the film ({total_s:.3f} s)")
+            if ch.end_s is not None and ch.end_s > total_s + 1e-6:
+                raise ValueError(f"chapter {ch.title!r} end_s {ch.end_s} exceeds film duration ({total_s:.3f} s)")
+            if prev_end >= 0 and ch.start_s < prev_end - 1e-6:
+                raise ValueError(f"chapter {ch.title!r} overlaps previous chapter")
+            prev_start = ch.start_s
+            prev_end = ch.end_s if ch.end_s is not None else -1.0
+        voices = self.voiceover.segments if self.voiceover else ()
+        if bad := {v.shot_id for v in voices if v.shot_id} - {s.id for s in shots}:
+            raise ValueError(f"voiceover names unknown shots {sorted(bad)}")
+        char_assets = {aid for c in self.characters for aid in c.asset_ids().values()}
+        names = [a.asset_id for a in self.assets]
+        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices} - char_assets:
+            raise ValueError(f"assets describes {sorted(bad)}, but nothing in the brief has that id")
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate asset_id")
+        return self
+
+    @property
+    def audio_id(self) -> str:
+        return self.audio and self.audio.asset_id or "audio"
+
+
+def from_template(title: str, seed: int = 1) -> Brief:
+    """The sample storyboard with your title. It does not know your subject: pictures and body cards are fixed sample material."""
+    base = json.loads(DEMO.read_text(encoding="utf-8"))
+    base |= {"id": f"template-{hashlib.sha256(title.encode()).hexdigest()[:8]}", "seed": seed, "width": 1080, "height": 1920,
+             "meta": {"title": title, "description": "", "tags": ["motiongraphics"], "cover_s": 1.0, "made_with_ai": False}}
+    base["hooks"][0]["card"], base["hooks"][1]["card"] = title, f"{title}?"
+    for shot, card in zip(base["shots"], ("Look at the pattern", "Follow the movement", "Now see it again")):
+        shot["card"] = card
+    return Brief.model_validate(base)
+
+
+def from_llm(title: str) -> Brief:
+    """Same, but a local model drafts the picture and cause texts of brief.json for you to work on. The film still shows the sample effects."""
+    from reelforge.backends.local_llm_router import LocalLLMRouter
+    brief = from_template(title)
+    drafts, _ = LocalLLMRouter().draft_shots(title, len(brief.shots))
+    return brief.model_copy(update={"shots": tuple(s.model_copy(update={"picture": d.picture, "cause": d.cause}) for s, d in zip(brief.shots, drafts))})
+
+
+class Autopilot:
+    def __init__(self, brief: Brief, out, *, ab: bool = False, submit: bool = False, approve_publish: bool = False, variant: Literal["A", "B"] = "A",
+                 force_republish: bool = False, draft: bool = False, encoder: str | None = None, paid: dict[str, Any] | None = None):
+        """ab: make both films. variant: the film that is made when ab is off, and the one that goes into the package.
+        draft: stop after small films without gates. encoder: of assemble(); libx264, or auto for a draft. paid: limits for engines that cost dollars."""
+        if draft and approve_publish:
+            raise ValueError("a draft is never published")
+        if (ab or variant == "B") and len(brief.hooks) < 2:
+            raise ValueError("this needs two hooks in the brief")
+        self.b, self.out, self.submit, self.approve, self.variant, self.force = brief, Path(out), submit, approve_publish, variant, force_republish
+        self.draft, self.encoder, self.paid = draft, encoder or ("auto" if draft else hardware.SOFTWARE), paid or {}
+        self.variants = "AB" if ab else variant
+        self.hooks = {v: brief.hooks["AB".index(v)] for v in self.variants}
+        self.shots = {s.id: s for s in (*self.hooks.values(), *brief.shots)}
+        self.characters = {c.id: c for c in brief.characters}
+        self.suite = declarative_eval.load_suite(brief.suite)
+        self.stages: list[Stage] = []
+        self.engine: dict[str, str] = {}
+        self.jobs: dict[str, JobSpec] = {}
+        self.handles: dict[str, int] = {}  # frames that a clip needs behind its cut, for the dissolve or slide of the next shot
+        self.twin: dict[str, str] = {}   # hook B when it shows the same picture as hook A: rendered and paid for once
+        self.media: dict[str, Path] = {}  # shot: the clip that goes into the film
+        self.sources = {k: s.source for k, s in self.shots.items() if s.source}  # finished clips; route() adds the stock footage
+        self.stock: dict[str, stock.Clip] = {}
+        self.voices = {s.id: s for s in brief.voiceover.segments} if brief.voiceover else {}
+        if bad := set(self.paid.get("force_resend", ())) - self.shots.keys():
+            raise ValueError(f"--force-resend names unknown shots {sorted(bad)}")
+
+    # ---------- 0 ----------
+    def resolve(self) -> dict:
+        self.timing = resolve_timing(self.b, self.variants)
+        self.frames = {s.id: s.frames for t in self.timing.values() for s in t.shots}
+        self.total = next(iter(self.timing.values())).total_frames  # hooks have the same length, so all variants do
+        # a dissolve or slide shows the shot before for longer; only those shots get a longer clip
+        after = {a.id: self.shots[b.id].transition for t in self.timing.values() for a, b in zip(t.shots, t.shots[1:])}
+        self.handles = {k: t.handle for k, t in after.items() if t and t.handle}
+        row = {"status": Status.PASS, "fps": self.b.fps, "frames": self.total, "variants": {v: {s.id: [s.first, s.last] for s in t.shots} for v, t in self.timing.items()}}
+        if any(t.voice for t in self.timing.values()):
+            try:
+                row |= {"voice": self.speak()}
+            except BackendError as e:
+                return row | {"status": Status.FAIL, "error_code": ErrorCode.ENGINE_UNAVAILABLE, "detail": str(e)}
+        return row
+
+    def need(self, k: str) -> int:
+        """Length of the clip of a shot."""
+        return self.frames[k] + self.handles.get(k, 0)
+
+    def speak(self) -> dict:
+        """Narration, its words and subtitle files for every film. Done first: a text that is too long shows before a shot is rendered or paid for."""
+        rooms = {x.id: x for t in self.timing.values() for x in t.voice}
+        bad = []
+        for k in rooms:
+            s = self.voices[k]
+            try:
+                bad += [f"{k}: {e}" for e in provider(s).errors(s.voice, s.speed)]
+            except BackendError as e:
+                bad.append(f"{k}: {e}")
+        if bad:
+            raise BackendError("; ".join(bad))
+        # shortcut: one after the other, and kokoro loads its model for each; batch them if films get dozens of segments
+        try:
+            clips = {k: synthesize(self.voices[k], self.out / "voice") for k in rooms}
+        finally:
+            close_engine()  # its memory is free again before anything is rendered
+        for k, clip in clips.items():
+            got, room = audio_seconds(clip), rooms[k].end_s - rooms[k].start_s
+            if got > room + Encoder.AUDIO_TOLERANCE_S:
+                raise AudioDurationMismatchError(f"narration {k} lasts {got:.2f} s and has {room:.2f} s; shorten the text, raise speed, or give it more time")
+        timer = Timer(self.b.voiceover)
+        timed = {k: timer.words(self.voices[k], clip) for k, clip in clips.items()}
+        for v, t in self.timing.items():
+            if t.voice:
+                track([(x.start_s, clips[x.id]) for x in t.voice], self.total / self.b.fps, self.out / f"voiceover_{v}.wav")
+                self.write_words(v, timed)
+        return {k: {"provider": provider(self.voices[k]).name, "timing_source": source, **({"note": why} if why else {})} for k, (_, source, why) in timed.items()}
+
+    def words(self, variant: str) -> Path:
+        return self.out / f"words_{variant}.json"
+
+    def write_words(self, v: str, timed: dict) -> None:
+        moved = []
+        for x in self.timing[v].voice:
+            for w in timed[x.id][0]:
+                a, b = x.start_s + w.start_s, min(x.start_s + w.end_s, x.end_s)
+                if a < b:  # else inside the tolerance behind the end of its room
+                    moved.append(w.model_copy(update={"start_s": round(a, 4), "end_s": round(b, 4)}))
+        sources = {timed[x.id][1] for x in self.timing[v].voice}
+        new = Words(timing_source=sources.pop() if len(sources) == 1 else "script_estimated", words=tuple(moved))  # the weaker claim for a mixed film
+        if self.words(v).is_file():
+            old = Words.model_validate_json(self.words(v).read_bytes())
+            if old.timing_source == "manual":  # somebody corrected the times
+                if [(w.word.strip(), w.segment_id) for w in old.words] != [(w.word.strip(), w.segment_id) for w in new.words]:
+                    raise ValueError(f"{self.words(v).name} is marked manual and does not fit the script any more; correct it or delete it")
+                new = old
+        atomic_write_json(self.words(v), new.model_dump(mode="json"))
+        look = self.b.voiceover.captions
+        subtitles.write(new, self.out, f"subtitles_{v}", self.b.width, self.b.height,
+                        **(look.model_dump(include={"color", "highlight_color", "size", "position"}) if look else {}))
+
+    def job(self, k: str, engine: str) -> JobSpec:
+        """The job of a shot as this engine can deliver it. Its clip is cut and converted to the film afterwards."""
+        s = self.shots[k]
+        frames = {"frames": StartEndFrameSpec.lock(s.start.path, s.end.path if s.end else None)} if s.start else {}
+        char_refs = tuple(ref for cid in s.characters if (ch := self.characters.get(cid)) for ref in (ch.reference_image, ch.style_anchor) if ref)
+        refs = {"refs": char_refs} if char_refs else {}
+        count, fps = native(engine, s.kind, s.params, self.need(k), self.b.fps)
+        place = next((i for i, x in enumerate(self.b.shots, 1) if x.id == k), 0)  # all hooks share one seed
+        return JobSpec(**{"id": k, "project": self.b.id, "kind": s.kind, "prompt": f"{s.picture}. Motion: {s.cause}. {self.b.scene}", "width": self.b.width,
+                          "height": self.b.height, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": s.params, **frames, **refs, **s.job})
+
+    def find_stock(self) -> None:
+        """Clips for the shots with a stock_query, none of them twice in a film, and those of source plugins. Both hooks share one when they ask for the same."""
+        for k, s in self.shots.items():
+            if not (s.stock_query or s.fetch):
+                continue
+            a = self.hooks.get("A")
+            if a and a.id in self.stock and s is self.hooks.get("B") and (s.stock_query, s.fetch) == (a.stock_query, a.fetch):
+                self.stock[k] = self.stock[a.id]
+            elif s.fetch:
+                self.stock[k] = fetch(s.fetch)
+            else:
+                self.stock[k] = stock.fetch(s.stock_query, self.need(k) / self.b.fps, self.b.width, self.b.height,
+                                            used={c.rights.get("source_url", "") for c in self.stock.values()})
+            self.sources[k] = self.stock[k].source
+
+    def route(self) -> dict:
+        """First engine of the list for this kind of shot that accepts the job and is not known to be missing here."""
+        try:
+            self.find_stock()
+        except stock.StockError as e:
+            return {"status": Status.FAIL, "error_code": ErrorCode.STOCK_UNAVAILABLE, "detail": str(e)}
+        except SourceError as e:
+            return {"status": Status.FAIL, "error_code": ErrorCode.SOURCE_UNAVAILABLE, "detail": str(e)}
+        for ch in self.b.characters:
+            if errors := [e for x in (ch.reference_image, ch.style_anchor) if x for e in x.errors()]:
+                raise BackendError(f"character {ch.id}: {'; '.join(errors)}")
+        for k, s in self.shots.items():
+            if errors := [e for x in (self.sources.get(k), s.start, s.end) if x for e in x.errors()]:
+                raise BackendError(f"{k}: {'; '.join(errors)}")
+            if k in self.sources:
+                self.engine[k] = SOURCE
+                continue
+            if s.engine != "auto" and local_gpu_disabled() and BACKENDS[s.engine].lane == "local_gpu":
+                raise BackendError(f"{k}: engine {s.engine} blocked because local GPU is disabled (--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)")
+            tried = {}
+            for name in ENGINES[s.kind] if s.engine == "auto" else (s.engine,):
+                if s.engine == "auto" and ready(name) is False:
+                    tried[name] = "local GPU disabled" if local_gpu_disabled() and BACKENDS[name].lane == "local_gpu" else "not installed or not configured"
+                    continue
+                job = self.job(k, name)
+                if not (errors := backend(name, self.out / "clips").validate(job)):
+                    break
+                tried[name] = "; ".join(errors)
+            else:
+                raise BackendError(f"{k}: no engine can render this shot: {tried}")
+            self.engine[k] = name
+            a, b = self.hooks.get("A"), self.hooks.get("B")
+            if a and b and k == b.id and self.engine[a.id] == name and self.jobs.get(a.id) == job.model_copy(update={"id": a.id}):
+                self.twin[k] = a.id
+            else:
+                self.jobs[k] = job
+        found = {k: c.rights.get("source_url") or c.provider for k, c in self.stock.items()}
+        return {"status": Status.PASS, "engines": dict(self.engine), **({"stock": found} if found else {})}
+
+    # ---------- 1 ----------
+    def storyboard(self) -> dict:
+        def episode(v):
+            shots = [ShotSpec(id=t.id, first=t.first, last=t.last, backend=self.engine[t.id], scene="main", picture=self.shots[t.id].picture, cause=self.shots[t.id].cause,
+                              characters=self.shots[t.id].characters, card=self.shots[t.id].card) for t in self.timing[v].shots]
+            return EpisodeSpec(id=f"film-{v.lower()}", title=self.b.meta.title, description=self.b.meta.description, total_frames=self.total, shots=tuple(shots))
+
+        self.series = SeriesBible(title=self.b.meta.title, fps=self.b.fps, characters=self.b.characters, scenes={"main": self.b.scene},
+                                  episodes=tuple(episode(v) for v in self.variants))
+        atomic_write_json(self.out / "storyboard.json", self.series.model_dump(mode="json"))
+        row = {"status": Status.PASS, "shots": len(self.b.shots) + 1, "frames": self.total, "hooks": {v: h.card or h.picture for v, h in self.hooks.items()}}
+        if len(self.hooks) == 2:
+            a, b = self.hooks.values()
+            changed = [k for k in BriefShot.model_fields if k not in ("id", "estimate_s") and getattr(a, k) != getattr(b, k)]
+            row |= {"hook_differs_in": changed, "note": "" if len(changed) == 1 else "The hooks differ in more than one way, so a test shows which film wins, not why."}
+        return row
+
+    # ---------- 2 ----------
+    def plan(self) -> dict:
+        tasks = [Task(id=k, lane=BACKENDS[e].lane or e, duration_s=self.shots[k].estimate_s or BACKENDS[e].estimate_s, project=k,
+                      credits=FlowPolicy().cost(self.shots[k].kind) if e == "flow" else 0) for k, e in self.engine.items() if k in self.jobs]
+        made = tuple(t.id for t in tasks)
+        # names with a dot cannot collide with a shot id
+        tasks += [Task(id="film.sound", lane="local", duration_s=5), Task(id="film.assembly", lane="local", duration_s=15, deps=(*made, "film.sound")),
+                  Task(id="film.gates", lane="local", duration_s=20, deps=("film.assembly",)), Task(id="film.package", lane="local", duration_s=5, deps=("film.gates",))]
+        dag = index(tasks)
+        cost = sum(t.credits for t in tasks)
+        if cost > self.b.budget_credits:
+            return {"status": Status.FAIL, "error_code": ErrorCode.BUDGET_EXCEEDED, "detail": f"the plan costs {cost} Flow credits, the budget is {self.b.budget_credits}"}
+        slots = schedule(dag, budget=self.b.budget_credits)
+        if errors := verify_schedule(dag, slots, budget=self.b.budget_credits):
+            return {"status": Status.FAIL, "error_code": ErrorCode.SCHEDULE_INVALID, "detail": "; ".join(errors)}
+        cpm = critical_path(dag)
+        self.start = {s.id: s.start for s in slots}
+        return {"status": Status.PASS, "credits": cost, "budget": self.b.budget_credits, "estimated_s": max(s.end for s in slots),
+                "critical_path_s": cpm["makespan_s"], "critical_path": cpm["path"],
+                "note": "Durations are planning values, not measurements."}
+
+    # ---------- 3 ----------
+    def clip(self, k: str) -> Path:
+        """The clip as it was rendered or delivered."""
+        k = self.twin.get(k, k)
+        return self.sources[k].path if k in self.sources else self.out / "clips" / f"{k}.mp4"
+
+    def mark(self, k: str) -> dict:
+        """What this pipeline noted when it rendered the shot. Empty for a clip that was put there by hand."""
+        f = self.out / "clips" / f"{self.twin.get(k, k)}.done.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+
+    def render(self) -> dict:
+        clips = self.out / "clips"
+        clips.mkdir(parents=True, exist_ok=True)
+        waiting: dict[str, str] = {}
+        todo = []
+        for k, job in self.jobs.items():
+            free = BACKENDS[self.engine[k]].free
+            atomic_write_json(clips / f"{k}.job.json", {"engine": self.engine[k], "job": job.model_dump(mode="json")})
+            key, old = cache_key(self.engine[k], job, backend(self.engine[k], clips).workflow(job)), self.mark(k)
+            if self.clip(k).is_file():
+                ours = old.get("clip") == sha256_file(self.clip(k))
+                if ours and old.get("job") == key or not ours and not free:
+                    continue  # rendered from this very job, or delivered by hand
+            if not free and not self.submit:
+                waiting[k] = f"{self.engine[k]}: run again with --submit, or put the finished clip at clips/{k}.mp4"
+            else:
+                todo.append((k, job, key))
+
+        def one(item):
+            k, job, key = item
+            try:
+                engine = backend(self.engine[k], clips, self.paid)
+                r = engine.resume(job) or engine.submit(job)  # what was paid for before comes first
+            except (BackendError, OSError) as e:
+                return k, f"{self.engine[k]}: {e}"
+            if r.status != "succeeded":
+                return k, f"{self.engine[k]}: {r.metadata.get('next', 'handed over')}; then put the clip at clips/{k}.mp4"
+            if r.outputs[0].resolve() != self.clip(k).resolve():
+                r.outputs[0].replace(self.clip(k))
+            atomic_write_json(clips / f"{k}.done.json", {"job": key, "clip": sha256_file(self.clip(k))})
+            return k, ""
+
+        def _uses_local_gpu(eng: str) -> bool:
+            if eng in ("comfy_local", "diffusers_local"):
+                return True
+            if eng == "custom":
+                from reelforge.net_guard import is_local
+                u = os.environ.get("REELFORGE_COMFY_URL") or os.environ.get("REELFORGE_COMFY_LOCAL_URL") or vram.DEFAULT_COMFY_URL
+                return is_local(u)
+            if eng == "swarmui":
+                from reelforge.net_guard import is_local
+                u = os.environ.get("REELFORGE_SWARMUI_URL", "").strip()
+                return bool(u) and is_local(u)
+            return False
+
+        def _is_local_comfy(eng: str) -> bool:
+            return eng in ("comfy_local", "custom") and _uses_local_gpu(eng)
+
+        todo.sort(key=lambda x: self.start[x[0]])
+        light = [x for x in todo if self.engine[x[0]] == "procedural"]
+        with ThreadPoolExecutor(1 if memory.low() else 4) as pool:
+            light_done = list(pool.map(one, light))
+        heavy = [x for x in todo if x not in light]
+        # Group local-GPU shots by engine so we never ping-pong ComfyUI <-> CPU/Diffusers
+        cpu_heavy = [x for x in heavy if not _uses_local_gpu(self.engine[x[0]])]
+        gpu_heavy = sorted(
+            (x for x in heavy if _uses_local_gpu(self.engine[x[0]])),
+            key=lambda x: (self.engine[x[0]], self.start[x[0]]),
+        )
+        heavy_done, prev_eng = [one(x) for x in cpu_heavy], None
+        for item in gpu_heavy:
+            cur_eng = self.engine[item[0]]
+            # Before entering any non-Comfy local GPU engine (even as the first shot), free idle ComfyUI VRAM;
+            # when leaving diffusers_local to another local GPU engine, flush torch cache too.
+            if (not _is_local_comfy(cur_eng) and prev_eng != cur_eng) or (prev_eng == "diffusers_local" and cur_eng != prev_eng):
+                vram.release_local_gpu()
+            heavy_done.append(one(item))
+            prev_eng = cur_eng
+        if gpu_heavy and os.environ.get("REELFORGE_FREE_VRAM_ON_EXIT", "").strip().lower() in ("1", "true", "yes", "on"):
+            vram.release_local_gpu()
+        done = light_done + heavy_done
+        waiting |= {k: why for k, why in done if why}
+        row = {"engines": self.engine, "rendered": [k for k, why in done if not why], "waiting": waiting}
+        if waiting:
+            return row | {"status": Status.WAITING, "error_code": ErrorCode.CLIP_MISSING}
+        unique_shots = list(dict.fromkeys(self.twin.get(k, k) for k in self.shots))
+        fitted = dict(zip(unique_shots, parallel_preprocess(unique_shots, self.fit, max_workers=4)))
+        for k in self.shots:
+            self.media[k] = fitted[self.twin.get(k, k)]
+        marks = {k: self.out / "clips" / f"{self.twin.get(k, k)}.fit.json" for k, p in self.media.items() if p != self.clip(k)}
+        guessed = {k: c for k, f in marks.items() if (c := json.loads(f.read_text(encoding="utf-8")).get("assumed_color"))}
+        return row | {"status": Status.PASS, "converted": list(marks), **({"assumed_color": guessed} if guessed else {})}
+
+    def fit(self, k: str) -> Path:
+        """Clips from outside come in any size and frame rate, so they all go through one conversion. CPU engines already render to measure."""
+        src, start = self.clip(k), self.sources[k].in_s if k in self.sources else 0
+        if self.engine[k] != SOURCE and BACKENDS[self.engine[k]].free:
+            return src
+        out, mark = (self.out / "clips" / f"{k}.fit{x}" for x in (".mp4", ".json"))
+        want = {"source": sha256_file(src), "in_s": start, "size": [self.b.width, self.b.height], "fps": self.b.fps, "frames": self.need(k)}
+        if color := missing_colors(src):  # only then a key of its own: conversions of labelled clips are kept
+            want["assumed_color"] = color
+        old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
+        if not out.is_file() or old != want | {"clip": sha256_file(out)}:
+            atomic_cache_write(out, lambda p: conform(src, p, self.b.width, self.b.height, self.b.fps, self.need(k), want["in_s"], hold=k not in self.handles))
+            atomic_write_json(mark, want | {"clip": sha256_file(out)})
+        return out
+
+    # ---------- 4 ----------
+    def timeline(self, variant: str, audio: Path | None) -> Timeline:
+        cuts, cards = [], []
+        for t in self.timing[variant].shots:
+            s, n = self.shots[t.id], t.frames
+            cuts.append(Cut(id=t.id, first=t.first, last=t.last, source=self.media.get(t.id, self.clip(t.id)), enter=s.enter, transition=s.transition, camera=s.camera))
+            if s.card:
+                inset = min(2, n // 8)
+                cards.append(Card(text=s.card, first=t.first + inset, last=t.last - inset, position=s.card_position, backing=s.card_style,
+                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=s.card_size or (0.085 if s is self.hooks[variant] else 0.07)))
+        voice = self.timing[variant].voice
+        if voice and (look := self.b.voiceover.captions):
+            cards += [Card(mode="karaoke", words=self.words(variant), first=round(x.start_s * self.b.fps), last=max(round(x.start_s * self.b.fps), round(x.end_s * self.b.fps) - 1),
+                           second_line=self.voices[x.id].second_line, **look.model_dump()) for x in voice]
+        return Timeline(
+            width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total,
+            cuts=tuple(cuts), cards=tuple(cards), audio=audio, look=self.b.look, chapters=self.b.chapters,
+            audio_loop=bool(self.b.audio and self.b.audio_loop and not voice),
+            sync_evidence="measured" if self.b.audio else "by_construction",
+        )
+
+    def look(self) -> dict:
+        used = list(self.shots.values())
+        if self.b.look and (errors := self.b.look.errors()):
+            raise ValueError("; ".join(errors))
+        for v in self.variants:
+            self.timeline(v, None)  # raises when a card does not fit its shot
+        return {"status": Status.PASS, "backings": sorted({s.card_style for s in used if s.card}),
+                "text_motion": sorted({s.card_motion for s in used if s.card}), "transitions": sorted({s.transition.kind if s.transition else s.enter for s in used})}
+
+    # ---------- 5 ----------
+    def kept(self, out: Path, inputs: dict, make: Callable[[], dict]) -> dict:
+        """What make() reported about the file out. It only runs when its inputs, ReelForge or FFmpeg are not those of last time, or the file is not its own."""
+        mark = self.out / f"{out.stem}.made.json"
+        key = sha256_json(inputs | {"reelforge": __version__, "ffmpeg": ffmpeg_version(), "memory_low": memory.low()})
+        try:
+            old = json.loads(mark.read_text(encoding="utf-8"))
+            if old["key"] == key and old["sha256"] == sha256_file(out):
+                return old["result"] | {"reused": True}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # not there, or damaged
+        result = make()
+        atomic_write_json(mark, {"key": key, "sha256": sha256_file(out), "result": result})
+        return result | {"reused": False}
+
+    def wav(self, variant: str) -> Path:
+        return self.out / f"master_{variant}.wav"
+
+    def sound(self) -> dict:
+        if self.b.audio:
+            if errors := self.b.audio.errors():
+                raise ValueError("; ".join(errors))
+            got, want = audio_seconds(self.b.audio.path), self.total / self.b.fps
+            if not self.b.audio_loop and abs(got - want) > Encoder.AUDIO_TOLERANCE_S:
+                raise AudioDurationMismatchError(f"the mix lasts {got:.2f} s, the film {want:.2f} s; fix the length, or set audio_loop for background music")
+
+        def one(v):
+            t = self.timing[v]
+            mix = self.b.audio.path if self.b.audio else audio_master.score(t.starts, t.total_frames, self.b.fps, self.out / f"score_{v}.wav", self.b.seed)
+            if not t.voice:
+                return v, {"file": self.wav(v).name, **self.kept(self.wav(v), {"mix": sha256_file(mix)}, lambda: audio_master.master(mix, self.wav(v)))}
+            both, voice, loop = self.out / f"mix_{v}.wav", self.out / f"voiceover_{v}.wav", bool(self.b.audio and self.b.audio_loop)
+
+            def make():
+                ducked = audio_master.duck(mix, voice, both, self.total / self.b.fps, self.b.voiceover.ducking, loop)
+                return {**audio_master.master(both, self.wav(v), max_peak=-2.0), "voice": voice.name, **ducked}
+
+            inputs = {"mix": sha256_file(mix), "voice": sha256_file(voice), "seconds": self.total / self.b.fps, "loop": loop,
+                      "ducking": self.b.voiceover.ducking.model_dump(mode="json")}
+            return v, {"file": self.wav(v).name, **self.kept(self.wav(v), inputs, make)}
+
+        with ThreadPoolExecutor(1 if memory.low() else 2) as pool:
+            films = dict(pool.map(one, self.variants))
+        return {"status": Status.PASS, "source": "your mix" if self.b.audio else "synthesized placeholder score",
+                "sync_evidence": "measured" if self.b.audio else "by_construction", "films": films}
+
+    # ---------- 6 ----------
+    def drafts(self) -> dict:
+        """Small films from the full-size shots: the brief and so every cache key stay as they are."""
+        scale = min(1.0, DRAFT_SIDE / min(self.b.width, self.b.height))
+        size = {k: max(16, round(getattr(self.b, k) * scale / 2) * 2) for k in ("width", "height")}
+        films = {}
+        for v in self.variants:
+            film = self.out / f"draft_{v}.mp4"
+            made = assemble(self.timeline(v, self.wav(v)).model_copy(update=size), film, encoder=self.encoder, draft=True)
+            films[v] = {"film": film.name, **size, **{k: made[k] for k in ("sha256", "encoder_used", "fallback_reason")}}
+        return {"status": Status.HOLD, "films": films, "note": "Drafts only: no gate has looked at them, and they cannot be published. Run again without --draft for the film."}
+
+    def film(self, v: str, tl: Timeline, encoder: str) -> dict:
+        """assemble(), unless the film of last time was made from the same files, timeline, font and encoder. The gates look at it again either way."""
+        try:
+            font = sha256_file(find_font())
+        except FileNotFoundError:
+            font = ""  # the one built into Pillow
+        lut = tl.look and tl.look.lut
+        used = list(dict.fromkeys([
+            *(c.source for c in tl.cuts),
+            *([tl.audio] if tl.audio else []),
+            *(c.words for c in tl.cards if c.words),
+            *([lut] if isinstance(lut, Path) else []),
+        ]))
+        timeline = json.dumps(tl.model_dump(mode="json"))
+        for p in used:  # what is in a file counts, not where it lies
+            timeline = timeline.replace(json.dumps(str(p)), json.dumps(sha256_file(p) if p.is_file() else ""))
+        inputs = {"timeline": timeline, "font": font, "encoder": encoder}
+        out = self.out / f"film_{v}.mp4"
+        return self.kept(out, inputs, lambda: assemble(tl, out, encoder=encoder))
+
+    def gates(self) -> dict:
+        limits = vqa_gate.Thresholds(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total)
+        at_once = 1 if memory.low() else 2
+        policy = structure_gate.StructurePolicy(max_static_s=self.suite.limits.max_static_s or 1.0, min_shots=min(3, len(self.b.shots) + 1))
+
+        def one(v):
+            row = check(v, self.encoder)
+            if row["fails"] and row.get("encoder_used", hardware.SOFTWARE) != hardware.SOFTWARE:  # is it the film, or the encoder? libx264 decides
+                why = f"{row['encoder_used']}: a gate failed: {'; '.join(row['fails'])}"
+                row = check(v, hardware.SOFTWARE) | {"fallback_reason": why}
+            return v, row
+
+        def check(v, encoder):
+            film, tl = self.out / f"film_{v}.mp4", self.timeline(v, self.wav(v))
+            try:
+                made = self.film(v, tl, encoder)
+            except ValueError as e:
+                return {"film": "", "fails": [str(e)]}
+            atomic_write_json(self.out / f"film_{v}.timeline.json", tl.model_dump(mode="json"))
+            with ThreadPoolExecutor(at_once) as both:
+                first, second = both.submit(vqa_gate.run_gate, film, limits, None, tl), both.submit(structure_gate.run_gate, film, policy, tl)
+                tech, kept = first.result(), second.result()
+            opening = hook_gate.run_gate(film, tl, self.words(v) if self.timing[v].voice else None)
+            visual_report.draw(film, tech, kept, self.out / f"report_{v}.png", title=f"{self.b.meta.title} [{v}]", limits=limits)
+            return {"film": film.name, **{k: made[k] for k in ("sha256", "cards", "encoder_used", "fallback_reason", "reused")},
+                       "technical": tech, "structure": kept, "opening": opening,
+                       "fails": [*tech["fails"], *kept["fails"], *opening["fails"]], "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"]]}
+
+        with ThreadPoolExecutor(at_once) as pool:
+            films = dict(pool.map(one, self.variants))
+        if fails := [f"{v}: {x}" for v, r in films.items() for x in r["fails"]]:
+            return {"status": Status.FAIL, "error_code": ErrorCode.QUALITY_GATE, "detail": "; ".join(fails), "films": films}
+        return {"status": Status.PASS, "films": films}
+
+    # ---------- 7 ----------
+    def rules(self) -> dict:
+        found = [f.model_dump() for f in check_series(self.series, self.suite)]
+        for name in pick(list(self.b.platforms)):
+            m = self.b.meta.on(name)
+            texts = {name: m.caption()} | {f"{name} {k}": m.model_copy(update=x.model_dump(exclude_none=True)).caption() for k, x in m.localizations.items()}
+            found += [{"where": w, "rule": r, "detail": hit, "severity": "error"} for w, t in texts.items() for r, hit in self.suite.errors(t).items()]
+        texts = {f"narration {x.id}": f"{self.voices[x.id].text}\n{self.voices[x.id].second_line}".strip() for t in self.timing.values() for x in t.voice}
+        found += [{"where": w, "rule": r, "detail": hit, "severity": "error"} for w, t in texts.items() for r, hit in self.suite.errors(t).items()]
+        team = declarative_eval.run(self.suite)["counts"]
+        errors = [f for f in found if f["severity"] == "error"]
+        bad = [f"{f['where']}: {f['rule']} ({f['detail']})" for f in errors] + ([f"{team['FAIL']} red-team cases of the rule file fail"] if team["FAIL"] else [])
+        return {"status": Status.FAIL if bad else Status.PASS, "error_code": ErrorCode.RULES if bad else ErrorCode.NONE, "detail": "; ".join(bad), "suite": self.b.suite,
+                "findings": found, "red_team": team, "note": "No match is not legal approval."}
+
+    # ---------- 8 ----------
+    def provenance(self) -> Provenance:
+        """Every file in the films, what it was made from and what is known about its rights. Nothing is assumed about files from outside."""
+        declared, assets = {r.asset_id: r for r in self.b.assets}, {}
+
+        def add(asset_id: str, path: Path | None, role: str, origin: str, *, sha256: str = "", rights: dict | None = None, **facts) -> str:
+            rights = rights or {}
+            d = {"asset_id": asset_id, **rights} | ({k: x for k, x in declared[asset_id].model_dump().items() if x} if asset_id in declared else {})
+            if rights.get("commercial_use") == "forbidden":  # such as nc_restricted of a workflow, or a source plugin: a second declaration does not lift it
+                d["commercial_use"] = "forbidden"
+            new = Asset(**d, sha256=sha256 or sha256_file(path), role=role, origin=origin,
+                        retrieved_at=datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds") if path else "", **facts)
+            if asset_id in assets and assets[asset_id].sha256 != new.sha256:
+                raise ValueError(f"asset_id {asset_id} is used for two different files")
+            rank = {"allowed": 0, "unknown": 1, "forbidden": 2}
+            if asset_id not in assets or rank.get(new.commercial_use, 1) > rank.get(assets[asset_id].commercial_use, 1):
+                assets[asset_id] = new
+            return asset_id
+
+        def char_refs_for(k: str) -> list[str]:
+            out_ids: list[str] = []
+            for cid in self.shots[k].characters:
+                ch = self.characters.get(cid)
+                if not ch:
+                    continue
+                aids = ch.asset_ids()
+                if ch.reference_image:
+                    out_ids.append(add(aids["reference_image"], ch.reference_image.path, "keyframe", "provided"))
+                if ch.style_anchor:
+                    out_ids.append(add(aids["style_anchor"], ch.style_anchor.path, "keyframe", "provided"))
+            return out_ids
+
+        def clip(k: str) -> str:
+            k = self.twin.get(k, k)
+            s, names, engine, path = self.shots[k], self.shots[k].asset_ids(), self.engine[k], self.clip(k)
+            c_parents = char_refs_for(k)
+            if c := self.stock.get(k):
+                return add(names["clip"], path, "clip", "provided", rights=c.rights, provider=c.provider, caveat=c.caveat, parents=tuple(c_parents))
+            if engine == SOURCE:
+                return add(names["clip"], path, "clip", "provided", motion_evidence=compose.evidence(path), parents=tuple(c_parents))
+            parents = [*c_parents, *(add(names[x], ref.path, "keyframe", "provided") for x, ref in (("start", s.start), ("end", s.end)) if ref)]
+            job = self.jobs[k]
+            glb = job.params.get("subject", {}).get("glb") if engine == "threejs" else job.params.get("model_glb") and self.out / "clips" / k / job.params["model_glb"]
+            if glb and Path(glb).is_file():
+                parents.append(add(names["model"], Path(glb), "model3d", "provided"))
+            if self.mark(k).get("clip") != sha256_file(path):  # put there by hand: the engine is a plan, not a fact
+                return add(names["clip"], path, "clip", "provided", parents=tuple(parents))
+            family = model(engine, job.params) if job.kind == "video" else None
+            default = not (job.params.get("files") or job.params.get("model"))  # other weights have other licences
+            own = backend(engine, self.out / "clips")
+            rights = {"license_id": family.license_id, "license_url": family.license_url, "commercial_use": family.commercial_use} if family and default else \
+                {"commercial_use": "unknown" if job.kind == "video" else BACKENDS[engine].commercial_use}
+            rights = own.rights(job) or rights
+            name = rights.pop("model", "") or (job.params.get("engine", next(iter(BACKENDS[engine].models), "")) if job.kind == "video" else "")
+            return add(names["clip"], path, "clip", "generated", rights=rights, provider=engine, parents=tuple(parents),
+                       model=name, workflow_sha256=sha256_json(own.workflow(job)))
+
+        for v in self.variants:
+            parents = list(dict.fromkeys(clip(t.id) for t in self.timing[v].shots))
+            # Include any brief-level character reference_image / style_anchor assets in the rights closure
+            for ch in self.b.characters:
+                aids = ch.asset_ids()
+                if ch.reference_image:
+                    parents.append(add(aids["reference_image"], ch.reference_image.path, "keyframe", "provided"))
+                if ch.style_anchor:
+                    parents.append(add(aids["style_anchor"], ch.style_anchor.path, "keyframe", "provided"))
+            parents = list(dict.fromkeys(parents))
+            parents.append(add(self.b.audio_id, self.b.audio.path, "audio", "provided") if self.b.audio else
+                           add(f"score-{v}", self.out / f"score_{v}.wav", "audio", "synthesized", rights={"commercial_use": "allowed"}, provider="reelforge"))
+            for x in self.timing[v].voice:
+                s, p = self.voices[x.id], provider(self.voices[x.id])
+                if s.audio_path:
+                    parents.append(add(s.asset_id, s.audio_path.path, "audio", "provided"))
+                else:
+                    origin = "synthesized" if p.name == "silent" else "generated"
+                    parents.append(add(s.asset_id, self.out / "voice" / f"{s.id}.wav", "audio", origin, rights=p.rights, provider=p.name))
+            film = self.out / f"film_{v}.mp4"
+            use = combined(Provenance(assets=tuple(assets.values())).closure(parents))
+            add(f"film-{v}", film, "film", "assembled", rights={"commercial_use": use}, provider="reelforge", parents=tuple(parents))
+        return Provenance(brief_id=self.b.id, intended_use=self.b.intended_use, assets=tuple(assets.values()))
+
+    def publish(self) -> dict:
+        record = self.provenance()
+        atomic_write_json(self.out / "provenance.json", record.model_dump(mode="json"))
+        return self.package(record) | {"provenance_sha256": sha256_file(self.out / "provenance.json"), "rules_sha256": self.rules_sha256()}
+
+    def rules_sha256(self) -> str:
+        """Of the rules themselves: the brief only names their file."""
+        return sha256_json(self.suite.model_dump(mode="json"))
+
+    def brief_sha256(self) -> str:
+        """Of brief.json as run() writes it."""
+        return hashlib.sha256(json.dumps(self.b.model_dump(mode="json"), ensure_ascii=False, indent=1).encode()).hexdigest()
+
+    def approved(self) -> dict:
+        """Sends the film that is on HOLD, byte for byte, and makes nothing: what a person approves is the file they could watch."""
+        def stale(why: str) -> dict:
+            return {"status": Status.FAIL, "error_code": ErrorCode.APPROVAL_STALE,
+                    "detail": f"{why}. Nothing was sent. Run again without --approve-publish, watch the film, then approve it"}
+
+        film = self.out / f"film_{self.variant}.mp4"
+        try:
+            report = Report.model_validate_json((self.out / "report.json").read_bytes())
+            rights = (self.out / "provenance.json").read_bytes()
+            record = Provenance.model_validate_json(rights)
+        except (OSError, ValueError):
+            return stale("there is no finished film on HOLD here: report.json or provenance.json is missing or damaged")
+        if report.status != Status.HOLD:
+            why = report.stages[-1].detail if report.stages else ""
+            return stale(f"the last run ended with {report.status}, not with HOLD{f': {why}. Correct that first' if why else ''}")
+        if self.brief_sha256() != report.brief_sha256:
+            return stale("the brief is not the one this film was made from")
+        films = next((s.model_extra.get("films", {}) for s in report.stages if s.name == "quality gates"), {})
+        watched = films.get(self.variant, {}).get("sha256")
+        if not watched:
+            return stale(f"the run on HOLD made no film {self.variant}")
+        if not film.is_file() or sha256_file(film) != watched or not record.film(watched):
+            return stale(f"{film.name} is not the file that passed the gates")
+        then = report.stages[-1].model_extra
+        if "provenance_sha256" not in then:
+            return stale("an older version of ReelForge made this film, and its report does not say enough")
+        if then.get("provenance_sha256") != hashlib.sha256(rights).hexdigest():
+            return stale("provenance.json is not the one of that run")
+        if then.get("rules_sha256") != self.rules_sha256():
+            return stale(f"the rules of {self.b.suite} are not the ones this film was checked with")
+        try:
+            return self.package(record, watched) | {"film": film.name, "sha256": watched}
+        except FilmChangedError as e:
+            return stale(str(e))
+
+    def package(self, record: Provenance, watched: str = "") -> dict:
+        film = self.out / f"film_{self.variant}.mp4"
+        rows = publish_all(film, self.b.meta, self.out / "publish", list(self.b.platforms), approve_publish=self.approve, provenance=record, variant=self.variant,
+                           force_republish=self.force, expected_sha256=watched)
+        states = {r.status for r in rows}
+        rights = record.problems(sha256_file(film))
+        # what somebody has to look at or ask about again comes before a refusal, which is known since the run on HOLD
+        code = ErrorCode.RIGHTS_BLOCKED if rights and "blocked" in states else ErrorCode.PUBLISH_FAILED if "failed" in states else \
+            ErrorCode.PUBLISH_UNKNOWN if "unknown" in states else ErrorCode.PUBLISH_PROCESSING if "processing" in states else \
+            ErrorCode.PUBLISH_BLOCKED if "blocked" in states else ErrorCode.NONE
+        ready = {"dry_run", "package_only"}
+        partly = code == ErrorCode.PUBLISH_BLOCKED and not self.approve and bool(states & ready)  # one platform that refuses the film does not speak for the others
+        if partly:
+            code = ErrorCode.NONE
+        status = Status.WAITING if code == ErrorCode.PUBLISH_PROCESSING else Status.FAIL if code else Status.HOLD if partly or states <= ready else Status.PASS
+        why = "; ".join(rights) + '. Declare what you know in "assets" of the brief' if code == ErrorCode.RIGHTS_BLOCKED else \
+            "; ".join(f"{r.platform}: {'; '.join(r.errors) or r.detail}" for r in rows if r.status in ("blocked", "failed", "unknown", "processing"))
+        if partly:
+            why = f"These platforms refuse the film and will get nothing: {why}. The others can be approved"
+        after = f"See the reason of each platform in publish_report_{self.variant}.json." if self.approve else "Watch the film, then run again with --approve-publish."
+        return {"status": status, "error_code": code, "detail": why, "variant": self.variant, "platforms": [r.model_dump() for r in rows],
+                "note": f"Nothing was sent. {after}" if status == Status.HOLD else ""}
+
+    def run(self) -> dict:
+        """Stops at the first stage that does not pass, so a film that failed a gate is never packaged or sent. An error inside a stage
+        ends up in report.json too, with the code of that stage. An approval is that last stage alone; it leaves report.json as it is, on HOLD."""
+        if not self.approve:
+            self.out.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(self.out / "brief.json", self.b.model_dump(mode="json"))
+        # the report of the film stays with the film
+        report_file = self.out / (f"publish_report_{self.variant}.json" if self.approve else "draft_report.json" if self.draft else "report.json")
+        begin = time.monotonic()
+        E = ErrorCode
+        six = (6, "draft", self.drafts, E.QUALITY_GATE) if self.draft else (6, "quality gates", self.gates, E.QUALITY_GATE)
+        stages = [(0, "timing", self.resolve, E.TIMING_INVALID), (0, "routing", self.route, E.ENGINE_UNAVAILABLE),
+                  (1, "storyboard", self.storyboard, E.STORYBOARD_INVALID), (2, "schedule", self.plan, E.SCHEDULE_INVALID),
+                  (3, "shots", self.render, E.CLIP_INVALID), (4, "look", self.look, E.LOOK_INVALID), (5, "sound", self.sound, E.AUDIO_INVALID),
+                  six, (7, "rules", self.rules, E.RULES), (8, "publish", self.publish, E.PUBLISH_FAILED)]
+        if self.approve:
+            stages = [(8, "publish", self.approved, E.PUBLISH_FAILED)]
+        for n, name, fn, code in stages:
+            at = time.monotonic()
+            try:
+                r = fn()
+            except AudioDurationMismatchError as e:
+                r = {"status": Status.FAIL, "error_code": E.AUDIO_LENGTH, "detail": str(e)}
+            except (BackendError, ValueError, OSError, RuntimeError, subprocess.SubprocessError) as e:
+                r = {"status": Status.FAIL, "error_code": code, "detail": str(e)}
+            self.stages.append(Stage(**{"stage": n, "name": name, **r, "took_s": round(time.monotonic() - at, 2)}))
+            if self.stages[-1].status != Status.PASS:
+                break
+        last = self.stages[-1]
+        report = Report(brief=self.b.id, brief_sha256=self.brief_sha256(), status=last.status, error_code=last.error_code, variants=self.variants,
+                        took_s=round(time.monotonic() - begin, 2),
+                        stages=tuple(self.stages), forecast=structure_gate.FORECAST).model_dump(mode="json")
+        if last.error_code != E.APPROVAL_STALE:  # the record of an approval that did send stays
+            atomic_write_json(report_file, report)
+        return report
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="reelforge autopilot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("brief", nargs="?", type=Path)
+    ap.add_argument("--demo", action="store_true", help="offline sample, no key, no GPU, no model")
+    ap.add_argument("--template", metavar="TITLE", help="the sample storyboard with your title, as a start for your own brief.json")
+    ap.add_argument("--topic", metavar="SUBJECT", help="a storyboard about this subject from the model in REELFORGE_LLM_BASE_URL, _MODEL and _API_KEY")
+    ap.add_argument("--llm", action="store_true", help="with --template: a local model drafts the picture and cause texts in brief.json")
+    ap.add_argument("--out", type=Path, default=Path("out/autopilot"))
+    ap.add_argument("--ab", action="store_true", help="make both films, one per hook")
+    ap.add_argument("--submit", action="store_true", help="allow engines that use a cloud account, credits or a GPU")
+    ap.add_argument("--variant", choices=("A", "B"), default="A", help="the film to make, or with --ab the one that goes into the package")
+    ap.add_argument("--approve-publish", action="store_true", help="after a run that ended with HOLD: send that very film to every platform whose token is set")
+    ap.add_argument("--force-republish", action="store_true", help="send again although a receipt says this film was sent")
+    ap.add_argument("--draft", action="store_true", help="draft_A.mp4 with a short side of 540, from the finished shots; no gates, no package")
+    ap.add_argument("--encoder", choices=(hardware.SOFTWARE, "auto"), help="auto: a hardware encoder that passes its test. Default: libx264 for the film, auto for a draft")
+    fal_video.add_options(ap)
+    memory.add_option(ap)
+    a = ap.parse_args(argv)
+    if sum(map(bool, (a.brief, a.demo, a.template, a.topic))) != 1:
+        ap.error("give a brief, --demo, --template or --topic")
+    if a.approve_publish and (a.demo or a.template):
+        ap.error("sample material is never published; edit brief.json and run it as your own brief")
+    if a.approve_publish and a.draft:
+        ap.error("a draft is never published")
+    if a.approve_publish and a.topic:
+        ap.error("a model wrote these texts; read brief.json and run it as your own brief before you publish")
+    if a.topic and (a.out / "brief.json").exists():
+        ap.error(f"{a.out} already holds a brief; go on with {a.out / 'brief.json'}, or choose another --out for a new plan")
+    if a.llm and not a.template:
+        ap.error("--llm needs --template")
+    notes = []
+    if memory.use(a.memory_profile):
+        print(f"memory profile {memory.describe()}")
+    try:
+        if a.topic:
+            from reelforge.planner.topic import plan_topic
+            brief, notes = plan_topic(a.topic)
+        else:
+            brief = (from_llm if a.llm else from_template)(a.template) if a.template else Brief.model_validate_json((DEMO if a.demo else a.brief).read_bytes())
+        r = Autopilot(brief, a.out, ab=a.ab, submit=a.submit, approve_publish=a.approve_publish, variant=a.variant, force_republish=a.force_republish,
+                      draft=a.draft, encoder=a.encoder, paid=fal_video.options(a)).run()
+    except (BackendError, ValueError, OSError, RuntimeError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    for s in r["stages"]:
+        text = s.get("detail") or "; ".join(f"{k}: {v}" for k, v in s.get("waiting", {}).items()) or s.get("note", "")
+        print(f"{s['stage']} {s['name']:<14}{s['status']:<8}{s['took_s']:>6.2f} s  {' '.join(x for x in (s['error_code'], text) if x)}".rstrip())
+    if a.topic:
+        print("\n".join([*notes, f"A language model wrote this plan. Check its facts and texts in {a.out / 'brief.json'}, then run that file."]))
+    if a.template:
+        print(f"This is sample material with your title. Write your own shots in {a.out / 'brief.json'}, then run that file.")
+    report = f"publish_report_{a.variant}.json" if a.approve_publish else "draft_report.json" if a.draft else "report.json"
+    print(f"{r['status']} in {r['took_s']} s{'' if r['error_code'] == ErrorCode.APPROVAL_STALE else f', see {a.out / report}'}")
+    return 0 if r["status"] in ("PASS", "HOLD") else 2 if r["status"] == "WAITING" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

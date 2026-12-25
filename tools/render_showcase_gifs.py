@@ -14,12 +14,12 @@ from pathlib import Path
 import numpy as np
 from make_demos import AMBER, BG, DIM, GREEN, INK, LINE, PANEL, ROSE, TEAL, WARM, Board, clip, gif
 
-from framecraft.audio.words import Words, estimate_words
-from framecraft.backends import JobSpec
-from framecraft.backends.procedural import ProceduralSpec, painter
-from framecraft.media import Encoder, atomic_write_json, decode
-from framecraft.post.master_assembler import Card, CardLayer, Cut, Timeline, assemble
-from framecraft.qa import structure_gate, vqa_gate
+from reelforge.audio.words import Words, estimate_words
+from reelforge.backends import JobSpec
+from reelforge.backends.procedural import ProceduralSpec, painter
+from reelforge.media import Encoder, atomic_write_json, decode
+from reelforge.post.master_assembler import Card, CardLayer, Cut, Timeline, assemble
+from reelforge.qa import structure_gate, vqa_gate
 
 OUT = Path(__file__).resolve().parents[1] / "docs" / "assets"
 W, H = 720, 1280
@@ -39,7 +39,7 @@ def save(frames: list[np.ndarray], fps: int, name: str) -> None:
 
 
 def demo_3d_card(work: Path) -> None:
-    from framecraft.backends.threejs_fx import ThreeJsBackend
+    from reelforge.backends.threejs_fx import ThreeJsBackend
     n = 72
     shots = []
     for i, (shape, color, seed) in enumerate((("torus", "#C9D2D6", 7), ("sphere", "#E8B26A", 11))):

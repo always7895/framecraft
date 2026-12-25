@@ -4,12 +4,12 @@
 
 ### 1. Baseline Prose & Skill Inventory (on `8f5e593`, v1.6.0)
 
-Before v2.0.0, FrameCraft shipped **24 prose/doc/skill files (261,414 bytes, 3,207 lines)**, including **7 agent `SKILL.md` files (21,506 bytes, 378 lines)**. Every claim across the 7 skill files was classified into three buckets:
+Before v2.0.0, ReelForge shipped **24 prose/doc/skill files (261,414 bytes, 3,207 lines)**, including **7 agent `SKILL.md` files (21,506 bytes, 378 lines)**. Every claim across the 7 skill files was classified into three buckets:
 
 | File (v1.6.0) | Bytes | (a) Restates code/types (Delete) | (b) Mechanically enforceable (Convert to lint/test/CLI) | (c) Irreducible judgment (Keep concisely) | v2.0.0 Action |
 |---|---:|---|---|---|---|
-| `cloud-video-production/SKILL.md` | 6,000 | CLI flag tables, backend table duplicating `framecraft backends`, `Brief` JSON prose | `framecraft schema brief/timeline/job/words`, `lint-rules`, `audio-realism` | Approval/rights/spending boundaries, honest licences, stop-on-CAPTCHA/halt | **Kept & tightened** (2,649 B) |
-| `hook-lab/SKILL.md` | 3,296 | Threshold table duplicating `hook_gate.py` | `framecraft rhythm`, `hook-gate`, `structure` | One-idea framing, text adds to picture, A/B discipline, `UNVERIFIED` forecasts | **Kept & tightened** (1,825 B) |
+| `cloud-video-production/SKILL.md` | 6,000 | CLI flag tables, backend table duplicating `reelforge backends`, `Brief` JSON prose | `reelforge schema brief/timeline/job/words`, `lint-rules`, `audio-realism` | Approval/rights/spending boundaries, honest licences, stop-on-CAPTCHA/halt | **Kept & tightened** (2,649 B) |
+| `hook-lab/SKILL.md` | 3,296 | Threshold table duplicating `hook_gate.py` | `reelforge rhythm`, `hook-gate`, `structure` | One-idea framing, text adds to picture, A/B discipline, `UNVERIFIED` forecasts | **Kept & tightened** (1,825 B) |
 | `creator-visual-grammar/SKILL.md` | 3,248 | Render pipeline order, preset defaults duplicating `master_assembler.py` | `FLASH_LIMIT`, `lint-rules` web_renderer determinism | Narrative justification for effects, synthetic motion honesty | **Kept & tightened** (1,612 B) |
 | `audio-mastering-vqa/SKILL.md` | 2,857 | Loudness thresholds duplicating `vqa_gate.py`, FFmpeg boilerplate | `vqa_gate.py`, `audio_realism_gate.py` (80 Hz HPF, Foley ceilings, wrong proxies) | 1-line summary folded into `cloud-video-production` | **Pruned by ablation** |
 | `viral-retention-eval/SKILL.md` | 2,285 | Structure gate thresholds duplicating `structure_gate.py` | `structure_gate.py`, `visual_rhythm_gate.py` | Merged into `hook-lab` | **Pruned by ablation** |
@@ -20,7 +20,7 @@ Total agent-facing skill footprint shrank from **21,506 bytes (7 files) to 6,086
 
 ### 2. Pre-Registered Blinded 3x3 Ablation Study
 
-Executed with `framecraft.qa.ablation_harness` across 9 fresh isolated worker sessions (`gemini-4-neon-high`, 3 replicates per condition, locked `prereg.json`, `margin = 2.0` pts on a 30-pt rubric). Dogfooding the harness on real transcripts also uncovered and fixed two real false-positive bugs in `ablation_harness.py` (substring `CROSS_LEAK` and string-concatenation `OUTSIDE_ACCESS`). All 9/9 runs audited `valid=True`, 0 leaks, 0 tampering.
+Executed with `reelforge.qa.ablation_harness` across 9 fresh isolated worker sessions (`gemini-4-neon-high`, 3 replicates per condition, locked `prereg.json`, `margin = 2.0` pts on a 30-pt rubric). Dogfooding the harness on real transcripts also uncovered and fixed two real false-positive bugs in `ablation_harness.py` (substring `CROSS_LEAK` and string-concatenation `OUTSIDE_ACCESS`). All 9/9 runs audited `valid=True`, 0 leaks, 0 tampering.
 
 Graded blindly on anonymized `PACKET.md` by two independent judges: (1) a separate model family (`Gemini Carbon (High)`), and (2) an automated Pydantic + math probe scorer.
 
@@ -32,7 +32,7 @@ Graded blindly on anonymized `PACKET.md` by two independent judges: (1) a separa
 
 - **Step 1 (`A_full` vs `B_domain`)**: Lead = **+1.05 pts** (Carbon: +1.10, Probe: +1.00) < pre-registered `margin = 2.0` -> **PRUNE the 4 redundant skills (`keep = B_domain`)**.
 - **Step 2 (`B_domain` vs `C_minimal`)**: Lead = **+3.90 pts** (Carbon: +4.30, Probe: +3.50) >= `margin = 2.0` -> **KEEP `B_domain`**.
-- **Recurring failure mode converted to code**: 0/9 trials passed `Brief.model_validate` because agents had to guess field names (`width`/`height` vs `size`, `hooks` dict vs list) from prose. Added `framecraft schema brief|timeline|job|words` to eliminate schema guessing mechanically.
+- **Recurring failure mode converted to code**: 0/9 trials passed `Brief.model_validate` because agents had to guess field names (`width`/`height` vs `size`, `hooks` dict vs list) from prose. Added `reelforge schema brief|timeline|job|words` to eliminate schema guessing mechanically.
 
 ### 3. Fifteen Implicit-Invariant Counterexamples Fixed & Verified
 
@@ -80,13 +80,13 @@ v2.0.0 改版前共計 24 份文件與手冊（261,414 bytes，3,207 行），�
 
 ### 2. 預註冊 3x3 盲測消融計分卡
 
-以 `framecraft.qa.ablation_harness` 執行 9 次隔離執行（3 組 x 3 次，預註冊 `margin = 2.0` 分，滿分 30 分），全部 9/9 通過稽核（0 洩漏、0 篡改），並由獨立盲審模型（`Gemini Carbon (High)`）與自動化探針雙軌評分：
+以 `reelforge.qa.ablation_harness` 執行 9 次隔離執行（3 組 x 3 次，預註冊 `margin = 2.0` 分，滿分 30 分），全部 9/9 通過稽核（0 洩漏、0 篡改），並由獨立盲審模型（`Gemini Carbon (High)`）與自動化探針雙軌評分：
 
 - `A_full`（7 份手冊，21,506 B）：綜合中位數 **28.20**（盲審 29.90／探針 26.50）
 - `B_domain`（3 份核心手冊，12,544 B）：綜合中位數 **27.15**（盲審 28.80／探針 25.50）
 - `C_minimal`（0 份手冊，804 B）：綜合中位數 **23.25**（盲審 24.50／探針 22.00）
 - **判定**：`A_full` 僅領先 `B_domain` **+1.05 分**（低於門檻 2.0 分），依預註冊規則**裁除 4 份冗餘手冊**（`audio-mastering-vqa`、`image-keyframe-craft`、`threejs-shader-motion`、`viral-retention-eval`）；`B_domain` 領先 `C_minimal` **+3.90 分**，保留並進一步精簡。
-- **反覆失敗模式機械化**：9/9 次皆未通過 `Brief.model_validate`（因需從文字猜欄位名），已新增 `framecraft schema brief|timeline|job|words` 直接輸出權威 JSON Schema。
+- **反覆失敗模式機械化**：9/9 次皆未通過 `Brief.model_validate`（因需從文字猜欄位名），已新增 `reelforge schema brief|timeline|job|words` 直接輸出權威 JSON Schema。
 
 ### 3. 15 項實測反例缺陷修復與屬性測試
 

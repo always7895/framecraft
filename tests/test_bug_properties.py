@@ -1,4 +1,4 @@
-"""Shrinking property-based tests covering all 14 historical bug families across FrameCraft v1.0..v2.0."""
+"""Shrinking property-based tests covering all 14 historical bug families across ReelForge v1.0..v2.0."""
 from __future__ import annotations
 
 import json
@@ -10,21 +10,21 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from framecraft.audio.voiceover import RATE as VO_RATE
-from framecraft.audio.voiceover import track
-from framecraft.audio.words import Word, Words, align_script_to_asr_words, estimate_words
-from framecraft.backends.base import JobSpec
-from framecraft.backends.fal_video import FalVideoBackend, usd
-from framecraft.backends.flow import FlowGate, FlowPolicy, next_slot
-from framecraft.clip.beatsync import snap_cuts_to_beats
-from framecraft.clip.clipper import candidates, edges
-from framecraft.clip.silence import keep, retime
-from framecraft.mcp_server import RpcError, Workspace
-from framecraft.orchestration.cpm_dag import Task, index, schedule, verify_schedule
-from framecraft.pipeline.timing import ShotTime
-from framecraft.qa import ablation_harness as ah
-from framecraft.qa import flash_gate
-from framecraft.qa.vqa_gate import black_frames, detect_frozen_background, sound_delay
+from reelforge.audio.voiceover import RATE as VO_RATE
+from reelforge.audio.voiceover import track
+from reelforge.audio.words import Word, Words, align_script_to_asr_words, estimate_words
+from reelforge.backends.base import JobSpec
+from reelforge.backends.fal_video import FalVideoBackend, usd
+from reelforge.backends.flow import FlowGate, FlowPolicy, next_slot
+from reelforge.clip.beatsync import snap_cuts_to_beats
+from reelforge.clip.clipper import candidates, edges
+from reelforge.clip.silence import keep, retime
+from reelforge.mcp_server import RpcError, Workspace
+from reelforge.orchestration.cpm_dag import Task, index, schedule, verify_schedule
+from reelforge.pipeline.timing import ShotTime
+from reelforge.qa import ablation_harness as ah
+from reelforge.qa import flash_gate
+from reelforge.qa.vqa_gate import black_frames, detect_frozen_background, sound_delay
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _propcheck import forall  # noqa: E402

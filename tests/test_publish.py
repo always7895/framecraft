@@ -8,12 +8,12 @@ import pytest
 from conftest import ROOT, moving, needs_ffmpeg
 from pydantic import ValidationError
 
-from framecraft import cli
-from framecraft.publish import PLATFORMS, Meta, publish_all
-from framecraft.publish import base as pub
-from framecraft.publish.platforms import XVideo, pick
-from framecraft.publish.receipts import Book, Receipts
-from framecraft.schema.provenance import Provenance
+from reelforge import cli
+from reelforge.publish import PLATFORMS, Meta, publish_all
+from reelforge.publish import base as pub
+from reelforge.publish.platforms import XVideo, pick
+from reelforge.publish.receipts import Book, Receipts
+from reelforge.schema.provenance import Provenance
 
 TOKEN = "t0ken-for-tests"
 FACTS = {"width": 1080, "height": 1920, "fps": 24.0, "cfr": True, "frames": 720, "duration_s": 30.0, "bytes": 25_000_123, "container": "mp4", "codec": "h264",
@@ -293,7 +293,7 @@ def test_receipts_belong_to_the_user_not_to_the_folder(tmp_path, tokens):
 
 def test_another_account_may_post_the_same_film(tmp_path, tokens, monkeypatch):
     assert send("tiktok", FakeWeb(*WEB["tiktok"]), tmp_path).status == "published"
-    monkeypatch.setenv("FRAMECRAFT_TIKTOK_ACCOUNT", "second")
+    monkeypatch.setenv("REELFORGE_TIKTOK_ACCOUNT", "second")
     assert send("tiktok", FakeWeb(*WEB["tiktok"]), tmp_path).status == "published"
     assert {r.account_id for r in Receipts().read().values()} == {"default", "second"}
 
@@ -333,7 +333,7 @@ def test_parallel_runs_post_once(tmp_path, tokens):
 
 
 def test_the_lock_works_between_processes_and_ends_with_the_process(tmp_path):
-    code = "import sys, time; from framecraft.publish.receipts import Receipts\nwith Receipts().sending('k') as got: print(got, flush=True); time.sleep(60)"
+    code = "import sys, time; from reelforge.publish.receipts import Receipts\nwith Receipts().sending('k') as got: print(got, flush=True); time.sleep(60)"
     p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, cwd=ROOT)
     try:
         assert p.stdout.readline().strip() == b"True"
@@ -433,7 +433,7 @@ def test_package_and_cli(make_video, tmp_path, capsys):
     assert cli.main([*args, "--platforms", "instagram_reels", "--approve-publish"]) == 1  # shorter than 3 s
     assert "duration" in capsys.readouterr().out
     assert cli.main([*args, "--platforms", "youtube_shorts", "--approve-publish"]) == 1 and "no provenance.json" in capsys.readouterr().out
-    assert cli.main([*args, "--platforms", "youtube_shorts", "--approve-publish", "--confirm-rights"]) == 0 and "FRAMECRAFT_YOUTUBE_TOKEN" in capsys.readouterr().out
+    assert cli.main([*args, "--platforms", "youtube_shorts", "--approve-publish", "--confirm-rights"]) == 0 and "REELFORGE_YOUTUBE_TOKEN" in capsys.readouterr().out
     assert cli.main([*args, "--platforms", "myspace"]) == 1
     with pytest.raises(SystemExit):
         cli.main([*args, "--dry-run", "--approve-publish"])

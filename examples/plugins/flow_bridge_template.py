@@ -16,9 +16,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from framecraft.backends.base import BackendError, JobSpec
-from framecraft.backends.flow import FlowBackend, FlowGate, FlowTransport
-from framecraft.backends.registry import Backend
+from reelforge.backends.base import BackendError, JobSpec
+from reelforge.backends.flow import FlowBackend, FlowGate, FlowTransport
+from reelforge.backends.registry import Backend
 
 ALLOWED_JOB_FIELDS = frozenset({
     "id", "project", "kind", "prompt", "negative_prompt",
@@ -41,7 +41,7 @@ def load_safe_job(job_path: Path, workspace_root: Path) -> dict[str, Any]:
     raw = json.loads(resolved.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError("job.json must contain a JSON object")
-    # Validate full FrameCraft JobSpec schema, then forward only allowlisted fields
+    # Validate full ReelForge JobSpec schema, then forward only allowlisted fields
     spec = JobSpec.model_validate(raw)
     if errs := spec.errors():
         raise ValueError("job validation failed: " + "; ".join(errs))
@@ -83,7 +83,7 @@ class SafeFlowBridgeTransport(FlowTransport):
 
 
 def build_plugin_backend() -> Backend:
-    """Example entry-point object for `[project.entry-points."framecraft.backends"]`."""
+    """Example entry-point object for `[project.entry-points."reelforge.backends"]`."""
     return Backend("", FlowBackend, "cloud", "MY_FLOW_BRIDGE_TOKEN")
 
 
