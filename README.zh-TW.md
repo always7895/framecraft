@@ -22,7 +22,7 @@ framecraft autopilot examples/templates/podcast_clip/brief.json --out out/podcas
 **請從 tag 安裝 `framecraft-studio`，不要從 PyPI 裝 `framecraft`。** `pip install framecraft` 會裝到無關的第三方套件，而且兩者共用同一個匯入目錄。
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.0.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.1.0"
 ```
 
 `framecraft-studio` 還沒有上架 PyPI，專案名稱待開通。在那之前，本文所有指令都從 GitHub 安裝已標記版本的原始碼，需要 `git`。匯入名稱與指令是 `framecraft`。`framecraft doctor` 會找出混裝並列出修復指令。
@@ -38,7 +38,7 @@ FrameCraft 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.0.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.1.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -517,9 +517,18 @@ my-format = "my_package:MyFormat"    # Exporter 類別，供 framecraft export -
 
 FrameCraft 沒有圖形編輯介面（`framecraft studio` 只是檢視台）、套件不含語音模型，社群也小得多。
 
+## v2.1.0：16:9 長片、串流 QA、四角色分鏡與誠實基準
+
+- **16:9 長片與 YouTube 章節**：`framecraft longform assemble` 支援 16:9（1080p／4K）多章節組裝、自動輸出 `chapters.txt`，預設目標為 `youtube_longform`（`in_all = False`，最長 12 小時）；`framecraft longform repurpose` 嚴格先 `clip` 切短片再逐支 `reframe`，避免整支長片中繼檔爆碟。
+- **3 GB 低記憶體串流與效能**：`grade.grain()` 改用快取 512x512 零均值高通母磚（4K 單幀 < 4ms），`CardLayer._band()` 改零拷貝 `broadcast_to`，`assemble()` 單遍掃描求解全部字卡，QA 閘門（`vqa_gate`、`flash_gate`、`structure_gate`、`visual_rhythm_gate`）採 1024 幀滑動區塊串流（峰值 < 80 MB）與前／中／後 30 秒分塊音訊比對。
+- **五種安全幀數守恆轉場與誠實剪輯**：新增 `dip_dark`、`slide_cover`、`luma_wipe`、`match_zoom`、`glitch_cut`（單峰平滑包絡、相對亮度變化硬鎖 < 0.08），並提供 `smart_edit.snap_cuts_to_beats` 與只裁切頭尾靜止廢幀的 `trim_dead_edges`（絕不動 `camera="locked"` 與配音中段）。
+- **資安與本機 GPU 硬隔離**：統一 `net_guard` 封鎖雲端中繼資料（`169.254.169.254`）、非公開 IP 與 DNS Rebinding；`FRAMECRAFT_DISABLE_LOCAL_GPU=1`／`--no-local-gpu` 永久跳過所有 `local_gpu` 後端（`framecraft route --no-local-gpu` 與 `framecraft doctor` 顯示鎖定狀態）。
+- **四角色創意分鏡與誠實基準**：`framecraft ideate`（Director／Hook Strategist／Screenwriter／Shot Producer）支援 6 大賽道與直式／橫式，產出合規 `brief.json`（2 組 A/B 鉤子）、3+ 軸 `hook_axes.json` 與多引擎提示詞包。`framecraft analyze-ref` 僅讀本機實檔（`-protocol_whitelist file,pipe`，零爬蟲、零拷貝）輸出純數值結構藍圖；`framecraft benchmark` 執行 12 條硬閘（含 `FACE_CARD_OCCLUSION` 字卡壓臉偵測與前 3 秒寒暄檢查，預估欄位維持 `UNVERIFIED`）；`framecraft calibrate` 僅於同賽道 `n >= 20` 且單支 `>= 1000` 觀看時以純 NumPy 擬合目標區間。
+- **MCP 維持 6 個安全工具**：`framecraft mcp` 維持 6 個唯讀／備料工具，不能直接發佈。
+
 ## 環境變數
 
-全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FAL_KEY`、`FRAMECRAFT_VAAPI_DEVICE`、`FRAMECRAFT_STATE_DIR`（收據、fal.ai 帳本、編碼器測試結果與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
+全部可省略：`FRAMECRAFT_FFMPEG`、`FRAMECRAFT_FFPROBE`、`FRAMECRAFT_CHROMIUM`、`FRAMECRAFT_FONT`、`FRAMECRAFT_COMFY_URL`、`FRAMECRAFT_COMFY_TOKEN`、`FRAMECRAFT_COMFY_LOCAL_URL`、`FRAMECRAFT_DISABLE_LOCAL_GPU`、`FRAMECRAFT_BLENDER`、`FRAMECRAFT_DIFFUSERS_PYTHON`、`FRAMECRAFT_MANIM_PYTHON`、`FRAMECRAFT_LLM_ROUTES`、`FRAMECRAFT_LLM_BASE_URL`、`FRAMECRAFT_LLM_MODEL`、`FRAMECRAFT_LLM_API_KEY`、`PEXELS_API_KEY`、`PIXABAY_API_KEY`、`FRAMECRAFT_TTS_COMMAND`、`FRAMECRAFT_KOKORO_PYTHON`、`POSTIZ_API_URL`、`POSTIZ_API_KEY`、`FAL_KEY`、`FRAMECRAFT_VAAPI_DEVICE`、`FRAMECRAFT_STATE_DIR`（收據、fal.ai 帳本、編碼器測試結果與素材庫影片的位置），以及上面的發佈變數。`framecraft doctor` 只顯示有沒有設定，不顯示內容。
 
 FFmpeg 卡住時會被結束：`FRAMECRAFT_STALL_S` 秒沒有新的一幀（預設 120），或單一指令超過 `FRAMECRAFT_TIMEOUT_S` 秒（預設 900）。機器較慢時請調高。
 

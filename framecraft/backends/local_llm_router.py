@@ -23,10 +23,11 @@ from typing import Any
 
 from pydantic import Field, TypeAdapter, ValidationError
 
+from framecraft.net_guard import NoRedirect as _NoRedirect
+from framecraft.net_guard import SafeHTTPHandler, SafeHTTPSHandler, is_local
 from framecraft.qa.declarative_eval import Suite, load_suite
 
 from .base import BackendError, Strict
-from .comfy_remote import _NoRedirect, is_local
 
 
 class Route(Strict):
@@ -68,7 +69,7 @@ class LocalLLMRouter:
         for r in self.routes:
             if not is_local(r.url) and not r.url.startswith("https://"):
                 raise BackendError(f"route {r.name}: another host must use https")
-        self._open = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open
+        self._open = urllib.request.build_opener(urllib.request.ProxyHandler({}), SafeHTTPHandler(), SafeHTTPSHandler(), _NoRedirect).open
 
     def _call(self, r: Route, path: str, body: dict | None = None, timeout: float | None = None) -> dict:
         headers = {"Content-Type": "application/json"}

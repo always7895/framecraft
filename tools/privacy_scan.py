@@ -31,6 +31,20 @@ PATTERNS = {name: re.compile(rx) for name, rx in {
     "aws-key": _L + r"(?:AKIA|ASIA)[A-Z0-9]{16}",
     "slack-token": _L + r"xox[abprs]-[A-Za-z0-9-]{8,}",
     "runpod-key": _L + r"rpa_[A-Za-z0-9]{16,}",
+    "modal-key": _L + r"a[ks]-[A-Za-z0-9]{16,}",
+    "replicate-token": _L + r"r8_[A-Za-z0-9]{16,}",
+    "fal-key": (
+        r"(?i)(?:FAL_KEY['\"]?\s*[:=]\s*['\"]?|Authorization['\"]?\s*[:=]\s*['\"]?Key\s+)"
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{16,}|"
+        + _L + r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[0-9a-f]{24,}"
+    ),
+    "webhook-url": (
+        r"https?://(?:hooks\.slack\.com/services/[A-Za-z0-9/_-]+"
+        r"|discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]+"
+        r"|qyapi\.weixin\.qq\.com/cgi-bin/webhook/send\?key=[A-Za-z0-9-]+"
+        r"|open\.feishu\.cn/open-apis/bot/v2/hook/[A-Za-z0-9-]+"
+        r"|oapi\.dingtalk\.com/robot/send\?access_token=[A-Za-z0-9]+)"
+    ),
     "private-key": r"-----BEGIN [A-Z ]*PRIVATE KEY",
     "bearer-token": r"(?i)authorization['\"]?\s*[:=]\s*['\"]?bearer\s+[A-Za-z0-9._-]{12,}",
     "windows-user-path": r"(?i)(?<![a-z0-9])[a-z]:[\\/]+users[\\/]+[^\\/\s\"'<>|{}$%]+",

@@ -19,12 +19,12 @@ Yes: part of the project. Partly: possible with limits, a plug-in or your own co
 | Whole film from a subject | Partly: command line, your own model; facts need a person | No | No | **Yes** | **Yes** | No | No |
 | Stock footage search | Yes: Pexels and Pixabay, licence on record | No | No | **Yes** | Yes | No | No |
 | Schedule and credit budget over several engines | Yes | No, one queue | No | No | No | No | No |
-| Hard gate on the finished film: frozen background, WCAG, loudness, mono | Yes | No | No | No | No | No | No |
+| Hard gate on the finished film: frozen background, WCAG, loudness, mono, face-card occlusion | Yes (streaming 1024-frame QA bus, 12 benchmark gates; projections always UNVERIFIED) | No | No | No | No | No | No |
 | Asset rights recorded and checked before posting | Yes, as declared by you | No | No | No | No | No | No |
 | Copy rules with red-team cases | Yes | No | No | No | No | No | No |
-| Posting to platforms | Yes, 4 APIs, 2 packages and an optional Postiz bridge, approval needed; not yet used with a live account | No | No | **Yes, one click** | No | No | No |
-| Clips from a long film, 9:16 with a face kept in view, cuts on the beat | Yes: rules and measurements, no language model | Partly, custom nodes | Partly, your code | No | No | No | No |
-| Reading platform statistics, A against B | Yes, from exported files | No | No | No | No | No | No |
+| Posting to platforms | Yes, 4 APIs (+ opt-in `youtube_longform` 16:9), 2 packages and an optional Postiz bridge, approval needed; not yet used with a live account | No | No | **Yes, one click** | No | No | No |
+| Clips from a long film, 9:16 with a face kept in view, cuts on the beat | Yes: clip-first `longform repurpose`, rules and measurements, no language model | Partly, custom nodes | Partly, your code | No | No | No | No |
+| Reading platform statistics, A against B, empirical target calibration | Yes, from exported files (`calibrate` requires n >= 20, views >= 1000) | No | No | No | No | No | No |
 | Community and examples | Small, new | **Very large** | **Large** | **Large** | Medium | **Large** | **Very large** |
 
 ### Which one to pick
@@ -56,12 +56,12 @@ One job format over cloud, local and code engines; one plan with a budget; frame
 | 由主題產生整支影片 | 部分：命令列、用你自己的模型，事實需人工檢查 | 否 | 否 | **是** | **是** | 否 | 否 |
 | 素材庫搜尋 | 是：Pexels 與 Pixabay，並記錄授權 | 否 | 否 | **是** | 是 | 否 | 否 |
 | 跨引擎排程與點數預算 | 是 | 否，單一佇列 | 否 | 否 | 否 | 否 | 否 |
-| 成片硬閘：凍結背景、WCAG、響度、單聲道 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
+| 成片硬閘：凍結背景、WCAG、響度、單聲道、字卡壓臉 | 是（1024 幀串流 QA、12 條基準硬閘；預估一律維持 UNVERIFIED） | 否 | 否 | 否 | 否 | 否 | 否 |
 | 發布前記錄並檢查素材權利 | 是，依你的申報 | 否 | 否 | 否 | 否 | 否 | 否 |
 | 文案規則與紅隊案例 | 是 | 否 | 否 | 否 | 否 | 否 | 否 |
-| 發佈到平台 | 是，4 個 API、2 種上傳包，另可選用 Postiz 橋接，需核准；尚未用真實帳號發布過 | 否 | 否 | **是，一鍵** | 否 | 否 | 否 |
-| 長片切條、9:16 保留人臉、切點對拍 | 是：以規則與量測，不用語言模型 | 部分，自訂節點 | 部分，自己寫 | 否 | 否 | 否 | 否 |
-| 讀取平台數據、比較 A 與 B | 是，讀匯出檔 | 否 | 否 | 否 | 否 | 否 | 否 |
+| 發佈到平台 | 是，4 個 API（含選用 16:9 `youtube_longform`）、2 種上傳包，另可選用 Postiz 橋接，需核准；尚未用真實帳號發布過 | 否 | 否 | **是，一鍵** | 否 | 否 | 否 |
+| 長片切條、9:16 保留人臉、切點對拍 | 是：先切再重構 `longform repurpose`，以規則與量測，不用語言模型 | 部分，自訂節點 | 部分，自己寫 | 否 | 否 | 否 | 否 |
+| 讀取平台數據、比較 A 與 B、實投目標校準 | 是，讀匯出檔（`calibrate` 須 n >= 20 且單支 >= 1000 觀看） | 否 | 否 | 否 | 否 | 否 | 否 |
 | 社群與範例 | 小、剛起步 | **非常大** | **大** | **大** | 中 | **大** | **非常大** |
 
 ### 怎麼選

@@ -23,7 +23,8 @@ from framecraft.media import contrast, decode, luminance, probe, run, tool
 from framecraft.post.master_assembler import MIN_CONTRAST, CardLayer, Timeline, captions
 
 from .declarative_eval import Suite, load_suite
-from .vqa_gate import SMALL, locked_spans, split_by_camera, static_runs
+from .stream_bus import CHUNK_SIZE, OVERLAP, StaticRunTracker, iter_chunks
+from .vqa_gate import SMALL, locked_spans, split_by_camera
 
 RATE = 16000
 FORECAST = {"status": "UNVERIFIED", "views": None, "retention": None,
@@ -114,9 +115,23 @@ def onsets(video, fps: float, total: int) -> list[int]:
         return []
     win = np.hanning(size).astype(np.float32)
     frames = np.lib.stride_tricks.sliding_window_view(x, size)[::hop][:n_win]
-    spec = np.abs(np.fft.rfft(frames * win, axis=1)).astype(np.float32)
-    flux = np.r_[0.0, np.maximum(np.diff(np.log1p(100.0 * spec), axis=0), 0.0).mean(axis=1)]
-    power = (spec * spec).sum(axis=1) + 1e-6
+    # Process STFT in bounded blocks so long-form audio never triggers multi-hundred-MB spikes
+    flux_parts: list[np.ndarray] = [np.zeros(1, np.float32)]
+    power_parts: list[np.ndarray] = []
+    prev_log: np.ndarray | None = None
+    block_n = 4096
+    for start in range(0, n_win, block_n):
+        spec = np.abs(np.fft.rfft(frames[start:start + block_n] * win, axis=1)).astype(np.float32)
+        power_parts.append((spec * spec).sum(axis=1) + 1e-6)
+        log_spec = np.log1p(100.0 * spec)
+        if prev_log is None:
+            if len(log_spec) > 1:
+                flux_parts.append(np.maximum(np.diff(log_spec, axis=0), 0.0).mean(axis=1))
+        else:
+            flux_parts.append(np.maximum(np.diff(log_spec, axis=0, prepend=prev_log), 0.0).mean(axis=1))
+        prev_log = log_spec[-1:]
+    flux = np.concatenate(flux_parts)
+    power = np.concatenate(power_parts)
     flux_max = float(flux.max())
     floor = max(0.05, 0.25 * flux_max)
     cands = np.flatnonzero(flux >= floor)
@@ -200,10 +215,30 @@ def run_gate(video, policy: StructurePolicy | None = None, timeline: Timeline | 
     fps, total = num / den, info["frames"]
     if timeline and (timeline.total_frames, timeline.width, timeline.height, timeline.fps) != (total, info["width"], info["height"], fps):
         raise ValueError("the timeline does not describe this video")
-    gray = np.stack(list(decode(video, *(SMALL if info["width"] <= info["height"] else SMALL[::-1]), gray=True)))
-    cuts = [c.first for c in timeline.cuts[1:]] if timeline else detect_cuts(gray)
-    h = hook(motion(gray), cuts, fps, p)
-    static, held = split_by_camera(static_runs(gray, round(p.max_static_s * fps), p.static_mad), locked_spans(timeline), round(p.max_static_s * fps))
+    size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
+    hook_n = min(total, round(p.hook_s * fps))
+    hook_diffs: list[float] = [0.0]
+    prev_hook: np.ndarray | None = None
+    static_tr = StaticRunTracker(round(p.max_static_s * fps), p.static_mad)
+    detected_cuts: set[int] = set()
+    need_cuts = timeline is None
+    for start_idx, block, tail_len, is_last in iter_chunks(decode(video, *size, gray=True), chunk_size=CHUNK_SIZE, overlap=OVERLAP):
+        if need_cuts:
+            for c in detect_cuts(block):
+                if c >= min(4, tail_len) and (c < len(block) - 4 or is_last):
+                    detected_cuts.add(start_idx + c)
+        fresh = block[tail_len:]
+        base = start_idx + tail_len
+        for j, frame in enumerate(fresh):
+            idx = base + j
+            if idx < hook_n:
+                if prev_hook is not None:
+                    hook_diffs.append(float(np.abs(frame.astype(np.int16) - prev_hook).mean()))
+                prev_hook = frame
+            static_tr.push(frame)
+    cuts = [c.first for c in timeline.cuts[1:]] if timeline else sorted(detected_cuts)
+    h = hook(np.asarray(hook_diffs, dtype=np.float64), cuts, fps, p)
+    static, held = split_by_camera(static_tr.finish(), locked_spans(timeline), round(p.max_static_s * fps))
     r = {"video": Path(video).name, "frames": total, "fps": fps, "cut_source": "timeline" if timeline else "detected", "hook": h,
          "static": static, "rhythm": rhythm(cuts, total, fps)}
     fails, unmeasured = [], []

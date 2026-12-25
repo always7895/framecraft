@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 from collections.abc import Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -146,13 +147,58 @@ def sigma(strength: float, width: int, height: int) -> float:
     return strength * min(1.0, min(width, height) / 1080)
 
 
-def grain(frame: np.ndarray, look: Look, index: int) -> np.ndarray:
+_TILE = 512
+
+
+@lru_cache(maxsize=8)
+def _grain_mother(seed: int, sig_key: float) -> tuple[np.ndarray, np.ndarray]:
+    """512x512 int16 zero-mean high-pass mother tile split into uint8 (pos, neg) for AVX2 saturating add/sub."""
+    raw = np.random.default_rng(seed).standard_normal((_TILE, _TILE), np.float32) * np.float32(sig_key)
+    hp = np.rint(raw - cv2.blur(raw, (3, 3), borderType=cv2.BORDER_WRAP)).astype(np.int16)
+    pos = np.repeat(np.clip(hp, 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+    neg = np.repeat(np.clip(-hp, 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+    return pos, neg
+
+
+@lru_cache(maxsize=8)
+def _grain_strips(seed: int, sig_key: float, width: int, flip: int) -> tuple[np.ndarray, np.ndarray]:
+    """Full-width horizontal strip (512, width + 512, 3) uint8 so 4K grain needs only 5 contiguous SIMD calls."""
+    pos, neg = _grain_mother(seed, sig_key)
+    if flip == 1:
+        pos, neg = pos[::-1], neg[::-1]
+    elif flip == 2:
+        pos, neg = pos[:, ::-1], neg[:, ::-1]
+    elif flip == 3:
+        pos, neg = pos[::-1, ::-1], neg[::-1, ::-1]
+    reps = (width + _TILE) // _TILE + 1
+    pw = np.ascontiguousarray(np.tile(pos, (1, reps, 1))[:, :width + _TILE])
+    nw = np.ascontiguousarray(np.tile(neg, (1, reps, 1))[:, :width + _TILE])
+    return pw, nw
+
+
+def grain(frame: np.ndarray, look: Look, index: int, *, out: np.ndarray | None = None) -> np.ndarray:
     """The same seed and master frame give the same grain, in every pass of the solver and in the film."""
     h, w = frame.shape[:2]
-    noise = np.random.default_rng([look.seed, index]).standard_normal((h, w), np.float32) * sigma(look.grain, w, h)
-    # fine grain only: without its local mean it cancels out when the gates shrink the picture, so a still picture stays a still picture to them
-    noise = np.rint(noise - cv2.blur(noise, (3, 3))).astype(np.int16)
-    return cv2.add(frame, cv2.merge([noise] * 3), dtype=cv2.CV_8U)
+    sig = sigma(look.grain, w, h)
+    if sig <= 0:
+        if out is not None and out.shape == frame.shape and out.dtype == frame.dtype:
+            np.copyto(out, frame)
+            return out
+        return frame.copy()
+    # fine grain only: cached 512x512 zero-mean high-pass mother tile cancels out when the gates shrink the picture
+    rng = np.random.default_rng([look.seed, index])
+    dy, dx, flip = int(rng.integers(0, _TILE)), int(rng.integers(0, _TILE)), int(rng.integers(0, 4))
+    pw, nw = _grain_strips(look.seed, round(sig, 6), w, flip)
+    dst_full = out if (out is not None and out.shape == frame.shape and out.dtype == frame.dtype) else np.empty_like(frame)
+    y, ty = 0, dy
+    while y < h:
+        bh = min(h - y, _TILE - ty)
+        dst = dst_full[y:y + bh]
+        cv2.add(frame[y:y + bh], pw[ty:ty + bh, dx:dx + w], dst=dst)
+        cv2.subtract(dst, nw[ty:ty + bh, dx:dx + w], dst=dst)
+        y += bh
+        ty = 0
+    return dst_full
 
 
 def graded(look: Look | None, frames: Iterator[tuple[int, np.ndarray]], width: int, height: int) -> Iterator[tuple[int, np.ndarray]]:

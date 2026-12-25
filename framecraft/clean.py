@@ -91,6 +91,9 @@ def _runs(project: Path) -> Iterator[tuple[Path, ...]]:
 
 def _cache(project: Path) -> Iterator[tuple[Path, ...]]:
     yield from ((p,) for p in _files(project) if SOUND.fullmatch(p.name))
+    ucache = project / "cache"
+    if _own(ucache):
+        yield from ((p,) for p in _files(ucache))
     clips = project / "clips"
     for p in _files(clips) if _own(clips) else ():
         if p.name.endswith(".fit.mp4"):
@@ -146,15 +149,23 @@ def main(argv=None) -> int:
     ap.add_argument("folder", type=Path, metavar="DIR")
     ap.add_argument("--days", type=int, default=30, help="only files that were last written at least this many days ago; 30 when left out, 0 for all")
     ap.add_argument("--category", action="append", choices=CATEGORIES, help="runs, cache and temp when left out")
+    ap.add_argument("--max-gb", type=float, default=None, help="prune oldest cache files until total cache size is at most this many GiB")
     ap.add_argument("--apply", action="store_true", help="delete; there is no way back")
     a = ap.parse_args(argv)
     if a.days < 0:
         ap.error("--days cannot be negative")
+    if a.max_gb is not None and a.max_gb < 0:
+        ap.error("--max-gb cannot be negative")
     if not a.folder.is_dir():
         print(f"error: no folder {a.folder}", file=sys.stderr)
         return 1
     try:
         items = find(a.folder, a.category or CATEGORIES[:3], a.days)
+        if a.max_gb is not None:
+            from framecraft.cache import enforce_max_gb
+            extra_paths = set(enforce_max_gb(a.folder, a.max_gb, apply=False))
+            have = {x.path for x in items}
+            items += [Item("cache", p, p.stat().st_size) for p in sorted(extra_paths - have) if p.is_file()]
     except OSError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

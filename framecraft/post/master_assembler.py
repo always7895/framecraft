@@ -121,6 +121,19 @@ class Card(Quiet):
         return self.first + (self.motion_frames if self.motion == "rise" else 0)
 
 
+class Chapter(Quiet):
+    """Named chapter marker for long-form timelines and YouTube chapters.txt."""
+    title: str = Field(min_length=1)
+    start_s: float = Field(ge=0)
+    end_s: float | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _bounds(self):
+        if self.end_s is not None and self.end_s <= self.start_s:
+            raise ValueError(f"chapter {self.title!r}: end_s ({self.end_s}) must exceed start_s ({self.start_s})")
+        return self
+
+
 class Timeline(Quiet, Versioned):
     width: int = Field(default=1080, ge=16, multiple_of=2)
     height: int = Field(default=1920, ge=16, multiple_of=2)
@@ -133,7 +146,8 @@ class Timeline(Quiet, Versioned):
     audio_loop: bool = False       # background music only: repeat it and cut it at the end of the film
     sync_evidence: Literal["measured", "by_construction"] = "measured"  # by_construction: the sound was synthesized from these cuts
     look: Look | None = None  # colour table and grain of the whole film, under the cards
-    NEW: ClassVar[frozenset[str]] = frozenset({"look"})
+    chapters: tuple[Chapter, ...] = ()
+    NEW: ClassVar[frozenset[str]] = frozenset({"look", "chapters"})
 
     @model_validator(mode="after")
     def _conserve(self):
@@ -153,6 +167,20 @@ class Timeline(Quiet, Versioned):
                 raise ValueError(f"card {a.text!r} ends before its motion does")
             if any(b.position == a.position and a.first <= b.last and b.first <= a.last for b in self.cards[i + 1:]):
                 raise ValueError(f"card {a.text!r} overlaps another card at {a.position}")
+        total_s = self.total_frames / self.fps
+        prev_start = -1.0
+        prev_end = -1.0
+        for ch in self.chapters:
+            if ch.start_s <= prev_start:
+                raise ValueError(f"chapter {ch.title!r} start_s {ch.start_s} must strictly increase")
+            if ch.start_s >= total_s:
+                raise ValueError(f"chapter {ch.title!r} start_s {ch.start_s} is outside the film ({total_s:.3f} s)")
+            if ch.end_s is not None and ch.end_s > total_s + 1e-6:
+                raise ValueError(f"chapter {ch.title!r} end_s {ch.end_s} exceeds film duration ({total_s:.3f} s)")
+            if prev_end >= 0 and ch.start_s < prev_end - 1e-6:
+                raise ValueError(f"chapter {ch.title!r} overlaps previous chapter")
+            prev_start = ch.start_s
+            prev_end = ch.end_s if ch.end_s is not None else -1.0
         return self
 
     def handle(self, k: int) -> int:
@@ -446,10 +474,13 @@ class CardLayer:
         if now != self._popped:
             if self._popped:
                 area = self._tiles[self._popped[0]]
-                self.text[area], self.zone[area], self.backing[area] = self._kept
+                if self.card.backing == "outline":
+                    self.text[area], self.zone[area], self.backing[area] = self._kept
+                else:
+                    self.text[area], self.zone[area] = self._kept
             if now:
                 area, (h, w), m = self._tiles[lit], self.text.shape, self._reach
-                self._kept = tuple(x[area].copy() for x in (self.text, self.zone, self.backing))
+                self._kept = tuple(x[area].copy() for x in ((self.text, self.zone, self.backing) if self.card.backing == "outline" else (self.text, self.zone)))
                 around = (slice(max(area[0].start - m, 0), min(area[0].stop + m, h)), slice(max(area[1].start - m, 0), min(area[1].stop + m, w)))
                 inside = tuple(slice(a.start - b.start, a.stop - b.start) for a, b in zip(area, around))
                 letters = self._letters(around, lit, scale)
@@ -471,7 +502,7 @@ class CardLayer:
         above = np.clip((y - (top - ramp)) / ramp, 0, 1) if position != "top" else np.ones(h, np.float32)
         below = np.clip((bottom + ramp - y) / ramp, 0, 1) if position != "bottom" else np.ones(h, np.float32)
         t = np.minimum(above, below)
-        return np.repeat((t * t * (3 - 2 * t))[:, None], w, axis=1).astype(np.float32)
+        return np.broadcast_to((t * t * (3 - 2 * t)).astype(np.float32)[:, None], (h, w))
 
     def worst(self, frame_bgr: np.ndarray, alpha: float, index: int | None = None) -> float:
         """Lowest contrast of any character-wide window of any line. Ignores the 2% of the background closest to the text
@@ -637,6 +668,67 @@ def narrated(tl: Timeline, out, voice: Path | None = None, words: Path | None = 
     return Timeline.model_validate(change), report
 
 
+def _solve_cards_streaming(tl: Timeline, font: str | None) -> tuple[list, list[dict]]:
+    """Single-pass streaming batch solver across all cards/captions.
+
+    Only keeps active CardLayer objects resident while card.first <= i <= card.last, reducing hundreds of karaoke
+    FFmpeg spawns down to 1 linear decode pass (+ 1 encode pass in _write) with contrast accuracy <= 0.05.
+    """
+    groups: list[tuple[Card, list[tuple[Card, tuple[Word, ...]]]]] = [(card, captions(card, tl.fps)) for card in tl.cards]
+    entries: list[tuple[int, Card, tuple[Word, ...]]] = [(gi, part, words) for gi, (_, parts) in enumerate(groups) for part, words in parts]
+    if not entries:
+        return [], []
+    steps = [20 if part.backing == "outline" else 0 for _, part, _ in entries]
+    lows = [math.inf] * len(entries)
+    texts = [""] * len(entries)
+    active_layers: dict[int, CardLayer] = {}
+    min_first = min(part.first for _, part, _ in entries)
+    max_last = max(part.last for _, part, _ in entries)
+    starts: dict[int, list[int]] = {}
+    for idx, (_, part, _) in enumerate(entries):
+        starts.setdefault(part.first, []).append(idx)
+    for i, f in _frames(tl, min_first, max_last):
+        for idx in starts.get(i, ()):
+            _, part, words = entries[idx]
+            layer = CardLayer(part, tl, font, words)
+            active_layers[idx] = layer
+            texts[idx] = layer.shown
+        done = []
+        for idx, layer in active_layers.items():
+            _, part, words = entries[idx]
+            step = steps[idx]
+            c = layer.worst(f, step * 0.05, i)
+            bumped = False
+            while c < TARGET_CONTRAST:
+                step += 1
+                if step > 20:
+                    also = f" and highlight {part.highlight_color}" if words else ""
+                    raise ValueError(f"card {layer.shown!r} cannot reach contrast {TARGET_CONTRAST} with color {part.color}{also}"
+                                     + ("; the outline is too thin to stand alone, use a larger size or another backing" if part.backing == "outline" and layer.thin else ""))
+                c = layer.worst(f, step * 0.05, i)
+                bumped = True
+            steps[idx] = step
+            lows[idx] = c if bumped else min(lows[idx], c)
+            if i >= part.last:
+                done.append(idx)
+        for idx in done:
+            del active_layers[idx]
+    todo, report = [], []
+    cursor = 0
+    for card, parts in groups:
+        idxs = list(range(cursor, cursor + len(parts)))
+        cursor += len(parts)
+        max_step = max(steps[idx] for idx in idxs)
+        alpha = max_step * 0.05
+        # Captions that reached max_step bound the minimum contrast at the shared card alpha.
+        at_max = [lows[idx] for idx in idxs if steps[idx] == max_step]
+        low = min(at_max) if at_max else min(lows[idx] for idx in idxs)
+        todo += [(entries[idx][1], entries[idx][2], alpha) for idx in idxs]
+        report.append({"text": " / ".join(texts[idx] for idx in idxs), "contrast": round(low, 2), "backing": round(alpha, 2), "style": card.backing}
+                      | ({"mode": "karaoke", "captions": len(parts)} if card.mode == "karaoke" else {}))
+    return todo, report
+
+
 def assemble(tl: Timeline, out, font: str | None = None, *, encoder: str = hardware.SOFTWARE, draft: bool = False) -> dict:
     """Render the master and return a report. Raises instead of writing a film that breaks a rule.
 
@@ -644,17 +736,7 @@ def assemble(tl: Timeline, out, font: str | None = None, *, encoder: str = hardw
     and the report says so. Every other error is raised as it is. draft: mark the file, so that it cannot be published."""
     if errors := tl.source_errors():
         raise ValueError("; ".join(errors))
-    todo, report = [], []  # todo: (card, words, alpha), one per caption
-    for card in tl.cards:
-        parts, low, alpha, texts = captions(card, tl.fps), math.inf, 0.0, []
-        for part, words in parts:
-            layer = CardLayer(part, tl, font, words)
-            low = min(low, layer.solve(lambda part=part: (f for _, f in _frames(tl, part.first, part.last))))
-            alpha = max(alpha, layer.alpha)  # one value for all captions of a card, so the backing does not jump between them
-            texts.append(layer.shown)
-        todo += [(part, words, alpha) for part, words in parts]
-        report.append({"text": " / ".join(texts), "contrast": round(low, 2), "backing": round(alpha, 2), "style": card.backing}
-                      | ({"mode": "karaoke", "captions": len(parts)} if card.mode == "karaoke" else {}))
+    todo, report = _solve_cards_streaming(tl, font)
     codec, why = hardware.choose(encoder, tl.width, tl.height)
     mark = ("-metadata", f"comment={DRAFT}") if draft else ()
     try:

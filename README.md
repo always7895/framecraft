@@ -22,7 +22,7 @@ The same clips and words, edited twice. On the left nobody checks, and three def
 **Install `framecraft-studio` from its tag, not `framecraft` from PyPI.** `pip install framecraft` gets you an unrelated third-party package that uses the same import folder.
 
 ```bash
-pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.0.0"
+pip install "framecraft-studio @ git+https://github.com/always7895/framecraft.git@v2.1.0"
 ```
 
 `framecraft-studio` is not on PyPI yet; the project name there is still to be opened. Until then every command here installs the tagged source from GitHub, which needs `git`. The import name and the command are `framecraft`. `framecraft doctor` finds a mixed-up installation and prints the repair command.
@@ -38,7 +38,7 @@ FrameCraft checks structure: a moving first 2 seconds, rhythm, readable text, so
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.0.0"
+pip install "framecraft-studio[ffmpeg] @ git+https://github.com/always7895/framecraft.git@v2.1.0"
 framecraft doctor
 framecraft autopilot --demo --out out/demo
 ```
@@ -517,9 +517,18 @@ These projects are strong at what they were built for, and FrameCraft runs sever
 
 FrameCraft has no graphical editor (`framecraft studio` is a viewer), no speech model in the package and a much smaller community.
 
+## v2.1.0: Long-form 16:9, streaming QA, 4-role ideation & honest benchmarks
+
+- **Long-form 16:9 & YouTube chapters**: `framecraft longform assemble` renders 16:9 (1080p/4K) timelines with `chapters.txt` and defaults to `youtube_longform` (`in_all = False`, up to 12 hours). `framecraft longform repurpose` strictly runs `clip` first and then `reframe` on each short clip to avoid multi-GB intermediate files.
+- **3 GB low-memory streaming & speed**: `grade.grain()` uses a cached 512x512 zero-mean high-pass tile (< 4 ms at 4K), `CardLayer._band()` uses zero-copy `broadcast_to`, `assemble()` solves all cards in a single timeline streaming pass, and QA gates (`vqa_gate`, `flash_gate`, `structure_gate`, `visual_rhythm_gate`) stream in bounded 1024-frame sliding chunks (< 80 MB peak RAM) with chunked 30 s windowed audio comparison.
+- **5 new frame-conserving transitions & honest edit helpers**: `dip_dark`, `slide_cover`, `luma_wipe`, `match_zoom`, and `glitch_cut` (single-peak smooth envelope, hard-locked delta-luma < 0.08), plus `smart_edit.snap_cuts_to_beats` and edge-only `trim_dead_edges` (never touches `camera="locked"` or mid-voiceover frames).
+- **Security & hardware isolation**: unified `net_guard` blocks cloud metadata (`169.254.169.254`), non-global IPs, and DNS rebinding across HTTP clients; `FRAMECRAFT_DISABLE_LOCAL_GPU=1` / `--no-local-gpu` skips all `local_gpu` backends (`framecraft route --no-local-gpu` and `framecraft doctor` report lock status).
+- **4-role ideation & honest benchmarks**: `framecraft ideate` (Director, Hook Strategist, Screenwriter, Shot Producer) produces validated `brief.json` (2 A/B hooks), 3+ axis `hook_axes.json`, and multi-engine prompt packs across 6 tracks (`short` 9:16 and `long` 16:9). `framecraft analyze-ref` reads local media only (`-protocol_whitelist file,pipe`, zero crawling or copying) to emit numeric structure blueprints; `framecraft benchmark` runs 12 explainable gates including `FACE_CARD_OCCLUSION` (IoU > 0.05) and opening greeting checks (`forecast.status` is always `UNVERIFIED`); `framecraft calibrate` fits channel targets via pure NumPy only when `n >= 20` posts with `>= 1000` views each are provided.
+- **MCP stays at 6 read/prepare tools**: `framecraft mcp` remains strictly 6 approval-safe tools that cannot publish.
+
 ## Environment variables
 
-All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `FRAMECRAFT_VAAPI_DEVICE`, `FRAMECRAFT_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
+All optional: `FRAMECRAFT_FFMPEG`, `FRAMECRAFT_FFPROBE`, `FRAMECRAFT_CHROMIUM`, `FRAMECRAFT_FONT`, `FRAMECRAFT_COMFY_URL`, `FRAMECRAFT_COMFY_TOKEN`, `FRAMECRAFT_COMFY_LOCAL_URL`, `FRAMECRAFT_DISABLE_LOCAL_GPU`, `FRAMECRAFT_BLENDER`, `FRAMECRAFT_DIFFUSERS_PYTHON`, `FRAMECRAFT_MANIM_PYTHON`, `FRAMECRAFT_LLM_ROUTES`, `FRAMECRAFT_LLM_BASE_URL`, `FRAMECRAFT_LLM_MODEL`, `FRAMECRAFT_LLM_API_KEY`, `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `FRAMECRAFT_TTS_COMMAND`, `FRAMECRAFT_KOKORO_PYTHON`, `POSTIZ_API_URL`, `POSTIZ_API_KEY`, `FAL_KEY`, `FRAMECRAFT_VAAPI_DEVICE`, `FRAMECRAFT_STATE_DIR` (receipts, the fal.ai ledger, encoder tests and stock footage), and the publishing variables above. `framecraft doctor` shows which are set, never their values.
 
 FFmpeg that hangs is ended after `FRAMECRAFT_STALL_S` seconds without a frame (120) or `FRAMECRAFT_TIMEOUT_S` for one whole command (900). Raise them on a slow machine.
 

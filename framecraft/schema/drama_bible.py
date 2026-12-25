@@ -6,20 +6,32 @@ and are reported by check_series(), so each brand can plug in its own file.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import Field, field_validator, model_validator
 
-from framecraft.backends.base import SAFE_ID, Strict
+from framecraft.backends.base import SAFE_ID, Quiet, SourceRef, Strict
 from framecraft.backends.registry import SOURCE, known
 from framecraft.qa.declarative_eval import Suite
 
 
-class Character(Strict):
+class Character(Quiet):
     id: str = Field(pattern=SAFE_ID)
     name: str = Field(min_length=1)
     look: str = Field(min_length=1)  # wardrobe, hair, age: repeated in every prompt for continuity
     voice: str = ""
+    reference_image: SourceRef | None = None
+    style_anchor: SourceRef | None = None
+    NEW: ClassVar[frozenset[str]] = frozenset({"reference_image", "style_anchor"})
+
+    def asset_ids(self) -> dict[str, str]:
+        """Asset IDs for optional character reference_image and style_anchor in provenance.json."""
+        out: dict[str, str] = {}
+        if self.reference_image:
+            out["reference_image"] = self.reference_image.asset_id or f"char-{self.id}-ref"
+        if self.style_anchor:
+            out["style_anchor"] = self.style_anchor.asset_id or f"char-{self.id}-style"
+        return out
 
 
 class Product(Strict):
@@ -97,13 +109,15 @@ class EpisodeSpec(Strict):
                 yield f"{s.id} line {i + 1}", d.text
 
 
-class SeriesBible(Strict):
+class SeriesBible(Quiet):
     title: str = Field(min_length=1)
     fps: int = Field(default=24, ge=1, le=60)
     characters: tuple[Character, ...] = ()
     products: tuple[Product, ...] = ()
     scenes: dict[str, str]  # id: light, props and layout that stay fixed between shots
     episodes: tuple[EpisodeSpec, ...] = Field(min_length=1)
+    style_anchor: SourceRef | None = None
+    NEW: ClassVar[frozenset[str]] = frozenset({"style_anchor"})
 
     @model_validator(mode="after")
     def _refs(self):

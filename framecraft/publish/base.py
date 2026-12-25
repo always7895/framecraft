@@ -22,10 +22,10 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from framecraft import plugins
 from framecraft.backends.base import Quiet, Strict
-from framecraft.backends.comfy_remote import _NoRedirect
 from framecraft.media import atomic_write_json, is_draft, probe, sha256_file
+from framecraft.net_guard import NoRedirect as _NoRedirect
+from framecraft.net_guard import SafeHTTPHandler, SafeHTTPSHandler
 from framecraft.schema.provenance import Provenance
 
 from .receipts import Receipt, Receipts
@@ -89,9 +89,8 @@ class Meta(Quiet):
 
     @model_validator(mode="after")
     def _known(self):
-        from .platforms import PLATFORMS
-        plugins.load()
-        if bad := self.overrides.keys() - PLATFORMS.keys():
+        from .platforms import all_platforms
+        if bad := self.overrides.keys() - all_platforms().keys():
             raise ValueError(f"overrides for unknown platforms {sorted(bad)}")
         return self
 
@@ -145,7 +144,7 @@ def https(method: str, url: str, headers: dict[str, str], body: bytes | None = N
         raise PublishError("only https addresses are allowed")
     request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=300) as r:
+        with urllib.request.build_opener(SafeHTTPHandler(), SafeHTTPSHandler(), _NoRedirect).open(request, timeout=300) as r:
             return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
     except urllib.error.HTTPError as e:
         text = e.read().decode("utf-8", "replace")[:300]

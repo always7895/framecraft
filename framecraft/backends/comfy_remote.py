@@ -11,7 +11,6 @@ history or the queue of the server and fetches it, also after a timeout or a cra
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import json
 import os
 import socket
@@ -28,6 +27,8 @@ from typing import Any
 from pydantic import Field, field_validator
 
 from framecraft.media import Encoder, atomic_write_json, probe, read_image, sha256_json
+from framecraft.net_guard import NoRedirect as _NoRedirect
+from framecraft.net_guard import SafeHTTPHandler, SafeHTTPSHandler, is_local
 
 from .base import BackendError, JobSpec, RenderBackend, RenderResult, Strict
 from .registry import known_model, model
@@ -212,20 +213,6 @@ def _cogvideox(job: JobSpec, p: ComfyParams) -> dict:
     }
 
 
-def is_local(url: str) -> bool:
-    host = urllib.parse.urlsplit(url).hostname or ""
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return host == "localhost"  # a name such as 127.example.com is not local
-    return ip.is_loopback or ip.is_unspecified
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a):
-        return None  # following one would forward the bearer token to another host
-
-
 class NotAccepted(BackendError):
     """The server refused the request, or it never reached the server."""
 
@@ -245,11 +232,13 @@ class ComfyRemoteBackend(RenderBackend):
         self.url = (url or os.environ.get("FRAMECRAFT_COMFY_URL", "")).rstrip("/")
         self._token = token or os.environ.get("FRAMECRAFT_COMFY_TOKEN")
         self.out_dir, self.timeout_s, self.poll_s, self.force = Path(out_dir), timeout_s, poll_s, set(force_resend)
-        self._open = urllib.request.build_opener(_NoRedirect).open
+        self._open = urllib.request.build_opener(SafeHTTPHandler(), SafeHTTPSHandler(), _NoRedirect).open
         if self.url:
             local = is_local(self.url)
             if local and not allow_loopback:
                 raise BackendError("the ComfyUI URL points to this machine; use ComfyLocalBackend, or pass allow_loopback=True for a tunnel to a remote GPU")
+            if local and token is None:
+                self._token = None  # inherited remote token is cleared whenever targeting a local endpoint
             if not local and not self.url.startswith("https://"):
                 raise BackendError("a remote ComfyUI URL must use https")
 

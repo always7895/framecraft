@@ -38,18 +38,19 @@ from framecraft.audio.words import Words
 from framecraft.backends import fal_video
 from framecraft.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned, cache_key
 from framecraft.backends.flow import FlowPolicy
-from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, model, native, ready
-from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, run, sha256_file, sha256_json, tool
+from framecraft.backends.registry import BACKENDS, SOURCE, backend, known, local_gpu_disabled, model, native, ready
+from framecraft.cache import atomic_cache_write, ffmpeg_version, parallel_preprocess
+from framecraft.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, sha256_file, sha256_json
 from framecraft.orchestration.cpm_dag import Task, critical_path, index, schedule, verify_schedule
 from framecraft.post import audio_master, compose, subtitles
 from framecraft.post.grade import Look
-from framecraft.post.master_assembler import Backing, Card, Cut, Timeline, assemble, find_font
+from framecraft.post.master_assembler import Backing, Card, Chapter, Cut, Timeline, assemble, find_font
 from framecraft.post.transitions import Transition
 from framecraft.publish import Meta, publish_all
 from framecraft.publish.package import FilmChangedError
 from framecraft.publish.platforms import pick
 from framecraft.qa import declarative_eval, hook_gate, structure_gate, visual_report, vqa_gate
-from framecraft.schema.drama_bible import EpisodeSpec, SeriesBible, ShotSpec, check_series
+from framecraft.schema.drama_bible import Character, EpisodeSpec, SeriesBible, ShotSpec, check_series
 from framecraft.schema.provenance import Asset, IntendedUse, Provenance, Rights, combined
 from framecraft.sources import stock
 from framecraft.sources.base import Fetch, SourceError, fetch
@@ -85,7 +86,8 @@ class BriefShot(Quiet):
     enter: Literal["cut", "punch", "dip"] = "cut"
     transition: Transition | None = None  # instead of enter. dissolve and slide ask the shot before for a longer clip
     estimate_s: float | None = Field(default=None, gt=0)
-    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size", "fetch"})
+    characters: tuple[str, ...] = ()
+    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size", "fetch", "characters"})
 
     @model_validator(mode="after")
     def _engine(self):
@@ -127,7 +129,9 @@ class Brief(Quiet, Versioned):
     assets: tuple[Rights, ...] = ()  # what you declare about clips, keyframes and sound
     voiceover: Voiceover | None = None  # narration; audio, or the placeholder score, then becomes the music under it
     look: Look | None = None  # colour table and grain of the whole film
-    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover", "look"})
+    characters: tuple[Character, ...] = ()
+    chapters: tuple[Chapter, ...] = ()
+    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover", "look", "characters", "chapters"})
 
     @model_validator(mode="after")
     def _check(self):
@@ -142,6 +146,13 @@ class Brief(Quiet, Versioned):
         pick(list(self.platforms))
         if self.audio and self.audio.in_s:
             raise ValueError("in_s is for clips, not for the mix")
+        char_ids = [c.id for c in self.characters]
+        if len(set(char_ids)) != len(char_ids):
+            raise ValueError("duplicate character id")
+        for c in self.characters:
+            if any(x and x.in_s for x in (c.reference_image, c.style_anchor)):
+                raise ValueError(f"character {c.id}: in_s is for clips, not for reference images")
+        char_set = set(char_ids)
         used = {s.id for s in (*self.hooks, *self.shots) if s.id}
 
         def named(shot: BriefShot, name: str) -> BriefShot:
@@ -156,11 +167,28 @@ class Brief(Quiet, Versioned):
         shots = (*self.hooks, *self.shots)
         if len({s.id for s in shots}) != len(shots):
             raise ValueError("duplicate shot id")
+        for s in shots:
+            if bad := set(s.characters) - char_set:
+                raise ValueError(f"{s.id}: unknown characters {sorted(bad)}")
+        total_s = sum(max(1, round(s.seconds * self.fps)) for s in (self.hooks[0], *self.shots)) / self.fps
+        prev_start, prev_end = -1.0, -1.0
+        for ch in self.chapters:
+            if ch.start_s <= prev_start:
+                raise ValueError(f"chapter {ch.title!r} start_s {ch.start_s} must strictly increase")
+            if ch.start_s >= total_s:
+                raise ValueError(f"chapter {ch.title!r} start_s {ch.start_s} is outside the film ({total_s:.3f} s)")
+            if ch.end_s is not None and ch.end_s > total_s + 1e-6:
+                raise ValueError(f"chapter {ch.title!r} end_s {ch.end_s} exceeds film duration ({total_s:.3f} s)")
+            if prev_end >= 0 and ch.start_s < prev_end - 1e-6:
+                raise ValueError(f"chapter {ch.title!r} overlaps previous chapter")
+            prev_start = ch.start_s
+            prev_end = ch.end_s if ch.end_s is not None else -1.0
         voices = self.voiceover.segments if self.voiceover else ()
         if bad := {v.shot_id for v in voices if v.shot_id} - {s.id for s in shots}:
             raise ValueError(f"voiceover names unknown shots {sorted(bad)}")
+        char_assets = {aid for c in self.characters for aid in c.asset_ids().values()}
         names = [a.asset_id for a in self.assets]
-        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices}:
+        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices} - char_assets:
             raise ValueError(f"assets describes {sorted(bad)}, but nothing in the brief has that id")
         if len(set(names)) != len(names):
             raise ValueError("duplicate asset_id")
@@ -204,6 +232,7 @@ class Autopilot:
         self.variants = "AB" if ab else variant
         self.hooks = {v: brief.hooks["AB".index(v)] for v in self.variants}
         self.shots = {s.id: s for s in (*self.hooks.values(), *brief.shots)}
+        self.characters = {c.id: c for c in brief.characters}
         self.suite = declarative_eval.load_suite(brief.suite)
         self.stages: list[Stage] = []
         self.engine: dict[str, str] = {}
@@ -293,10 +322,12 @@ class Autopilot:
         """The job of a shot as this engine can deliver it. Its clip is cut and converted to the film afterwards."""
         s = self.shots[k]
         frames = {"frames": StartEndFrameSpec.lock(s.start.path, s.end.path if s.end else None)} if s.start else {}
+        char_refs = tuple(ref for cid in s.characters if (ch := self.characters.get(cid)) for ref in (ch.reference_image, ch.style_anchor) if ref)
+        refs = {"refs": char_refs} if char_refs else {}
         count, fps = native(engine, s.kind, s.params, self.need(k), self.b.fps)
         place = next((i for i, x in enumerate(self.b.shots, 1) if x.id == k), 0)  # all hooks share one seed
         return JobSpec(**{"id": k, "project": self.b.id, "kind": s.kind, "prompt": f"{s.picture}. Motion: {s.cause}. {self.b.scene}", "width": self.b.width,
-                          "height": self.b.height, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": s.params, **frames, **s.job})
+                          "height": self.b.height, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": s.params, **frames, **refs, **s.job})
 
     def find_stock(self) -> None:
         """Clips for the shots with a stock_query, none of them twice in a film, and those of source plugins. Both hooks share one when they ask for the same."""
@@ -321,16 +352,21 @@ class Autopilot:
             return {"status": Status.FAIL, "error_code": ErrorCode.STOCK_UNAVAILABLE, "detail": str(e)}
         except SourceError as e:
             return {"status": Status.FAIL, "error_code": ErrorCode.SOURCE_UNAVAILABLE, "detail": str(e)}
+        for ch in self.b.characters:
+            if errors := [e for x in (ch.reference_image, ch.style_anchor) if x for e in x.errors()]:
+                raise BackendError(f"character {ch.id}: {'; '.join(errors)}")
         for k, s in self.shots.items():
             if errors := [e for x in (self.sources.get(k), s.start, s.end) if x for e in x.errors()]:
                 raise BackendError(f"{k}: {'; '.join(errors)}")
             if k in self.sources:
                 self.engine[k] = SOURCE
                 continue
+            if s.engine != "auto" and local_gpu_disabled() and BACKENDS[s.engine].lane == "local_gpu":
+                raise BackendError(f"{k}: engine {s.engine} blocked because local GPU is disabled (--no-local-gpu / FRAMECRAFT_DISABLE_LOCAL_GPU=1)")
             tried = {}
             for name in ENGINES[s.kind] if s.engine == "auto" else (s.engine,):
                 if s.engine == "auto" and ready(name) is False:
-                    tried[name] = "not installed or not configured"
+                    tried[name] = "local GPU disabled" if local_gpu_disabled() and BACKENDS[name].lane == "local_gpu" else "not installed or not configured"
                     continue
                 job = self.job(k, name)
                 if not (errors := backend(name, self.out / "clips").validate(job)):
@@ -351,10 +387,11 @@ class Autopilot:
     def storyboard(self) -> dict:
         def episode(v):
             shots = [ShotSpec(id=t.id, first=t.first, last=t.last, backend=self.engine[t.id], scene="main", picture=self.shots[t.id].picture, cause=self.shots[t.id].cause,
-                              card=self.shots[t.id].card) for t in self.timing[v].shots]
+                              characters=self.shots[t.id].characters, card=self.shots[t.id].card) for t in self.timing[v].shots]
             return EpisodeSpec(id=f"film-{v.lower()}", title=self.b.meta.title, description=self.b.meta.description, total_frames=self.total, shots=tuple(shots))
 
-        self.series = SeriesBible(title=self.b.meta.title, fps=self.b.fps, scenes={"main": self.b.scene}, episodes=tuple(episode(v) for v in self.variants))
+        self.series = SeriesBible(title=self.b.meta.title, fps=self.b.fps, characters=self.b.characters, scenes={"main": self.b.scene},
+                                  episodes=tuple(episode(v) for v in self.variants))
         atomic_write_json(self.out / "storyboard.json", self.series.model_dump(mode="json"))
         row = {"status": Status.PASS, "shots": len(self.b.shots) + 1, "frames": self.total, "hooks": {v: h.card or h.picture for v, h in self.hooks.items()}}
         if len(self.hooks) == 2:
@@ -435,8 +472,10 @@ class Autopilot:
         row = {"engines": self.engine, "rendered": [k for k, why in done if not why], "waiting": waiting}
         if waiting:
             return row | {"status": Status.WAITING, "error_code": ErrorCode.CLIP_MISSING}
+        unique_shots = list(dict.fromkeys(self.twin.get(k, k) for k in self.shots))
+        fitted = dict(zip(unique_shots, parallel_preprocess(unique_shots, self.fit, max_workers=4)))
         for k in self.shots:
-            self.media[k] = self.fit(self.twin.get(k, k))
+            self.media[k] = fitted[self.twin.get(k, k)]
         marks = {k: self.out / "clips" / f"{self.twin.get(k, k)}.fit.json" for k, p in self.media.items() if p != self.clip(k)}
         guessed = {k: c for k, f in marks.items() if (c := json.loads(f.read_text(encoding="utf-8")).get("assumed_color"))}
         return row | {"status": Status.PASS, "converted": list(marks), **({"assumed_color": guessed} if guessed else {})}
@@ -452,7 +491,7 @@ class Autopilot:
             want["assumed_color"] = color
         old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
         if not out.is_file() or old != want | {"clip": sha256_file(out)}:
-            conform(src, out, self.b.width, self.b.height, self.b.fps, self.need(k), want["in_s"], hold=k not in self.handles)
+            atomic_cache_write(out, lambda p: conform(src, p, self.b.width, self.b.height, self.b.fps, self.need(k), want["in_s"], hold=k not in self.handles))
             atomic_write_json(mark, want | {"clip": sha256_file(out)})
         return out
 
@@ -470,8 +509,12 @@ class Autopilot:
         if voice and (look := self.b.voiceover.captions):
             cards += [Card(mode="karaoke", words=self.words(variant), first=round(x.start_s * self.b.fps), last=max(round(x.start_s * self.b.fps), round(x.end_s * self.b.fps) - 1),
                            second_line=self.voices[x.id].second_line, **look.model_dump()) for x in voice]
-        return Timeline(width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total, cuts=tuple(cuts), cards=tuple(cards), audio=audio, look=self.b.look,
-                        audio_loop=bool(self.b.audio and self.b.audio_loop and not voice), sync_evidence="measured" if self.b.audio else "by_construction")
+        return Timeline(
+            width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total,
+            cuts=tuple(cuts), cards=tuple(cards), audio=audio, look=self.b.look, chapters=self.b.chapters,
+            audio_loop=bool(self.b.audio and self.b.audio_loop and not voice),
+            sync_evidence="measured" if self.b.audio else "by_construction",
+        )
 
     def look(self) -> dict:
         used = list(self.shots.values())
@@ -486,8 +529,7 @@ class Autopilot:
     def kept(self, out: Path, inputs: dict, make: Callable[[], dict]) -> dict:
         """What make() reported about the file out. It only runs when its inputs, FrameCraft or FFmpeg are not those of last time, or the file is not its own."""
         mark = self.out / f"{out.stem}.made.json"
-        ffmpeg = run([tool("ffmpeg"), "-version"], timeout=30).stdout.decode("utf-8", "replace").splitlines()[0]
-        key = sha256_json(inputs | {"framecraft": __version__, "ffmpeg": ffmpeg})
+        key = sha256_json(inputs | {"framecraft": __version__, "ffmpeg": ffmpeg_version(), "memory_low": memory.low()})
         try:
             old = json.loads(mark.read_text(encoding="utf-8"))
             if old["key"] == key and old["sha256"] == sha256_file(out):
@@ -548,7 +590,12 @@ class Autopilot:
         except FileNotFoundError:
             font = ""  # the one built into Pillow
         lut = tl.look and tl.look.lut
-        used = [*(c.source for c in tl.cuts), *([tl.audio] if tl.audio else []), *(c.words for c in tl.cards if c.words), *([lut] if isinstance(lut, Path) else [])]
+        used = list(dict.fromkeys([
+            *(c.source for c in tl.cuts),
+            *([tl.audio] if tl.audio else []),
+            *(c.words for c in tl.cards if c.words),
+            *([lut] if isinstance(lut, Path) else []),
+        ]))
         timeline = json.dumps(tl.model_dump(mode="json"))
         for p in used:  # what is in a file counts, not where it lies
             timeline = timeline.replace(json.dumps(str(p)), json.dumps(sha256_file(p) if p.is_file() else ""))
@@ -624,14 +671,28 @@ class Autopilot:
                 assets[asset_id] = new
             return asset_id
 
+        def char_refs_for(k: str) -> list[str]:
+            out_ids: list[str] = []
+            for cid in self.shots[k].characters:
+                ch = self.characters.get(cid)
+                if not ch:
+                    continue
+                aids = ch.asset_ids()
+                if ch.reference_image:
+                    out_ids.append(add(aids["reference_image"], ch.reference_image.path, "keyframe", "provided"))
+                if ch.style_anchor:
+                    out_ids.append(add(aids["style_anchor"], ch.style_anchor.path, "keyframe", "provided"))
+            return out_ids
+
         def clip(k: str) -> str:
             k = self.twin.get(k, k)
             s, names, engine, path = self.shots[k], self.shots[k].asset_ids(), self.engine[k], self.clip(k)
+            c_parents = char_refs_for(k)
             if c := self.stock.get(k):
-                return add(names["clip"], path, "clip", "provided", rights=c.rights, provider=c.provider, caveat=c.caveat)
+                return add(names["clip"], path, "clip", "provided", rights=c.rights, provider=c.provider, caveat=c.caveat, parents=tuple(c_parents))
             if engine == SOURCE:
-                return add(names["clip"], path, "clip", "provided", motion_evidence=compose.evidence(path))
-            parents = [add(names[x], ref.path, "keyframe", "provided") for x, ref in (("start", s.start), ("end", s.end)) if ref]
+                return add(names["clip"], path, "clip", "provided", motion_evidence=compose.evidence(path), parents=tuple(c_parents))
+            parents = [*c_parents, *(add(names[x], ref.path, "keyframe", "provided") for x, ref in (("start", s.start), ("end", s.end)) if ref)]
             job = self.jobs[k]
             glb = job.params.get("subject", {}).get("glb") if engine == "threejs" else job.params.get("model_glb") and self.out / "clips" / k / job.params["model_glb"]
             if glb and Path(glb).is_file():
@@ -650,6 +711,14 @@ class Autopilot:
 
         for v in self.variants:
             parents = list(dict.fromkeys(clip(t.id) for t in self.timing[v].shots))
+            # Include any brief-level character reference_image / style_anchor assets in the rights closure
+            for ch in self.b.characters:
+                aids = ch.asset_ids()
+                if ch.reference_image:
+                    parents.append(add(aids["reference_image"], ch.reference_image.path, "keyframe", "provided"))
+                if ch.style_anchor:
+                    parents.append(add(aids["style_anchor"], ch.style_anchor.path, "keyframe", "provided"))
+            parents = list(dict.fromkeys(parents))
             parents.append(add(self.b.audio_id, self.b.audio.path, "audio", "provided") if self.b.audio else
                            add(f"score-{v}", self.out / f"score_{v}.wav", "audio", "synthesized", rights={"commercial_use": "allowed"}, provider="framecraft"))
             for x in self.timing[v].voice:

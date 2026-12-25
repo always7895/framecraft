@@ -33,6 +33,12 @@
   framecraft rhythm VIDEO.mp4 | --brief BRIEF.json  anti-repetition monotony & scroll-stop pacing gate
   framecraft lint-rules [--prompt T] [--brief B]    enforceable prompt, cause & web_renderer determinism checks
   framecraft schema brief | timeline | job | words  print authoritative JSON Schema so agents never guess fields
+  framecraft longform assemble|chapters|repurpose ...  16:9 multi-chapter long-form assembly & clip-first shorts repurpose
+  framecraft ideate --topic "T" --out DIR           4-role creative studio (short/long, 6 tracks, A/B hooks, prompt packs)
+  framecraft analyze-ref VIDEO.mp4                  local-only numeric reference structure blueprint (zero crawling/copying)
+  framecraft benchmark VIDEO.mp4 [--timeline T.json] 12-gate track alignment & face-card occlusion check (UNVERIFIED forecast)
+  framecraft calibrate --reports DIR --analytics A  fit channel structural targets from real exports (requires n >= 20)
+  framecraft route [--kind video] [--no-local-gpu]  inspect engine routing and local GPU isolation lock
   framecraft doctor [--json]                        find a broken install, missing tools and missing tokens
   framecraft studio --root DIR                      look at films and reports in the browser and run a brief again; this machine only, cannot publish
   framecraft mcp --root DIR                         six tools for AI agents over MCP; they prepare and check, and cannot publish
@@ -44,6 +50,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -60,7 +67,8 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "audio-realism": "qa.audio_realism_gate", "rhythm": "qa.visual_rhythm_gate",
          "lint-rules": "qa.enforced_rules", "viral-plan": "planner.viral_blueprint",
          "sfx": "audio.sfx_synth", "safezone": "qa.safezone_gate",
-         "audit-production": "qa.production_audit"}
+         "audit-production": "qa.production_audit",
+         "longform": "post.longform", "ideate": "crew.ideation"}
 
 
 def main(argv=None) -> int:
@@ -71,20 +79,56 @@ def main(argv=None) -> int:
     if argv == ["--version"]:
         print(__version__)
         return 0
+    prev_gpu_env = None
+    prev_gpu_flag = None
+    no_gpu_flag = "--no-local-gpu" in argv and (not argv or argv[0] != "route")
+    if no_gpu_flag:
+        from framecraft.backends.registry import local_gpu_disabled as _lgd
+        from framecraft.backends.registry import set_disable_local_gpu as _set_lgd
+        prev_gpu_env = os.environ.get("FRAMECRAFT_DISABLE_LOCAL_GPU")
+        prev_gpu_flag = _lgd()
+        os.environ["FRAMECRAFT_DISABLE_LOCAL_GPU"] = "1"
+        _set_lgd(True)
+        argv = [x for x in argv if x != "--no-local-gpu"]
+    try:
+        return _dispatch(argv)
+    finally:
+        if no_gpu_flag:
+            from framecraft.backends.registry import set_disable_local_gpu as _set_lgd
+            if prev_gpu_env is None:
+                os.environ.pop("FRAMECRAFT_DISABLE_LOCAL_GPU", None)
+            else:
+                os.environ["FRAMECRAFT_DISABLE_LOCAL_GPU"] = prev_gpu_env
+            _set_lgd(bool(prev_gpu_flag))
+
+
+def _dispatch(argv: list[str]) -> int:
     if argv and argv[0] == "schema":
         from framecraft.qa.enforced_rules import main_schema
         return main_schema(argv[1:])
+    if argv and argv[0] == "analyze-ref":
+        from framecraft.qa.viral_benchmark import main_analyze_ref
+        return main_analyze_ref(argv[1:])
+    if argv and argv[0] == "benchmark":
+        from framecraft.qa.viral_benchmark import main_benchmark
+        return main_benchmark(argv[1:])
+    if argv and argv[0] == "calibrate":
+        from framecraft.qa.viral_benchmark import main_calibrate
+        return main_calibrate(argv[1:])
     if argv and argv[0] in TOOLS:
         return importlib.import_module(f"framecraft.{TOOLS[argv[0]]}").main(argv[1:])
     # imported here, so that "framecraft doctor" still runs when OpenCV or another dependency is broken
     from framecraft import hardware, memory, plugins
     from framecraft.backends import fal_video
     from framecraft.backends.base import BackendError, JobSpec, StartEndFrameSpec
-    from framecraft.backends.registry import BACKENDS, backend, ready
+    from framecraft.backends.registry import BACKENDS, backend, local_gpu_disabled, ready, route_candidates
     plugins.load()
     ap = argparse.ArgumentParser(prog="framecraft", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     sub.add_parser("backends")
+    p_route = sub.add_parser("route", help="show backend routing and local GPU isolation status")
+    p_route.add_argument("--kind", choices=("video", "fx", "scene3d", "all"), default="all")
+    p_route.add_argument("--no-local-gpu", action="store_true", help="skip all lane=='local_gpu' backends")
     p = sub.add_parser("lock")
     p.add_argument("start", type=Path)
     p.add_argument("end", type=Path, nargs="?")
@@ -105,7 +149,14 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     try:
         if a.cmd == "backends":
-            r = {k: {"runs": b.runs, "needs": b.needs, "ready": ready(k)} for k, b in BACKENDS.items()}
+            r = {k: {"runs": b.runs, "needs": b.needs, "lane": b.lane or k, "ready": ready(k)} for k, b in BACKENDS.items()}
+        elif a.cmd == "route":
+            locked = local_gpu_disabled() or a.no_local_gpu
+            kinds = ("video", "fx", "scene3d") if a.kind == "all" else (a.kind,)
+            r = {
+                "local_gpu_locked": locked,
+                "routes": {k: route_candidates(k, disable_local_gpu=locked) for k in kinds},
+            }
         elif a.cmd == "lock":
             r = StartEndFrameSpec.lock(a.start, a.end).model_dump(mode="json")
         elif a.cmd == "assemble":

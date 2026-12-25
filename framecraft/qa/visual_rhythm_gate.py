@@ -24,7 +24,8 @@ from pydantic import Field
 
 from framecraft.backends.base import Strict
 from framecraft.media import decode, probe
-from framecraft.qa.structure_gate import FORECAST, detect_cuts, motion, rhythm
+from framecraft.qa.stream_bus import OVERLAP, iter_chunks
+from framecraft.qa.structure_gate import FORECAST, detect_cuts, rhythm
 from framecraft.qa.vqa_gate import SMALL
 
 PresetName = Literal["viral_short", "documentary"]
@@ -127,14 +128,14 @@ def analyze_sequence(labels: Sequence[str], durations_s: Sequence[float], policy
     }
 
 
-def _cluster_shot_frames(shot_frames: list[np.ndarray], corr_threshold: float = 0.88) -> list[str]:
-    """Cluster visually near-duplicate shots using HSV color + luminance histograms (offline, zero model)."""
-    hists: list[np.ndarray] = []
-    for f in shot_frames:
-        hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
-        h = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256]).astype(np.float32)
-        cv2.normalize(h, h)
-        hists.append(h.ravel())
+def _frame_hist(frame_bgr: np.ndarray) -> np.ndarray:
+    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+    h = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256]).astype(np.float32)
+    cv2.normalize(h, h)
+    return h.ravel()
+
+
+def _cluster_hists(hists: list[np.ndarray], corr_threshold: float = 0.88) -> list[str]:
     reps: list[np.ndarray] = []
     labels: list[str] = []
     for h in hists:
@@ -148,6 +149,11 @@ def _cluster_shot_frames(shot_frames: list[np.ndarray], corr_threshold: float = 
             reps.append(h)
         labels.append(matched)
     return labels
+
+
+def _cluster_shot_frames(shot_frames: list[np.ndarray], corr_threshold: float = 0.88) -> list[str]:
+    """Cluster visually near-duplicate shots using HSV color + luminance histograms (offline, zero model)."""
+    return _cluster_hists([_frame_hist(f) for f in shot_frames], corr_threshold)
 
 
 def check_brief(brief_path: Path, preset: PresetName = "viral_short", policy: RhythmPolicy | None = None) -> dict[str, Any]:
@@ -168,34 +174,70 @@ def check_brief(brief_path: Path, preset: PresetName = "viral_short", policy: Rh
 
 
 def check_video(video_path: Path, *, timeline_path: Path | None = None, preset: PresetName = "viral_short", policy: RhythmPolicy | None = None) -> dict[str, Any]:
-    """Post-render visual anti-repetition & scroll-stop opening motion audit on a real MP4."""
+    """Post-render visual anti-repetition & scroll-stop opening motion audit on a real MP4 (bounded-RAM streaming)."""
     pol = policy or PRESETS[preset]
     info = probe(video_path)
     num, den = map(int, info["fps"].split("/"))
     fps = num / den
     size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
-    bgr = np.stack(list(decode(video_path, *size, gray=False)))
-    gray = np.stack([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in bgr])
+    hook_n = max(2, round(1.5 * fps))
+    hook_diffs: list[float] = []
+    prev_hook: np.ndarray | None = None
+
     if timeline_path:
         from framecraft.post.master_assembler import Timeline
         tl = Timeline.model_validate_json(Path(timeline_path).read_bytes())
         spans = [(c.first, c.last) for c in tl.cuts]
+        mid_set = {(a + b) // 2 for a, b in spans}
+        mid_hists: dict[int, np.ndarray] = {}
+        total_frames = 0
+        for idx, bgr_f in enumerate(decode(video_path, *size, gray=False)):
+            total_frames += 1
+            if idx < hook_n:
+                g = cv2.cvtColor(bgr_f, cv2.COLOR_BGR2GRAY)
+                if prev_hook is not None:
+                    hook_diffs.append(float(np.abs(g.astype(np.int16) - prev_hook).mean()))
+                prev_hook = g
+            if idx in mid_set:
+                mid_hists[idx] = _frame_hist(bgr_f)
+        shot_hists = [mid_hists[(a + b) // 2] for a, b in spans]
     else:
-        cuts = detect_cuts(gray)
-        edges = [0, *cuts, len(gray)]
+        # 256-frame BGR chunk (~44 MB peak) with 8-frame gray overlap; 512-byte HSV hist per frame (~7 MB / 10 min)
+        all_hists: list[np.ndarray] = []
+        detected_cuts: set[int] = set()
+        total_frames = 0
+        gray_tail: list[np.ndarray] = []
+        for start_idx, block_bgr, _tail_len, is_last in iter_chunks(decode(video_path, *size, gray=False), chunk_size=256, overlap=0):
+            fresh_gray = np.stack([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in block_bgr])
+            g_tail_len = len(gray_tail)
+            g_block = np.concatenate([np.stack(gray_tail), fresh_gray], axis=0) if gray_tail else fresh_gray
+            g_start = start_idx - g_tail_len
+            for c in detect_cuts(g_block):
+                if c >= min(4, g_tail_len) and (c < len(g_block) - 4 or is_last):
+                    detected_cuts.add(g_start + c)
+            gray_tail = list(g_block[-OVERLAP:])
+            for j, f_bgr in enumerate(block_bgr):
+                idx = start_idx + j
+                if idx < hook_n:
+                    g = fresh_gray[j]
+                    if prev_hook is not None:
+                        hook_diffs.append(float(np.abs(g.astype(np.int16) - prev_hook).mean()))
+                    prev_hook = g
+                all_hists.append(_frame_hist(f_bgr))
+            total_frames += len(block_bgr)
+        cuts = sorted(detected_cuts)
+        edges = [0, *cuts, total_frames]
         spans = [(a, b - 1) for a, b in zip(edges, edges[1:]) if b > a]
+        shot_hists = [all_hists[(a + b) // 2] for a, b in spans]
 
-    mids = [bgr[(a + b) // 2] for a, b in spans]
-    labels = _cluster_shot_frames(mids)
+    labels = _cluster_hists(shot_hists)
     durs = [(b - a + 1) / fps for a, b in spans]
     res = analyze_sequence(labels, durs, pol)
 
     # Opening 1.5s scroll-stop kinetic check
-    m = motion(gray)
-    hook_n = min(len(m), max(2, round(1.5 * fps)))
-    opening_mad = round(float(m[1:hook_n].mean()), 3)
+    opening_mad = round(float(np.mean(hook_diffs)), 3) if hook_diffs else 0.0
     res["opening_1_5s_motion_mad"] = opening_mad
-    res["rhythm_detail"] = rhythm([a for a, _ in spans[1:]], len(gray), fps)
+    res["rhythm_detail"] = rhythm([a for a, _ in spans[1:]], total_frames, fps)
     if opening_mad < pol.min_opening_motion_mad:
         res["warnings"].append(f"LOW_OPENING_ENERGY: first 1.5s mean motion {opening_mad:.2f} below {pol.min_opening_motion_mad:.2f}")
     return {"source": Path(video_path).name, "preset": preset, **res}

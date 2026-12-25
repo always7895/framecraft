@@ -19,8 +19,9 @@ from pydantic import TypeAdapter, ValidationError
 
 from framecraft import __version__
 from framecraft.backends.base import BackendError, SourceRef, Strict
-from framecraft.backends.comfy_remote import _NoRedirect
 from framecraft.media import atomic_write_json, probe, sha256_file, sha256_json
+from framecraft.net_guard import NoRedirect as _NoRedirect
+from framecraft.net_guard import SafeHTTPHandler, SafeHTTPSHandler
 from framecraft.publish.receipts import state_dir
 
 KEYS = {"pexels": "PEXELS_API_KEY", "pixabay": "PIXABAY_API_KEY"}  # in the order they are asked
@@ -30,7 +31,7 @@ RIGHTS = {"pexels": {"license_id": "Pexels License", "license_url": "https://www
 CAVEAT = ("The licence covers the footage only. Recognizable people, brands, artworks and private property are not cleared; "
           "do not suggest that they endorse anything, and do not pass the clip on unchanged.")
 TRIES, MAX_WAIT_S, MAX_BYTES = 4, 60, 512 * 1024**2
-_open = urllib.request.build_opener(_NoRedirect).open
+_open = urllib.request.build_opener(SafeHTTPHandler(), SafeHTTPSHandler(), _NoRedirect).open
 
 
 class StockError(BackendError):

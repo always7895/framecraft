@@ -278,14 +278,43 @@ class XiaohongshuDouyin(PackageOnly):
             "no public posting API was found for Xiaohongshu. Upload by hand in each creator studio.")
 
 
+class YouTubeLongform(YouTubeShorts):
+    """YouTube 16:9 long-form profile (up to 12 hours). Not included in --platforms all."""
+    name, title = "youtube_longform", "YouTube Longform"
+    in_all = False
+    max_s = 43200
+    max_bytes = 256 * 1024 * MB
+    note = "YouTube 16:9 long-form profile up to 12 hours (43200 s). Excluded from --platforms all; select explicitly."
+
+    def precheck(self, f, meta):
+        rows = super().precheck(f, meta)
+        ratio = f["width"] / f["height"]
+        out = []
+        for r in rows:
+            if r.check == "aspect ratio":
+                out.append(Row(check="aspect ratio", value=f"{f['width']}x{f['height']}", limit="16:9", ok=abs(ratio - 16 / 9) < 0.01))
+            elif r.check == "resolution":
+                out.append(Row(check="resolution", value=f"{f['width']}x{f['height']}", limit="at least 640x360", ok=min(f["width"], f["height"]) >= 360))
+            else:
+                out.append(r)
+        return out
+
+
 PLATFORMS: dict[str, type[SocialPublisher]] = {c.name: c for c in (YouTubeShorts, TikTok, InstagramReels, XVideo, Bilibili, XiaohongshuDouyin, Postiz)}
+EXTRA_PLATFORMS: dict[str, type[SocialPublisher]] = {YouTubeLongform.name: YouTubeLongform}
+
+
+def all_platforms() -> dict[str, type[SocialPublisher]]:
+    """All built-in + plugin platforms, including long-form profiles excluded from --platforms all."""
+    plugins.load()
+    return {**PLATFORMS, **EXTRA_PLATFORMS}
 
 
 def pick(names: str | list[str]) -> list[str]:
-    """Comma list or "all", which leaves out bridges such as postiz."""
-    plugins.load()
+    """Comma list or "all", which leaves out bridges such as postiz and opt-in long-form targets."""
+    available = all_platforms()
     names = [x.strip() for x in names.split(",") if x.strip()] if isinstance(names, str) else list(names)
     names = [n for n, c in PLATFORMS.items() if c.in_all] if names == ["all"] else list(dict.fromkeys(names))
-    if not names or (bad := set(names) - PLATFORMS.keys()):
-        raise ValueError(f"unknown platforms {sorted(bad) if names else []}; choose from {', '.join(PLATFORMS)}")
+    if not names or (bad := set(names) - available.keys()):
+        raise ValueError(f"unknown platforms {sorted(bad) if names else []}; choose from {', '.join(available)}")
     return names

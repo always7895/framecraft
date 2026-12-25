@@ -2,6 +2,14 @@
 
 ## 繁體中文
 
+### v2.1.0
+
+- **C1 相容與 `Quiet.NEW` 精確升級**：`SUPPORTED = 1` 不變且全禁用 `default_factory`，新增 `Chapter`、`Timeline.chapters`、`Character(Quiet)`、`SeriesBible(Quiet)`、`Brief.characters`/`chapters`、`BriefShot.characters`、`JobSpec.refs`（保留 v1.3 `cache_key` 與角色 `reference_image` 權利閉包），並新增選用 16:9 長片目標 `youtube_longform`（`in_all = False`，上限 43,200 秒）。
+- **C2 3 GB 低記憶體串流與長片管線**：`autopilot.film()` 來源雜湊去重；`grade.grain()` 改用快取 512x512 零均值高通母磚與 AVX2 飽和加減；`CardLayer._band()` 改零拷貝 `broadcast_to`；`assemble()` 改單遍時間軸串流批次求解；新增 `framecraft/qa/stream_bus.py` 1024 幀滑動區塊（8 幀重疊）串流 QA 與前／中／後 30 秒分塊音訊比對；新增 `framecraft longform`（16:9 多章節組裝、`chapters.txt` 與先 `clip` 再 `reframe` 短片重製）。
+- **C3 五種安全幀數守恆轉場、`smart_edit` 與統一快取**：新增 `dip_dark`、`slide_cover`、`luma_wipe`、`match_zoom`、`glitch_cut`（單峰平滑包絡、相對亮度變化硬鎖 < 0.08）；新增 `smart_edit.py`（對拍切點與只裁切頭尾靜止廢幀，不動 `camera="locked"` 與配音中段）；新增 `framecraft/cache.py` 原子 `.part` + `os.replace` 寫入、`clean --max-gb` 與 `memory.low()` 單工鎖。
+- **C4 資安與本機 GPU 硬隔離**：抽出統一 `net_guard.py` 封鎖 `169.254.169.254`、非公開 IP 與 DNS Rebinding，遠端權杖退回本機預設端點時強制清空；新增 `FRAMECRAFT_DISABLE_LOCAL_GPU=1`、`--no-local-gpu`、`framecraft route` 與 `doctor` GPU 鎖定報告；`tools/privacy_scan.py` 補齊 Modal、Replicate、fal.ai 與私有 Webhook 偵測規則。
+- **C5 四角色創意分鏡、誠實參考藍圖與實投校準**：新增 `framecraft ideate`（四角色、6 賽道、直式／橫式、2 組 A/B 鉤子與 3+ 軸 `hook_axes.json`）、`framecraft analyze-ref`（僅讀本機實檔 `-protocol_whitelist file,pipe`，零爬蟲零拷貝）、`framecraft benchmark`（12 條硬閘含 `FACE_CARD_OCCLUSION` 字卡壓臉與前 3 秒寒暄檢查，預估維持 `UNVERIFIED`）與 `framecraft calibrate`（須同賽道 n >= 20 且單支 >= 1000 觀看方擬合目標區間）。
+
 ### v2.0.0
 
 - `framecraft viral-plan`、`framecraft sfx`、`framecraft safezone` 與 `framecraft audit-production`：補齊從零到完整短影音的最後四塊拼圖（四種結構化短影音敘事藍圖、帶通微音效與無縫循環檢查、五大短影音平台 UI 遮擋安全區檢查，以及算圖前整合節奏、擬音與 Flow／Colab 排程的一鍵稽核）。
@@ -210,6 +218,14 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v2.1.0
+
+- **C1 Compatibility & `Quiet.NEW` upgrades**: Keeps `SUPPORTED = 1` with plain defaults only; adds `Chapter`, `Timeline.chapters`, `Character(Quiet)`, `SeriesBible(Quiet)`, `Brief.characters`/`chapters`, `BriefShot.characters`, `JobSpec.refs` (preserving v1.3 `cache_key` and character `reference_image` rights closure), and opt-in 16:9 `youtube_longform` (`in_all = False`, `max_s = 43200`).
+- **C2 3 GB low-memory streaming & long-form workflow**: Source SHA256 deduplication in `autopilot.film()`; cached 512x512 zero-mean high-pass `grade.grain()` with AVX2 saturating add/sub; zero-copy `CardLayer._band()`; single-pass streaming card solver in `assemble()`; 1024-frame sliding-chunk `stream_bus.py` across QA gates and 30 s windowed chunked audio comparison; `framecraft longform` (16:9 chapters, `chapters.txt`, and clip-first shorts repurposing).
+- **C3 Five safe frame-conserving transitions, `smart_edit` & unified cache**: Added `dip_dark`, `slide_cover`, `luma_wipe`, `match_zoom`, and `glitch_cut` (unimodal smooth envelope, delta-luma hard-locked < 0.08); `smart_edit.py` beat snapping and edge-only dead-frame trimming (never mutates `camera="locked"` or mid-voiceover frames); unified atomic `.part` + `os.replace` cache with `clean --max-gb` and `memory.low()` single-worker lock.
+- **C4 Outbound network & local GPU isolation**: Unified `net_guard.py` blocks cloud metadata (`169.254.169.254`), non-global IPs, and DNS rebinding across HTTP clients and clears inherited remote tokens on local fallback; `FRAMECRAFT_DISABLE_LOCAL_GPU=1`, `--no-local-gpu`, `framecraft route`, and `doctor` report GPU isolation; `tools/privacy_scan.py` adds Modal, Replicate, fal.ai, and private webhook detection.
+- **C5 Four-role ideation, honest reference blueprints & live calibration**: Added `framecraft ideate` (4 roles, 6 tracks, short/long, 2 A/B hooks, 3+ axis `hook_axes.json`), `framecraft analyze-ref` (local media only with `-protocol_whitelist file,pipe`, zero crawling or copying), `framecraft benchmark` (12 explainable gates including `FACE_CARD_OCCLUSION` and opening greeting checks, `forecast.status == "UNVERIFIED"`), and `framecraft calibrate` (pure NumPy fit requiring n >= 20 posts with >= 1000 views each).
 
 ### v2.0.0
 
