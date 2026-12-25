@@ -4,6 +4,7 @@
 
 ### v2.0.0
 
+- `framecraft viral-plan`、`framecraft sfx`、`framecraft safezone` 與 `framecraft audit-production`：補齊從零到完整短影音的最後四塊拼圖（四種結構化短影音敘事藍圖、帶通微音效與無縫循環檢查、五大短影音平台 UI 遮擋安全區檢查，以及算圖前整合節奏、擬音與 Flow／Colab 排程的一鍵稽核）。
 - `framecraft audio-realism`：實體 Foley 擬真與材質分級閘門（`soft_organic` 上限 -26 dBFS RMS、高於背景音樂不超過 +3 dB），攔截錯誤塑膠包裝替身、6 kHz 以上刺耳雜訊與 80 Hz 以下低頻轟鳴。
 - `framecraft rhythm`：防重複視覺節奏閘門，於算圖前（`--brief`）與成片上攔截連續超過 2 刀同主體及單一主體逾 45% 片長的單調剪輯；預估維持 `UNVERIFIED`。
 - `framecraft schema` 與 `framecraft lint-rules`：直接輸出 `brief`、`timeline`、`job`、`words` 的權威 JSON Schema，並將提示詞雜訊字與 `web_renderer/` 非決定性 API 轉為可執行檢查。
@@ -212,6 +213,7 @@
 
 ### v2.0.0
 
+- `framecraft viral-plan`, `framecraft sfx`, `framecraft safezone`, and `framecraft audit-production`: complete the zero-to-short-film toolchain with 4 narrative blueprint archetypes, bandpass-filtered procedural micro-SFX + loop-seam checker, 5-platform 9:16 UI safe-zone occlusion gate, and unified pre-spend rhythm/Foley/prompt/Flow+Colab CPM audit.
 - `framecraft audio-realism`: physical Foley loudness and material-class gate (`soft_organic` <= -26 dBFS RMS, <= +3 dB over BGM) banning plastic/wrapper wrong-material proxies, >6 kHz harshness, and sub-80 Hz rumble.
 - `framecraft rhythm`: anti-repetition visual rhythm gate flagging >2 consecutive same-subject cuts and >45% single-subject runtime monotony on pre-render briefs and finished MP4s; all forecasts stay `UNVERIFIED`.
 - `framecraft schema` and `framecraft lint-rules`: export authoritative Pydantic JSON Schemas (`brief`, `timeline`, `job`, `words`) and mechanically enforce prompt and `web_renderer/` determinism rules.

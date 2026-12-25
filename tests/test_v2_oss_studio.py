@@ -185,3 +185,68 @@ def test_opencut_and_remotion_export_and_comfy_recipes(tmp_path):
     for name in ("ltx_video_api.json", "mmaudio_foley_api.json"):
         wf = json.loads((ROOT / "examples/comfy_workflows" / name).read_text(encoding="utf-8"))
         assert isinstance(wf, dict) and all("class_type" in v and "inputs" in v for v in wf.values())
+
+
+# 6. Zero-to-viral blueprint, procedural micro-SFX, 5-platform safezone, and unified Flow/Colab production audit
+def test_viral_blueprint_sfx_safezone_and_production_audit(tmp_path, capsys):
+    from framecraft.audio.sfx_synth import write_sfx_wav
+    from framecraft.planner.viral_blueprint import ARCHETYPES, build_viral_blueprint
+    from framecraft.qa.production_audit import audit_production_plan
+    from framecraft.qa.safezone_gate import check_box
+
+    # Every viral archetype generates a valid Brief passing rhythm & Foley caps
+    for arch in ARCHETYPES:
+        bp = build_viral_blueprint("How Botanical Extracts Work", archetype=arch, seconds=24.0)
+        assert bp["rhythm_audit"]["verdict"] == "PASS", (arch, bp["rhythm_audit"])
+        assert bp["forecast"]["status"] == "UNVERIFIED"
+        assert all(c["recommended_gain_dbfs"] < c["max_rms_dbfs"] for c in bp["foley_cues"])
+
+    assert cli.main(["viral-plan", "--topic", "Ocean Optics", "--out", str(tmp_path / "vp")]) == 0
+    capsys.readouterr()
+    assert (tmp_path / "vp/brief.json").is_file() and (tmp_path / "vp/foley_cues.json").is_file()
+
+    # Procedural micro-SFX passes audio_realism_gate out of the box
+    for kind in ("organic_rustle", "soft_whoosh", "air_swell", "warm_sub_pulse"):
+        res = write_sfx_wav(kind, tmp_path / f"{kind}.wav", seconds=0.4, bgm_rms_dbfs=-22.0)
+        assert res["realism_gate"]["verdict"] == "PASS", (kind, res)
+
+    # 5-platform UI safe-zone catches bottom/right collisions and passes centered safe box
+    assert check_box((0.08, 0.15, 0.78, 0.72))["verdict"] == "PASS"
+    bad_box = check_box((0.02, 0.05, 0.96, 0.95))
+    assert bad_box["verdict"] == "FAIL" and len(bad_box["fails"]) == 5
+
+    # Unified production audit catches repetition + wrong Foley proxy AND schedules Flow + Colab tasks
+    plan = {
+        "name": "test_campaign_film",
+        "bgm_rms_dbfs": -22.0,
+        "cuts": [
+            {"id": "c1", "subject": "hook_macro", "seconds": 2.0},
+            {"id": "c2", "subject": "raw_plant", "seconds": 3.0},
+            {"id": "c3", "subject": "mechanism_3d", "seconds": 4.0},
+            {"id": "c4", "subject": "daily_ritual", "seconds": 2.5},
+            {"id": "c5", "subject": "packshot", "seconds": 3.5},
+        ],
+        "foley_cues": [
+            {"id": "f1", "material": "husk", "source_name": "gentle_leaf_rustle.wav", "gain_dbfs": -30.0},
+            {"id": "f2", "material": "pour", "source_name": "water_pour.wav", "gain_dbfs": -22.0},
+        ],
+        "prompts": [
+            {"id": "p1", "prompt": "Morning sunlight sweeps across glass vessel", "cause": "Pouring cold tea creates ripples"},
+        ],
+        "tasks": [
+            {"id": "kf1", "lane": "flow", "project": "pA", "duration_s": 60.0, "credits": 0},
+            {"id": "vid1", "lane": "flow", "project": "pA", "duration_s": 120.0, "credits": 24, "deps": ["kf1"]},
+            {"id": "3d1", "lane": "colab", "project": "pA", "duration_s": 180.0, "credits": 0},
+            {"id": "asm", "lane": "local", "project": "pA", "duration_s": 30.0, "deps": ["vid1", "3d1"]},
+        ],
+        "credit_budget": 48,
+    }
+    ok_audit = audit_production_plan(plan)
+    assert ok_audit["verdict"] == "PASS", ok_audit
+    assert ok_audit["schedule"]["verified"] is True and ok_audit["schedule"]["total_credits"] == 24
+
+    # Inject bad plastic wrapper Foley -> audit MUST fail
+    plan["foley_cues"].append({"id": "bad", "material": "husk", "source_name": "Food_wrapper_crumpling.ogg", "gain_dbfs": -18.0})
+    bad_audit = audit_production_plan(plan)
+    assert bad_audit["verdict"] == "FAIL" and any("WRONG_MATERIAL_PROXY" in f for f in bad_audit["fails"])
+

@@ -25,6 +25,10 @@
   framecraft voice install                          a Mandarin and English voice on this machine, no account; then: voice say "TEXT" --out V.wav
   framecraft transcribe FILM.mp4 --out DIR          words.json and .srt from a recording
   framecraft skills install --dest DIR              copy the manuals for AI agents to a folder; overwrites nothing
+  framecraft viral-plan --topic "T" --out DIR       zero-to-viral blueprint (brief, A/B hooks, Foley cue sheet)
+  framecraft sfx --kind K --out CUE.wav             procedural bandpass micro-SFX & seamless loop checker
+  framecraft safezone --timeline T.json             5-platform 9:16 UI safe-zone occlusion gate
+  framecraft audit-production PLAN.json             pre-spend rhythm, Foley realism, prompt & Flow/Colab CPM audit
   framecraft audio-realism --stem S.wav --material M  check physical Foley loudness, wrong proxies & 80Hz HPF
   framecraft rhythm VIDEO.mp4 | --brief BRIEF.json  anti-repetition monotony & scroll-stop pacing gate
   framecraft lint-rules [--prompt T] [--brief B]    enforceable prompt, cause & web_renderer determinism checks
@@ -54,7 +58,9 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "trim-silence": "clip.silence", "export": "export.bundle", "studio": "studio.server",
          "clean": "clean", "voice": "audio.voice_setup", "transcribe": "audio.transcribe",
          "audio-realism": "qa.audio_realism_gate", "rhythm": "qa.visual_rhythm_gate",
-         "lint-rules": "qa.enforced_rules"}
+         "lint-rules": "qa.enforced_rules", "viral-plan": "planner.viral_blueprint",
+         "sfx": "audio.sfx_synth", "safezone": "qa.safezone_gate",
+         "audit-production": "qa.production_audit"}
 
 
 def main(argv=None) -> int:
