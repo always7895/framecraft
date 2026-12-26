@@ -293,9 +293,17 @@ class F5TTSAdapter(TTSProvider):
 
 
 class MMAudioFoleyAdapter:
-    """MMAudio (video-to-Foley) HTTP adapter with automatic physical realism gating."""
+    """MMAudio (video-to-Foley) HTTP adapter with automatic physical realism gating.
+
+    Code is MIT, but official pretrained weights are CC BY-NC 4.0 (strictly non-commercial), so
+    `rights["commercial_use"]` is hard-locked to `"forbidden"`.
+    """
     name = "mmaudio"
-    rights = {"commercial_use": "unknown", "license_note": "verify MMAudio model weights licence before commercial use"}
+    rights = {
+        "commercial_use": "forbidden",
+        "license_id": "CC-BY-NC-4.0-weights",
+        "license_note": "MMAudio code is MIT, but official pretrained weights are CC BY-NC 4.0 (non-commercial)",
+    }
 
     def __init__(self, base_url: str | None = None, *, allow_local_gpu: bool = False):
         self.base_url = (base_url or os.environ.get("REELFORGE_MMAUDIO_URL", "")).strip()

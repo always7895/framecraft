@@ -19,6 +19,7 @@ from reelforge.qa.audio_realism_gate import CEILINGS, analyze_waveform, check_fo
 from reelforge.qa.vqa_gate import loudness
 
 RATE = 48000
+CHUNK_FRAMES = 10 * RATE  # 10-second fixed streaming window (~3.8 MB float32 stereo) to prevent long-form OOM
 VOICE_DB = -20.0  # RMS of the voice while it speaks, before the master gain
 ScoreMood = Literal["neutral", "epic_brass_pad", "upbeat_pulse", "airy_acoustic", "playful_pluck"]
 SCORE_MOODS: tuple[str, ...] = ("neutral", "epic_brass_pad", "upbeat_pulse", "airy_acoustic", "playful_pluck")
@@ -78,25 +79,30 @@ def _write_stereo_wav(path: Path, stereo: np.ndarray) -> Path:
     return out
 
 
-def _score_mood(mood: ScoreMood, cuts: Sequence[int], n: int, t: np.ndarray, fps: int, rng: np.random.Generator) -> np.ndarray:
-    """Pure-NumPy harmonic/envelope synthesis for non-neutral score moods."""
-    if mood == "epic_brass_pad":
-        # Deep D-minor brass fifths/octaves with warm slow swell and cinematic cut hits
+def _score_chunk(
+    mood: ScoreMood,
+    start: int,
+    end: int,
+    total_n: int,
+    cut_samples: list[tuple[int, np.ndarray]],
+) -> np.ndarray:
+    """Render one streaming window [start, end) of shape (end - start, 2) float32 with O(CHUNK_FRAMES) RAM."""
+    m = end - start
+    t = np.arange(start, end, dtype=np.float64) / RATE
+    if mood == "neutral":
+        pad = sum(np.sin(2 * np.pi * f * t + p) * a for f, p, a in ((110, 0, 0.5), (164.81, 1, 0.3), (220, 2, 0.25), (277.18, 3, 0.15)))
+        pad *= 0.10 * (0.8 + 0.2 * np.sin(2 * np.pi * 0.25 * t))
+        wide = 0.02 * np.sin(2 * np.pi * 329.63 * t + np.sin(2 * np.pi * 0.4 * t))
+        left, right = pad + wide, pad - wide
+    elif mood == "epic_brass_pad":
         swell = 0.72 + 0.28 * np.sin(2 * np.pi * 0.18 * t)
         brass = sum(
             (np.sin(2 * np.pi * f * t + p) + 0.35 * np.sin(4 * np.pi * f * t + p) + 0.15 * np.sin(6 * np.pi * f * t)) * a
             for f, p, a in ((73.42, 0.0, 0.42), (110.0, 0.7, 0.30), (146.83, 1.4, 0.28), (174.61, 2.1, 0.20), (220.0, 2.8, 0.16))
         ) * 0.12 * swell
         wide = 0.03 * np.sin(2 * np.pi * 293.66 * t + 0.6 * np.sin(2 * np.pi * 0.3 * t))
-        mix = np.stack([brass + wide, brass - wide])
-        for c in cuts:
-            at = round(c / fps * RATE)
-            s = np.arange(min(RATE, n - at)) / RATE
-            boom = 0.55 * np.sin(2 * np.pi * (40 * s + 14 * (1 - np.exp(-s * 12)))) * np.exp(-s * 3.8)
-            warm = 0.16 * np.sin(2 * np.pi * 146.83 * s) * np.exp(-s * 4.5)
-            mix[:, at:at + len(s)] += (boom + warm) * np.minimum(1, s * 600)
+        left, right = brass + wide, brass - wide
     elif mood == "upbeat_pulse":
-        # Energetic 120 BPM rhythmic chord pulse + crisp 8th-note bass groove
         pulse = 0.45 + 0.55 * (0.5 - 0.5 * np.cos(2 * np.pi * 2.0 * t)) ** 1.4
         chord = sum(
             np.sin(2 * np.pi * f * t + p) * a
@@ -105,110 +111,164 @@ def _score_mood(mood: ScoreMood, cuts: Sequence[int], n: int, t: np.ndarray, fps
         eighth = (0.5 + 0.5 * np.sin(2 * np.pi * 4.0 * t - np.pi / 2)) ** 2
         bass = 0.11 * np.sin(2 * np.pi * 65.41 * t) * eighth
         sparkle = 0.03 * np.sin(2 * np.pi * 523.25 * t) * eighth
-        mix = np.stack([chord + bass + sparkle, chord + bass - sparkle])
-        for c in cuts:
-            at = round(c / fps * RATE)
-            s = np.arange(min(RATE // 2, n - at)) / RATE
-            kick = 0.42 * np.sin(2 * np.pi * (55 * s + 12 * (1 - np.exp(-s * 24)))) * np.exp(-s * 9)
-            snap = 0.10 * rng.standard_normal(len(s)) * np.exp(-s * 55)
-            mix[:, at:at + len(s)] += (kick + snap) * np.minimum(1, s * 1400)
+        left, right = chord + bass + sparkle, chord + bass - sparkle
     elif mood == "airy_acoustic":
-        # Open G-major-9 shimmer with gentle fingerpicked arpeggio plucks
         bed = sum(
             np.sin(2 * np.pi * f * t + p) * a
             for f, p, a in ((98.0, 0.0, 0.36), (146.83, 0.9, 0.30), (220.0, 1.7, 0.24), (246.94, 2.5, 0.18))
         ) * 0.11 * (0.85 + 0.15 * np.sin(2 * np.pi * 0.22 * t))
+        left, right = bed.copy(), bed.copy()
         notes = (196.0, 246.94, 293.66, 369.99, 440.0, 369.99, 293.66, 246.94)
-        step_s = 0.375
-        arp_l = np.zeros(n, dtype=np.float64)
-        arp_r = np.zeros(n, dtype=np.float64)
-        idx = 0
-        pos_s = 0.0
-        while pos_s < n / RATE:
-            at = round(pos_s * RATE)
-            seg_n = min(round(0.45 * RATE), n - at)
-            if seg_n <= 0:
+        step_s, note_len = 0.375, round(0.45 * RATE)
+        first_idx = max(0, int((start / RATE - 0.45) / step_s))
+        idx = first_idx
+        while True:
+            at = round(idx * step_s * RATE)
+            if at >= end or at >= total_n:
                 break
-            s = np.arange(seg_n) / RATE
-            f0 = notes[idx % len(notes)]
-            pluck = (np.sin(2 * np.pi * f0 * s) + 0.28 * np.sin(4 * np.pi * f0 * s) * np.exp(-s * 12)) * np.exp(-s * 6.5) * np.minimum(1, s * 350)
-            pan = 0.65 if idx % 2 == 0 else 0.35
-            arp_l[at:at + seg_n] += 0.11 * pan * pluck
-            arp_r[at:at + seg_n] += 0.11 * (1.0 - pan) * pluck
+            seg_end = min(at + note_len, total_n)
+            ov0, ov1 = max(start, at), min(end, seg_end)
+            if ov1 > ov0:
+                s = np.arange(ov0 - at, ov1 - at, dtype=np.float64) / RATE
+                f0 = notes[idx % len(notes)]
+                pluck = (np.sin(2 * np.pi * f0 * s) + 0.28 * np.sin(4 * np.pi * f0 * s) * np.exp(-s * 12)) * np.exp(-s * 6.5) * np.minimum(1, s * 350)
+                pan = 0.65 if idx % 2 == 0 else 0.35
+                left[ov0 - start:ov1 - start] += 0.11 * pan * pluck
+                right[ov0 - start:ov1 - start] += 0.11 * (1.0 - pan) * pluck
             idx += 1
-            pos_s += step_s
-        mix = np.stack([bed + arp_l, bed + arp_r])
-        for c in cuts:
-            at = round(c / fps * RATE)
-            s = np.arange(min(RATE // 2, n - at)) / RATE
-            chime = 0.10 * np.sin(2 * np.pi * 587.33 * s) * np.exp(-s * 8) * np.minimum(1, s * 500)
-            mix[:, at:at + len(s)] += chime
     else:
-        # playful_pluck: warm bouncy C-major pad + gentle pentatonic plucks + crisp cut hits
         pad = sum(
             np.sin(2 * np.pi * f * t + p) * a
             for f, p, a in ((130.81, 0.0, 0.42), (196.0, 0.8, 0.28), (261.63, 1.6, 0.22), (329.63, 2.4, 0.16))
         ) * 0.12 * (0.85 + 0.15 * np.sin(2 * np.pi * 0.5 * t))
+        left, right = pad.copy(), pad.copy()
         melody = (261.63, 329.63, 392.0, 440.0, 523.25, 440.0, 392.0, 293.66)
-        step_s = 0.5
-        left = pad.copy()
-        right = pad.copy()
-        idx = 0
-        pos_s = 0.0
-        while pos_s < n / RATE:
-            at = round(pos_s * RATE)
-            seg_n = min(round(0.42 * RATE), n - at)
-            if seg_n <= 0:
+        step_s, note_len = 0.5, round(0.42 * RATE)
+        first_idx = max(0, int((start / RATE - 0.42) / step_s))
+        idx = first_idx
+        while True:
+            at = round(idx * step_s * RATE)
+            if at >= end or at >= total_n:
                 break
-            s = np.arange(seg_n) / RATE
-            fm = melody[idx % len(melody)]
-            pluck = (np.sin(2 * np.pi * fm * s) + 0.18 * np.sin(4 * np.pi * fm * s) * np.exp(-s * 14)) * np.exp(-s * 7.5) * np.minimum(1.0, s / 0.025)
-            pan = 0.60 if idx % 2 == 0 else 0.40
-            left[at:at + seg_n] += 0.075 * pan * pluck
-            right[at:at + seg_n] += 0.075 * (1.0 - pan) * pluck
+            seg_end = min(at + note_len, total_n)
+            ov0, ov1 = max(start, at), min(end, seg_end)
+            if ov1 > ov0:
+                s = np.arange(ov0 - at, ov1 - at, dtype=np.float64) / RATE
+                fm = melody[idx % len(melody)]
+                pluck = (np.sin(2 * np.pi * fm * s) + 0.18 * np.sin(4 * np.pi * fm * s) * np.exp(-s * 14)) * np.exp(-s * 7.5) * np.minimum(1.0, s / 0.025)
+                pan = 0.60 if idx % 2 == 0 else 0.40
+                left[ov0 - start:ov1 - start] += 0.075 * pan * pluck
+                right[ov0 - start:ov1 - start] += 0.075 * (1.0 - pan) * pluck
             idx += 1
-            pos_s += step_s
-        mix = np.stack([left, right])
-        for c in cuts:
-            at = round(c / fps * RATE)
-            s = np.arange(min(RATE // 2, n - at)) / RATE
-            pop = 0.48 * np.sin(2 * np.pi * (62 * s + 18 * (1 - np.exp(-s * 22)))) * np.exp(-s * 7)
-            wood = 0.16 * np.sin(2 * np.pi * (380 * s + 140 * (1 - np.exp(-s * 30)))) * np.exp(-s * 14)
-            snap = 0.10 * rng.standard_normal(len(s)) * np.exp(-s * 50)
-            mix[:, at:at + len(s)] += (pop + wood + snap) * np.minimum(1, s * 1400)
-    fade_in = np.minimum(1.0, np.arange(n) / (0.02 * RATE))
-    fade_out = np.minimum(1.0, (n - np.arange(n)) / (0.15 * RATE))
-    return mix * fade_in * fade_out
+
+    for at, hit in cut_samples:
+        ov0, ov1 = max(start, at), min(end, at + len(hit))
+        if ov1 > ov0:
+            seg = hit[ov0 - at:ov1 - at]
+            left[ov0 - start:ov1 - start] += seg
+            right[ov0 - start:ov1 - start] += seg
+
+    idx_arr = np.arange(start, end, dtype=np.float64)
+    env = np.minimum(1.0, (total_n - idx_arr) / (0.15 * RATE))
+    if mood != "neutral":
+        env *= np.minimum(1.0, idx_arr / (0.02 * RATE))
+    out = np.empty((m, 2), dtype=np.float32)
+    out[:, 0] = left * env
+    out[:, 1] = right * env
+    return out
 
 
-def score(cuts: Sequence[int], total: int, fps: int, out, seed: int = 0, mood: ScoreMood = "neutral") -> Path:
-    """Original placeholder score as a stereo WAV: soft chord, pulse and one hit per cut. cuts: first frame of every shot."""
-    if mood not in SCORE_MOODS:
-        raise ValueError(f"unknown score mood {mood!r}; choose {', '.join(SCORE_MOODS)}")
-    n = round(total / fps * RATE)
-    t = np.arange(n) / RATE
-    rng = np.random.default_rng(seed)
-    if mood == "neutral":
-        pad = sum(np.sin(2 * np.pi * f * t + p) * a for f, p, a in ((110, 0, 0.5), (164.81, 1, 0.3), (220, 2, 0.25), (277.18, 3, 0.15)))
-        pad *= 0.10 * (0.8 + 0.2 * np.sin(2 * np.pi * 0.25 * t))
-        wide = 0.02 * np.sin(2 * np.pi * 329.63 * t + np.sin(2 * np.pi * 0.4 * t))
-        mix = np.stack([pad + wide, pad - wide])
-        for c in cuts:
-            at = round(c / fps * RATE)
-            s = np.arange(min(RATE, n - at)) / RATE
+def _build_cut_hits(mood: ScoreMood, cuts: Sequence[int], total_n: int, fps: int, rng: np.random.Generator) -> list[tuple[int, np.ndarray]]:
+    hits: list[tuple[int, np.ndarray]] = []
+    for c in cuts:
+        at = round(c / fps * RATE)
+        if at >= total_n or at < 0:
+            continue
+        if mood == "neutral":
+            s = np.arange(min(RATE, total_n - at), dtype=np.float64) / RATE
             hit = 0.55 * np.sin(2 * np.pi * (48 * s + 6 * (1 - np.exp(-s * 18)))) * np.exp(-s * 5)
             click = 0.12 * rng.standard_normal(len(s)) * np.exp(-s * 45)
             bell = 0.12 * np.sin(2 * np.pi * 880 * s) * np.exp(-s * 7)
-            mix[:, at:at + len(s)] += (hit + click + bell) * np.minimum(1, s * 1500)
-        mix *= np.minimum(1, (n - np.arange(n)) / (0.15 * RATE))
-    else:
-        mix = _score_mood(mood, cuts, n, t, fps, rng)
-    with wave.open(str(out), "wb") as f:
+            wave_hit = (hit + click + bell) * np.minimum(1, s * 1500)
+        elif mood == "epic_brass_pad":
+            s = np.arange(min(RATE, total_n - at), dtype=np.float64) / RATE
+            boom = 0.55 * np.sin(2 * np.pi * (40 * s + 14 * (1 - np.exp(-s * 12)))) * np.exp(-s * 3.8)
+            warm = 0.16 * np.sin(2 * np.pi * 146.83 * s) * np.exp(-s * 4.5)
+            wave_hit = (boom + warm) * np.minimum(1, s * 600)
+        elif mood == "upbeat_pulse":
+            s = np.arange(min(RATE // 2, total_n - at), dtype=np.float64) / RATE
+            kick = 0.42 * np.sin(2 * np.pi * (55 * s + 12 * (1 - np.exp(-s * 24)))) * np.exp(-s * 9)
+            snap = 0.10 * rng.standard_normal(len(s)) * np.exp(-s * 55)
+            wave_hit = (kick + snap) * np.minimum(1, s * 1400)
+        elif mood == "airy_acoustic":
+            s = np.arange(min(RATE // 2, total_n - at), dtype=np.float64) / RATE
+            wave_hit = 0.10 * np.sin(2 * np.pi * 587.33 * s) * np.exp(-s * 8) * np.minimum(1, s * 500)
+        else:
+            s = np.arange(min(RATE // 2, total_n - at), dtype=np.float64) / RATE
+            pop = 0.48 * np.sin(2 * np.pi * (62 * s + 18 * (1 - np.exp(-s * 22)))) * np.exp(-s * 7)
+            wood = 0.16 * np.sin(2 * np.pi * (380 * s + 140 * (1 - np.exp(-s * 30)))) * np.exp(-s * 14)
+            snap = 0.10 * rng.standard_normal(len(s)) * np.exp(-s * 50)
+            wave_hit = (pop + wood + snap) * np.minimum(1, s * 1400)
+        hits.append((at, wave_hit))
+    return hits
+
+
+def score(cuts: Sequence[int], total: int, fps: int, out, seed: int = 0, mood: ScoreMood = "neutral") -> Path:
+    """Original placeholder score as a stereo WAV streamed in 10s chunks: soft chord, pulse and one hit per cut."""
+    if mood not in SCORE_MOODS:
+        raise ValueError(f"unknown score mood {mood!r}; choose {', '.join(SCORE_MOODS)}")
+    n = round(total / fps * RATE)
+    rng = np.random.default_rng(seed)
+    cut_hits = _build_cut_hits(mood, cuts, n, fps, rng)
+    out_p = Path(out)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(out_p), "wb") as f:
         f.setnchannels(2)
         f.setsampwidth(2)
         f.setframerate(RATE)
-        f.writeframes((np.clip(mix.T, -1, 1) * 32767).astype("<i2").tobytes())
-    return Path(out)
+        for pos in range(0, n, CHUNK_FRAMES):
+            chunk = _score_chunk(mood, pos, min(pos + CHUNK_FRAMES, n), n, cut_hits)
+            f.writeframes((np.clip(chunk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+    return out_p
+
+
+def _stream_stereo_wav_chunks(path: Path | None, total_n: int):
+    """Yield stereo float32 chunks of length <= CHUNK_FRAMES totaling exact total_n frames from a WAV or FFmpeg input."""
+    if path is None:
+        for pos in range(0, total_n, CHUNK_FRAMES):
+            yield pos, np.zeros((min(CHUNK_FRAMES, total_n - pos), 2), dtype=np.float32)
+        return
+    p = Path(path)
+    if p.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(p), "rb") as w:
+                if w.getframerate() == RATE and w.getsampwidth() == 2 and w.getnchannels() in (1, 2):
+                    ch = w.getnchannels()
+                    for pos in range(0, total_n, CHUNK_FRAMES):
+                        want = min(CHUNK_FRAMES, total_n - pos)
+                        raw = w.readframes(want)
+                        buf = np.zeros((want, 2), dtype=np.float32)
+                        if raw:
+                            x = np.frombuffer(raw, "<i2").reshape(-1, ch).astype(np.float32) / 32768.0
+                            got = len(x)
+                            if ch == 1:
+                                buf[:got, 0] = x[:, 0]
+                                buf[:got, 1] = x[:, 0]
+                            else:
+                                buf[:got] = x
+                        yield pos, buf
+                    return
+        except (wave.Error, EOFError):
+            pass
+    # Fallback for non-48kHz/non-PCM WAV inputs via decoded stereo float32 buffer sliced into windows
+    src = _load_stereo_f32(p)
+    for pos in range(0, total_n, CHUNK_FRAMES):
+        want = min(CHUNK_FRAMES, total_n - pos)
+        buf = np.zeros((want, 2), dtype=np.float32)
+        if pos < len(src):
+            take = min(want, len(src) - pos)
+            buf[:take] = src[pos:pos + take]
+        yield pos, buf
 
 
 def mix_foley(
@@ -220,22 +280,14 @@ def mix_foley(
     fps: int = 24,
     foley_out: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Synthesize (via sfx_synth) or load declared Foley stems, clamp gain below audio_realism_gate ceilings, and mix into bed_wav."""
+    """Synthesize (via sfx_synth) or load declared Foley stems, clamp gain below audio_realism_gate ceilings, and stream-mix into bed_wav."""
     if total_s <= 0:
         raise ValueError("total_s must be positive")
     if fps <= 0:
         raise ValueError("fps must be positive")
     n = max(1, round(total_s * RATE))
-    if bed_wav is not None:
-        src_bed = _load_stereo_f32(Path(bed_wav))
-        bed = np.zeros((n, 2), dtype=np.float32)
-        take = min(len(src_bed), n)
-        bed[:take] = src_bed[:take]
-    else:
-        bed = np.zeros((n, 2), dtype=np.float32)
-
-    foley_track = np.zeros((n, 2), dtype=np.float32)
     cue_meta: list[dict[str, Any]] = []
+    placed: list[tuple[int, np.ndarray]] = []
     for raw_cue in cues:
         cue = raw_cue if isinstance(raw_cue, ShotFoley) else ShotFoley.model_validate(raw_cue)
         material = resolve_material(cue.material) if cue.material else (KIND_MATERIAL[cue.kind] if cue.kind else "crisp_contact")
@@ -276,9 +328,7 @@ def mix_foley(
         gate = check_foley(material, samples=samples, sr=RATE, source_name=src_name)
         at = round(cue.at_s * RATE)
         if 0 <= at < n and len(samples) > 0:
-            take = min(len(samples), n - at)
-            foley_track[at:at + take, 0] += samples[:take]
-            foley_track[at:at + take, 1] += samples[:take]
+            placed.append((at, samples[:min(len(samples), n - at)].astype(np.float32, copy=False)))
 
         cue_meta.append({
             "kind": cue.kind,
@@ -291,8 +341,39 @@ def mix_foley(
             "realism_gate": gate,
         })
 
-    out_path = _write_stereo_wav(Path(out_wav), bed + foley_track)
-    foley_stem_path = _write_stereo_wav(Path(foley_out), foley_track) if foley_out is not None else None
+    out_path = Path(out_wav)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    foley_stem_path = Path(foley_out) if foley_out is not None else None
+    if foley_stem_path is not None:
+        foley_stem_path.parent.mkdir(parents=True, exist_ok=True)
+
+    bed_path = Path(bed_wav) if bed_wav is not None else None
+    wf_foley = wave.open(str(foley_stem_path), "wb") if foley_stem_path is not None else None
+    try:
+        if wf_foley is not None:
+            wf_foley.setnchannels(2)
+            wf_foley.setsampwidth(2)
+            wf_foley.setframerate(RATE)
+        with wave.open(str(out_path), "wb") as wf_out:
+            wf_out.setnchannels(2)
+            wf_out.setsampwidth(2)
+            wf_out.setframerate(RATE)
+            for pos, bed_chunk in _stream_stereo_wav_chunks(bed_path, n):
+                end = pos + len(bed_chunk)
+                f_chunk = np.zeros_like(bed_chunk)
+                for at, samps in placed:
+                    ov0, ov1 = max(pos, at), min(end, at + len(samps))
+                    if ov1 > ov0:
+                        seg = samps[ov0 - at:ov1 - at]
+                        f_chunk[ov0 - pos:ov1 - pos, 0] += seg
+                        f_chunk[ov0 - pos:ov1 - pos, 1] += seg
+                if wf_foley is not None:
+                    wf_foley.writeframes((np.clip(f_chunk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+                wf_out.writeframes((np.clip(bed_chunk + f_chunk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+    finally:
+        if wf_foley is not None:
+            wf_foley.close()
+
     return {
         "out": str(out_path),
         "foley_stem": str(foley_stem_path) if foley_stem_path else None,
@@ -312,7 +393,7 @@ def prepare_bed(
     fade_out_s: float = 0.6,
     seamless_loop: bool = False,
 ) -> Path:
-    """Prepare a BGM bed of exact duration total_s with 40ms loop crossfade and smooth fade-out (0.6s normal, 40ms de-click for seamless_loop)."""
+    """Prepare a BGM bed of exact duration total_s streamed in 10s chunks with 40ms loop crossfade and smooth fade-out."""
     src_path = Path(source_wav)
     if not src_path.is_file():
         raise FileNotFoundError(f"missing audio bed {src_path.name}")
@@ -321,45 +402,95 @@ def prepare_bed(
     if fade_out_s < 0:
         raise ValueError("fade_out_s must be non-negative")
 
+    target_n = max(1, round(total_s * RATE))
+    xfade_n = round(0.040 * RATE)  # 40ms crossfade / de-click window
+    eff_fade_s = 0.040 if seamless_loop else float(fade_out_s)
+    fade_n = min(round(eff_fade_s * RATE), target_n)
+    declick_in = min(xfade_n, target_n // 2) if seamless_loop else 0
+
+    def _apply_fades(chunk: np.ndarray, pos: int) -> None:
+        end = pos + len(chunk)
+        if declick_in > 1 and pos < declick_in:
+            ov1 = min(end, declick_in)
+            u = np.arange(pos, ov1, dtype=np.float32) / float(declick_in - 1)
+            chunk[:ov1 - pos] *= (0.5 * (1.0 - np.cos(np.pi * u)))[:, None]
+        fade_start = target_n - fade_n
+        if fade_n > 1 and end > fade_start:
+            ov0 = max(pos, fade_start)
+            u = np.arange(ov0 - fade_start, end - fade_start, dtype=np.float32) / float(fade_n - 1)
+            chunk[ov0 - pos:end - pos] *= (0.5 * (1.0 + np.cos(np.pi * u)))[:, None]
+
+    out_path = Path(out_wav)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Fast streaming path when looping is not needed and source is 48kHz 16-bit WAV
+    if not loop and src_path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(src_path), "rb") as w:
+                if w.getframerate() == RATE and w.getsampwidth() == 2 and w.getnchannels() in (1, 2) and w.getnframes() > 0:
+                    with wave.open(str(out_path), "wb") as wf:
+                        wf.setnchannels(2)
+                        wf.setsampwidth(2)
+                        wf.setframerate(RATE)
+                        for pos, chunk in _stream_stereo_wav_chunks(src_path, target_n):
+                            _apply_fades(chunk, pos)
+                            wf.writeframes((np.clip(chunk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+                    return out_path
+        except (wave.Error, EOFError):
+            pass
+
     src = _load_stereo_f32(src_path)
     src_n = len(src)
     if src_n == 0:
         raise ValueError("audio bed is empty")
-    target_n = max(1, round(total_s * RATE))
-    xfade_n = round(0.040 * RATE)  # 40ms crossfade / de-click window
-
-    if loop and src_n < target_n:
-        xf = min(xfade_n, src_n // 3)
-        if xf > 0:
-            u = np.linspace(0.0, 1.0, xf, dtype=np.float32)
-            w_in = (0.5 * (1.0 - np.cos(np.pi * u)))[:, None]
-            w_out = 1.0 - w_in
-            buf = src.copy()
-            while len(buf) < target_n:
-                overlap = buf[-xf:] * w_out + src[:xf] * w_in
-                buf = np.concatenate([buf[:-xf], overlap, src[xf:]], axis=0)
-            out = buf[:target_n].copy()
-        else:
-            reps = (target_n + src_n - 1) // src_n
-            out = np.tile(src, (reps, 1))[:target_n].copy()
-    elif src_n >= target_n:
-        out = src[:target_n].copy()
+    xf = min(xfade_n, src_n // 3) if (loop and src_n < target_n) else 0
+    stride = src_n - xf if xf > 0 else src_n
+    if xf > 0:
+        u_xf = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+        w_in = (0.5 * (1.0 - np.cos(np.pi * u_xf)))[:, None]
+        w_out = 1.0 - w_in
+        overlap_seg = src[-xf:] * w_out + src[:xf] * w_in
     else:
-        out = np.zeros((target_n, 2), dtype=np.float32)
-        out[:src_n] = src
+        overlap_seg = None
 
-    eff_fade_s = 0.040 if seamless_loop else float(fade_out_s)
-    fade_n = min(round(eff_fade_s * RATE), target_n)
-    if fade_n > 1:
-        ramp_out = (0.5 * (1.0 + np.cos(np.pi * np.linspace(0.0, 1.0, fade_n, dtype=np.float32))))[:, None]
-        out[-fade_n:] *= ramp_out
-    if seamless_loop:
-        declick_in = min(xfade_n, target_n // 2)
-        if declick_in > 1:
-            ramp_in = (0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, declick_in, dtype=np.float32))))[:, None]
-            out[:declick_in] *= ramp_in
-
-    return _write_stereo_wav(Path(out_wav), out)
+    with wave.open(str(out_path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(RATE)
+        for pos in range(0, target_n, CHUNK_FRAMES):
+            want = min(CHUNK_FRAMES, target_n - pos)
+            chunk = np.zeros((want, 2), dtype=np.float32)
+            if not loop:
+                if pos < src_n:
+                    take = min(want, src_n - pos)
+                    chunk[:take] = src[pos:pos + take]
+            elif overlap_seg is not None:
+                cur, written = pos, 0
+                while written < want:
+                    if cur < stride:
+                        take = min(want - written, stride - cur)
+                        chunk[written:written + take] = src[cur:cur + take]
+                    else:
+                        cyc = (cur - stride) % stride
+                        if cyc < xf:
+                            take = min(want - written, xf - cyc)
+                            chunk[written:written + take] = overlap_seg[cyc:cyc + take]
+                        else:
+                            take = min(want - written, stride - cyc)
+                            chunk[written:written + take] = src[cyc:cyc + take]
+                    cur += take
+                    written += take
+            else:
+                cur, written = pos, 0
+                while written < want:
+                    cyc = cur % src_n
+                    take = min(want - written, src_n - cyc)
+                    chunk[written:written + take] = src[cyc:cyc + take]
+                    cur += take
+                    written += take
+            _apply_fades(chunk, pos)
+            wf.writeframes((np.clip(chunk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+    return out_path
 
 
 def _level(x: np.ndarray, rate: int) -> tuple[float, np.ndarray]:

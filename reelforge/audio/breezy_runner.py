@@ -8,6 +8,7 @@ It loads BreezyVoice once and answers until its input ends: one JSON object per 
 The steps follow the example of https://huggingface.co/gnehs/BreezyVoice-ONNX (Apache-2.0), rewritten for numpy and the CPU.
 """
 import base64
+import gc
 import json
 import os
 import re
@@ -104,7 +105,7 @@ class Tokenizer:
 
 
 class Breezy:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, *, low_memory: bool | None = None):
         import onnxruntime as ort
         ort.set_default_logger_severity(3)
         options = ort.SessionOptions()
@@ -112,16 +113,31 @@ class Breezy:
         # measured: with the defaults one step of the language model takes 8 times as long on a busy machine
         options.intra_op_num_threads = min(4, os.cpu_count() or 1)
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        self._ort = ort
+        self._options = options
+        if low_memory is None:
+            low_memory = os.environ.get("REELFORGE_MEMORY_PROFILE", "").strip().lower() == "low"
+        self.low_memory = bool(low_memory)
 
-        def session(name):
-            return ort.InferenceSession(str(folder / f"{name}.onnx"), options, providers=["CPUExecutionProvider"])
         self.value = ort.OrtValue.ortvalue_from_numpy
         self.folder, self.tokenizer = folder, Tokenizer(folder / "tokenizer")
-        self.speech = np.fromfile(folder / "speech_embedding.f16", "<f2").reshape(-1, WIDTH)
+        # Memory-map the embedding table so Tier 0 3 GB laptops never copy the whole table into RSS
+        self.speech = np.memmap(folder / "speech_embedding.f16", dtype="<f2", mode="r").reshape(-1, WIDTH)
         self.marks = np.fromfile(folder / "sos_task.f32", "<f4").reshape(2, WIDTH)  # start, task
-        self.text, self.lm, self.encoder, self.estimator, self.vocoder = map(session, ("text_encoder", "llm_step", "flow_encoder", "flow_estimator", "hift"))
         self.names = [f"{kind}_{i}" for i in range(LAYERS) for kind in ("past_key", "past_value")]
         self.voices: dict[str, dict] = {}
+        self.text = self.lm = self.encoder = self.estimator = self.vocoder = None
+        if not self.low_memory:
+            self.text, self.lm, self.encoder, self.estimator, self.vocoder = map(
+                self._session, ("text_encoder", "llm_step", "flow_encoder", "flow_estimator", "hift")
+            )
+
+    def _session(self, name: str):
+        return self._ort.InferenceSession(str(self.folder / f"{name}.onnx"), self._options, providers=["CPUExecutionProvider"])
+
+    def _release_sessions(self) -> None:
+        self.text = self.lm = self.encoder = self.estimator = self.vocoder = None
+        gc.collect()
 
     def voice(self, name: str) -> dict:
         if name not in self.voices:
@@ -192,12 +208,128 @@ class Breezy:
         return self.vocoder.run(["wav"], given)[0].reshape(-1)
 
     def speak(self, text: str, voice: str, speed: float) -> np.ndarray:
-        v, out = self.voice(voice), []
-        for p in parts(readable(text)):
-            out += [self.part(p, v, speed, zlib.crc32(f"{voice}\0{p}".encode())), np.zeros(round(GAP_S * RATE / speed), np.float32)]
-        if not out:
+        v = self.voice(voice)
+        clauses = parts(readable(text))
+        if not clauses:
             raise ValueError("the text has nothing to say")
+        if self.low_memory:
+            return self._speak_staged(clauses, v, voice, speed)
+        out = []
+        for p in clauses:
+            out += [self.part(p, v, speed, zlib.crc32(f"{voice}\0{p}".encode())), np.zeros(round(GAP_S * RATE / speed), np.float32)]
         return np.concatenate(out[:-1])
+
+    def _speak_staged(self, clauses: list[str], v: dict, voice: str, speed: float) -> np.ndarray:
+        """Tier 0 stage-batched pipeline: loads and releases each of the 5 ONNX sessions once per utterance."""
+        seeds = [zlib.crc32(f"{voice}\0{p}".encode()) for p in clauses]
+        targets = [self.tokenizer.encode(p) for p in clauses]
+
+        # Stage 1: text_encoder
+        self.text = self._session("text_encoder")
+        try:
+            embs = [
+                self.text.run(["text_emb"], {"text": np.array([[*v["prompt_text"], *tgt]], np.int64)})[0].reshape(-1, WIDTH)
+                for tgt in targets
+            ]
+        finally:
+            self._release_sessions()
+
+        # Stage 2: llm_step
+        self.lm = self._session("llm_step")
+        try:
+            all_tokens: list[list[int]] = []
+            rngs: list[np.random.Generator] = []
+            wanted = ["logp", *(n.replace("past", "present") for n in self.names)]
+            for p, tgt, emb, seed in zip(clauses, targets, embs, seeds):
+                toks: list[int] | None = None
+                used_rng: np.random.Generator | None = None
+                for n in range(TRIES):
+                    rng = np.random.default_rng([seed, n])
+                    x = np.concatenate([self.marks[:1], np.array(v["llm_spk"], np.float32)[None], emb, self.marks[1:], self.speech[v["prompt_speech_token"]]])
+                    x, past, out_tok = x.astype(np.float16)[None], [self.value(np.zeros((1, 16, 0, 64), np.float16))] * len(self.names), []
+                    for i in range(len(tgt) * 30):
+                        logp, *past = self.lm.run_with_ort_values(wanted, {"xs": self.value(x), **dict(zip(self.names, past))})
+                        logp = logp.numpy().reshape(-1).astype(np.float64)
+                        if i < len(tgt) * 3:
+                            logp[END] = -np.inf
+                        best = np.argpartition(logp, -TOP_K)[-TOP_K:]
+                        prob = np.exp(logp[best] - logp[best].max())
+                        token = int(rng.choice(best, p=prob / prob.sum()))
+                        if token == END:
+                            toks, used_rng = out_tok, rng
+                            break
+                        out_tok.append(token)
+                        x = self.speech[token][None, None]
+                    if toks:
+                        break
+                if not toks or used_rng is None:
+                    raise ValueError(f"the model did not finish this text: {p[:40]}")
+                all_tokens.append(toks)
+                rngs.append(used_rng)
+        finally:
+            self._release_sessions()
+
+        # Stage 3: flow_encoder
+        self.encoder = self._session("flow_encoder")
+        try:
+            start = v["prompt_frames"]
+            flow_inputs: list[tuple[int, np.ndarray, np.ndarray]] = []
+            for toks in all_tokens:
+                total = start + len(toks) * RATE // (50 * HOP)
+                given = {
+                    "token": np.array([[*v["prompt_speech_token"], *toks]], np.int64),
+                    "embedding": np.array([v["embedding"]], np.float32),
+                    "frame_ref": np.zeros(total, np.float32),
+                }
+                mu, spks = self.encoder.run(["mu", "spks"], given)
+                flow_inputs.append((total, mu, spks))
+        finally:
+            self._release_sessions()
+
+        # Stage 4: flow_estimator
+        self.estimator = self._session("flow_estimator")
+        try:
+            mels: list[np.ndarray] = []
+            times = 1 - np.cos(np.linspace(0, 1, STEPS + 1) * np.pi / 2)
+            for (total, mu, spks), rng in zip(flow_inputs, rngs):
+                none = np.zeros((1, MEL, total), np.float32)
+                cond = none.copy()
+                cond[0, :, :start] = v["feat"]
+                fixed = {
+                    "mask": np.ones((2, 1, total), np.float32),
+                    "mu": np.concatenate([mu.reshape(1, MEL, total), none]),
+                    "spks": np.concatenate([spks.reshape(1, MEL), np.zeros((1, MEL), np.float32)]),
+                    "cond": np.concatenate([cond, none]),
+                }
+                x = rng.standard_normal((1, MEL, total), np.float32)
+                for a, b in zip(times, times[1:]):
+                    d = self.estimator.run(["dphi"], {"x": np.concatenate([x, x]), "t": np.array([a, a], np.float32), **fixed})[0]
+                    x += np.float32(b - a) * ((1 + GUIDANCE) * d[:1] - GUIDANCE * d[1:])
+                mel = x[0, :, start:]
+                if speed != 1:
+                    at = np.linspace(0, mel.shape[1] - 1, max(2, round(mel.shape[1] / speed)))
+                    mel = np.stack([np.interp(at, np.arange(mel.shape[1]), row) for row in mel]).astype(np.float32)
+                mels.append(mel)
+        finally:
+            self._release_sessions()
+
+        # Stage 5: hift vocoder
+        self.vocoder = self._session("hift")
+        try:
+            gap = np.zeros(round(GAP_S * RATE / speed), np.float32)
+            chunks: list[np.ndarray] = []
+            for idx, (mel, rng) in enumerate(zip(mels, rngs)):
+                given = {
+                    "mel": mel[None],
+                    "phase": rng.uniform(-np.pi, np.pi, (1, 9, 1)).astype(np.float32),
+                    "noise": rng.standard_normal((1, 1, HOP * mel.shape[1]), np.float32),
+                }
+                chunks.append(self.vocoder.run(["wav"], given)[0].reshape(-1))
+                if idx + 1 < len(mels):
+                    chunks.append(gap)
+            return np.concatenate(chunks)
+        finally:
+            self._release_sessions()
 
 
 def main() -> None:

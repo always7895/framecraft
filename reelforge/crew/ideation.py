@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Literal
@@ -227,23 +228,48 @@ def _director_plan(
     }
 
 
+_CJK_RX = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _is_cjk(text: str) -> bool:
+    return bool(_CJK_RX.search(text))
+
+
 def _hook_strategist(topic: str, track: TrackName, suite_name: str) -> dict[str, Any]:
-    short = " ".join(topic.strip().split()[:6])
-    axes = {
-        "opening_text": [
-            f"Why {short} shifts fast",
-            f"Look closer at {short}",
-            f"One detail behind {short}",
-        ],
-        "visual_angle": [
-            f"Macro detail of {short}",
-            f"Side cross-section of {short}",
-        ],
-        "motion_trigger": [
-            "Immediate directional motion on frame 1",
-            "Rapid focal pull across foreground texture",
-        ],
-    }
+    cjk = _is_cjk(topic)
+    short = topic.strip()[:16] if cjk else " ".join(topic.strip().split()[:6])
+    if cjk:
+        axes = {
+            "opening_text": [
+                f"為何關鍵在{short}",
+                f"看清細節：{short}",
+                f"{short}背後的核心機制",
+            ],
+            "visual_angle": [
+                f"{short}微距結構特寫",
+                f"{short}剖面動態視角",
+            ],
+            "motion_trigger": [
+                "首幀即刻推進物理動態",
+                "焦點快速切換前景材質紋理",
+            ],
+        }
+    else:
+        axes = {
+            "opening_text": [
+                f"Why {short} shifts fast",
+                f"Look closer at {short}",
+                f"One detail behind {short}",
+            ],
+            "visual_angle": [
+                f"Macro detail of {short}",
+                f"Side cross-section of {short}",
+            ],
+            "motion_trigger": [
+                "Immediate directional motion on frame 1",
+                "Rapid focal pull across foreground texture",
+            ],
+        }
     matrix = hook_matrix(axes, load_suite(suite_name))
     # Strict 1-axis A/B hook pair for Brief.hooks (length == 2)
     return {
@@ -256,7 +282,8 @@ def _hook_strategist(topic: str, track: TrackName, suite_name: str) -> dict[str,
 
 
 def _screenwriter(topic: str, director: dict[str, Any], hooks: dict[str, Any], *, use_llm: bool = False) -> dict[str, Any]:
-    short = " ".join(topic.strip().split()[:8])
+    cjk = _is_cjk(topic)
+    short = topic.strip()[:18] if cjk else " ".join(topic.strip().split()[:8])
     suite = load_suite(director["suite"])
     llm_route = ""
     drafted_beats: list[tuple[str, str]] | None = None
@@ -275,15 +302,22 @@ def _screenwriter(topic: str, director: dict[str, Any], hooks: dict[str, Any], *
     for idx, b in enumerate(director["beats"]):
         if drafted_beats and idx < len(drafted_beats):
             pic, cause = drafted_beats[idx]
+        elif cjk:
+            pic = f"{short}的實景分鏡畫面，清晰呈現主體結構與光影層次"
+            cause = f"鏡頭穩定推進並帶動{short}的自然物理運動"
         else:
             role_txt = b["role"].replace("_", " ")
             pic = f"{role_txt.title()} view of {short} highlighting {b['subject'].replace('_', ' ')}"
             cause = f"Steady camera drift and natural physical motion across {b['subject'].replace('_', ' ')}"
         # Strip any accidental filler or compliance issues via lint_prompt
         if lint_prompt(pic, cause=cause)["fails"] or suite.errors(pic):
-            pic = f"Clean documentary frame of {short} focusing on {b['subject'].replace('_', ' ')}"
-            cause = f"Continuous physical movement across {b['subject'].replace('_', ' ')}"
-        card = hooks["ab_cards"][0] if idx == 0 else b["role"].replace("_", " ").title()
+            if cjk:
+                pic = f"{short}的清晰實景鏡頭，聚焦主體物理細節"
+                cause = f"畫面呈現{short}連續自然位移與光影變化"
+            else:
+                pic = f"Clean documentary frame of {short} focusing on {b['subject'].replace('_', ' ')}"
+                cause = f"Continuous physical movement across {b['subject'].replace('_', ' ')}"
+        card = hooks["ab_cards"][0] if idx == 0 else (f"步驟 {idx + 1}：{short[:8]}" if cjk else b["role"].replace("_", " ").title())
         lines.append({"index": idx, "picture": pic, "cause": cause, "card": card})
     return {"role": "Screenwriter", "llm_route": llm_route or "offline_rules", "lines": lines}
 
@@ -304,11 +338,12 @@ def _shot_producer(
         # Hooks (idx == 0) open the film so they cannot use cross-shot transitions; body shots (idx > 0) preserve all valid transitions
         use_trans = trans != "cut" and idx > 0
         if style_pack is not None:
+            shot_engine = "canvas2d" if style_pack.ai_upgrade == "never" else "auto"
             shot: dict[str, Any] = {
                 "picture": line["picture"],
                 "cause": line["cause"],
                 "seconds": beat["seconds"],
-                "engine": "canvas2d",
+                "engine": shot_engine,
                 "camera": style_pack.camera,
                 "cadence": style_pack.cadence,
                 "card": card_text,
@@ -335,7 +370,7 @@ def _shot_producer(
     hook_b = make_brief_shot(0, beats[0], lines[0], hooks["ab_cards"][1])
     body = [make_brief_shot(i, b, l, l["card"]) for i, (b, l) in enumerate(zip(beats[1:], lines[1:]), 1)]
 
-    slug = "".join(c if c.isalnum() else "-" for c in director["topic"].lower()).strip("-")[:24] or "studio"
+    slug = "".join(c if (c.isascii() and c.isalnum()) else "-" for c in director["topic"].lower()).strip("-")[:24] or "studio"
     seed_key = f"{director['topic']}:{director['track']}:{director['format']}:{style_pack.id if style_pack else ''}:{director['aspect']}"
     h8 = hashlib.sha256(seed_key.encode()).hexdigest()[:6]
     brief_dict: dict[str, Any] = {

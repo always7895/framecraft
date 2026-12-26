@@ -217,6 +217,9 @@ class Timer:
     def __init__(self, vo: Voiceover):
         self.vo, self.asr = vo, FasterWhisperAligner(vo.asr_model)
 
+    def close(self) -> None:
+        self.asr.close()
+
     def words(self, s: Segment, wav: Path) -> tuple[list[Word], str, str]:
         """(words, timing source, why the times are only estimated)"""
         why = "asked for"

@@ -13,6 +13,7 @@ import sys
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
 
+from reelforge import memory
 from reelforge.backends.registry import ready
 from reelforge.backends.threejs_fx import SafeArea
 
@@ -20,6 +21,7 @@ HonestyTier = Literal["native_cpu", "asset_driven_cpu", "animatic_preview"]
 LetterboxMode = Literal["none", "2.39:1", "1.85:1"]
 CameraMode = Literal["moving", "locked", "2d_plate"]
 Cadence = Literal[1, 2, 3]
+AIUpgradePolicy = Literal["never", "auto_i2v", "hybrid_3d"]
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,8 @@ class StylePack:
     transitions: tuple[str, ...]
     suite: str
     gpu_upgrade_note: str
+    ai_upgrade: AIUpgradePolicy = "auto_i2v"
+    preview_fallback: str = "canvas2d"
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -113,6 +117,7 @@ STYLE_PACKS: dict[str, StylePack] = {
         transitions=("slide", "slide_cover", "whip"),
         suite="tech_explainer",
         gpu_upgrade_note="Native deterministic CPU rendering via canvas2d or manim; no GPU required.",
+        ai_upgrade="never",
     ),
     "cgi_3d": StylePack(
         id="cgi_3d",
@@ -134,6 +139,7 @@ STYLE_PACKS: dict[str, StylePack] = {
         transitions=("zoom", "match_zoom", "dissolve"),
         suite="tech_explainer",
         gpu_upgrade_note="Uses Three.js (SwiftShader CPU) or Blender natively when installed; falls back to canvas2d flat_infographic otherwise.",
+        ai_upgrade="hybrid_3d",
     ),
     "anime_cel": StylePack(
         id="anime_cel",
@@ -176,6 +182,7 @@ STYLE_PACKS: dict[str, StylePack] = {
         transitions=("slide", "dissolve"),
         suite="tech_explainer",
         gpu_upgrade_note="Native deterministic CPU stick-figure and whiteboard animation; no GPU required.",
+        ai_upgrade="never",
     ),
     "fresh_pastel": StylePack(
         id="fresh_pastel",
@@ -230,10 +237,10 @@ STYLE_ALIASES: dict[str, str] = {
 
 
 def _resolve_pack(pack: StylePack) -> StylePack:
-    """Resolve runtime engine availability for cgi_3d (Three.js/Blender native_cpu vs canvas2d fallback)."""
+    """Resolve runtime engine availability for cgi_3d (downgrading Three.js to canvas2d on low-memory Tier 0)."""
     if pack.id != "cgi_3d":
         return pack
-    if ready("threejs") is True:
+    if not memory.low() and ready("threejs") is True:
         return replace(pack, default_engine="threejs", honesty_tier="native_cpu")
     if ready("blender_local") is True:
         return replace(pack, default_engine="blender_local", honesty_tier="native_cpu")

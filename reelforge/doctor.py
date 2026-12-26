@@ -240,13 +240,55 @@ def tokens() -> list[dict]:
     return out
 
 
+def hardware_profile() -> list[dict]:
+    """Report detected hardware tier and VRAM/RAM profile (offline, zero GPU allocation)."""
+    from reelforge import profile
+    p = profile.detect(probe_services=False)
+    gpu_name = (p.get("gpu") or {}).get("name") or "none"
+    return [row(
+        "hardware profile",
+        "ok",
+        f"tier={p['local_tier']} effective_local={p['effective_local_tier']} ram_gib={p['ram_gib']} gpu={gpu_name}",
+    )]
+
+
+def providers_check() -> list[dict]:
+    """Report privacy-safe capability summary of providers.yaml and built-in cloud/web platform readiness (zero URLs or keys)."""
+    from reelforge.providers import capabilities_summary
+    s = capabilities_summary()
+    if s["errors"]:
+        return [row("providers registry", "error", "; ".join(s["errors"]), "fix providers.yaml (never store plaintext secrets; use api_key_env)")]
+    ready_known = s["ready_known_platforms"]
+    out = [
+        row(
+            "cloud catalog",
+            "ok" if ready_known else "info",
+            f"{len(ready_known)}/{s['known_platform_count']} built-in cloud/web platforms have API keys set"
+            + (f": {', '.join(ready_known[:8])}" if ready_known else ""),
+        )
+    ]
+    if not s["configured"]:
+        out.append(row("providers registry", "info", "optional, skipped: providers.yaml not present"))
+        return out
+    for p in s["providers"]:
+        state = "info" if p["blocked_by_local_gpu_lock"] or not p["enabled"] else "ok"
+        detail = f"category={p['category']} host={p['host_class']} accel={p['accelerator']} commercial={p['commercial_class']} key_set={p['api_key_env_set']}"
+        if p["blocked_by_local_gpu_lock"]:
+            detail += " (blocked by --no-local-gpu)"
+        out.append(row(f"provider {p['id']}", state, detail))
+    return out
+
+
 def report(comfy_url: str | None = None) -> dict:
     rows = [row("python", "ok" if sys.version_info >= (3, 11) else "error", f"{platform.python_version()} on {platform.system()} {platform.machine()}"),
             row("memory", "ok", f"profile {memory.describe()}"),
             *local_gpu_lock(),
             *conflicts(installed()), *dependencies()]
-    for check, args in ((media_tools, ()), (hardware_encoders, ()), (fonts, ()), (faces, ()), (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)),
-                        (keys, ()), (plugin_list, ()), (tokens, ())):
+    for check, args in (
+        (hardware_profile, ()), (media_tools, ()), (hardware_encoders, ()), (fonts, ()), (faces, ()),
+        (extras, ()), (voice, ()), (chromium, ()), (comfyui, (comfy_url,)),
+        (keys, ()), (providers_check, ()), (plugin_list, ()), (tokens, ()),
+    ):
         try:
             rows += check(*args)
         except Exception as e:  # a check that needs a broken package must not hide the others

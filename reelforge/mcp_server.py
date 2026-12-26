@@ -20,7 +20,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -59,6 +59,10 @@ class PlanArgs(Strict):
     brief: str | None = Field(default=None, description="Path of an existing brief.json to check")
     template: str | None = Field(default=None, min_length=1, description="Title to put on the sample storyboard, as a start for a new brief")
     style: str | None = Field(default=None, min_length=1, description="Optional StylePack id or alias when starting from a template")
+    target_lane: Literal["auto", "colab_free_batch", "cloud_worker", "local_cpu"] = Field(
+        default="auto",
+        description="Optional offline planning lane (colab_free_batch writes a colab_batch_manifest.json preflight without network access)",
+    )
 
     @model_validator(mode="after")
     def _one(self):
@@ -186,8 +190,13 @@ class Workspace:
         return sorted(self.rel(p) for p in folder.rglob("*") if p.is_file())
 
     def doctor(self, a: DoctorArgs) -> dict:
+        from reelforge import profile
         from reelforge.doctor import report
-        return report()
+        from reelforge.providers import capabilities_summary
+        rep = report()
+        rep["hardware_profile"] = profile.detect()
+        rep["providers"] = capabilities_summary()
+        return rep
 
     def plan(self, a: PlanArgs) -> dict:
         from reelforge.backends.base import BackendError
@@ -222,7 +231,21 @@ class Workspace:
             if r["status"] != "PASS":
                 break
         ok = stages[-1]["status"] == "PASS"
-        return {"status": "HOLD" if ok else "FAIL", "stages": stages, "files": self.files(out),
+        if ok and a.target_lane == "colab_free_batch":
+            batch_jobs = [
+                {"shot_id": sid, "engine": eng, "frames": plan.need(sid), "width": brief.width, "height": brief.height}
+                for sid, eng in plan.engine.items()
+                if eng != "source"
+            ]
+            atomic_write_json(out / "colab_batch_manifest.json", {
+                "schema_version": 1,
+                "brief_id": brief.id,
+                "target_lane": "colab_free_batch",
+                "status": "HOLD",
+                "tos_mode": "offline_batch_no_tunnel",
+                "jobs": batch_jobs,
+            })
+        return {"status": "HOLD" if ok else "FAIL", "target_lane": a.target_lane, "stages": stages, "files": self.files(out),
                 "note": "A plan, not a film. " + ("The storyboard is sample material under your title; write your own shots in brief.json. " if a.template else "")
                 + "Render it with reelforge autopilot BRIEF.json in a terminal."}
 
@@ -236,7 +259,7 @@ class Workspace:
             return {"status": r["status"], "error_code": r["error_code"], "stages": [{k: s[k] for k in ("name", "status", "detail")} for s in r["stages"]],
                     "film": self.rel(out / "film_A.mp4"), "files": self.files(out)}
         tl = self.load(Timeline, a.timeline)
-        for p in dict.fromkeys((*(c.source for c in tl.cuts), *((tl.audio,) if tl.audio else ()))):
+        for p in dict.fromkeys((*(c.source for c in tl.cuts), *(c.matte for c in tl.cuts if c.matte), *((tl.audio,) if tl.audio else ()))):
             self.media(p)
         voice, words = a.voice and self.media(a.voice), a.words and self.file(a.words)
         out = self.folder(a.out)
