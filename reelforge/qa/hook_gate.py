@@ -27,7 +27,7 @@ from reelforge.media import decode, probe, run, tool
 from reelforge.post.master_assembler import Timeline, captions
 
 from .structure_gate import FORECAST
-from .vqa_gate import SMALL, Thresholds, black_frames
+from .vqa_gate import SMALL, Thresholds, active_crop_bounds, black_frames
 
 
 class HookPolicy(Strict):
@@ -52,6 +52,10 @@ def run_gate(video, timeline: Timeline | None = None, words: Path | None = None,
     fps = num / den
     size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
     gray = list(decode(video, *size, gray=True, count=min(info["frames"], round(p.black_s * fps))))
+    crop_y = active_crop_bounds(size[0], size[1], timeline)
+    if crop_y is not None:
+        cy0, cy1 = crop_y
+        gray = [f[cy0:cy1] for f in gray]
     r, fails, warnings, unmeasured = {"black": black_frames(gray, t.black_mean, t.black_p99)}, [], [], []
     if r["black"]:
         fails.append(f"HOOK_BLACK: black frames {r['black'][:10]} in the first {p.black_s:g} s")

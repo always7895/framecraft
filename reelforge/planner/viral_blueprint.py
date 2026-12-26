@@ -1,6 +1,7 @@
 """Zero-to-viral short-video blueprint generator (narrative archetypes, pacing curves, A/B hooks, Foley cue sheets).
 
   reelforge viral-plan --topic "How Ocean Waves Bend" --archetype problem_twist_proof --seconds 24 --out DIR
+  reelforge viral-plan --topic "Cold Brew Science" --style commercial_ad --aspect 1:1 --out DIR
 
 Generates a validated ReelForge `brief.json`, `hook_axes.json`, and material-tagged `foley_cues.json` that pass:
   - `reelforge lint-rules` (concrete physical causes, zero filler/hype)
@@ -17,12 +18,28 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
+from reelforge.audio.sfx_synth import KIND_MATERIAL
 from reelforge.media import atomic_write_json
 from reelforge.qa.audio_realism_gate import CEILINGS, resolve_material
 from reelforge.qa.structure_gate import FORECAST
 from reelforge.qa.visual_rhythm_gate import PRESETS, analyze_sequence
+from reelforge.styles import get_style, safe_area_for_aspect
 
 Archetype = Literal["problem_twist_proof", "myth_bust", "before_after_science", "cinematic_sensory"]
+AspectName = Literal["9:16", "16:9", "1:1"]
+
+_ASPECT_PLATFORMS: dict[AspectName, tuple[str, ...]] = {
+    "9:16": ("all",),
+    "16:9": ("youtube_longform", "x_video", "bilibili"),
+    "1:1": ("x_video", "bilibili", "xiaohongshu_douyin"),
+}
+_MATERIAL_TO_SFX: dict[str, str] = {
+    "ambience": "air_swell",
+    "soft_organic": "organic_rustle",
+    "liquid": "soft_whoosh",
+    "crisp_contact": "ui_pop",
+    "impact": "warm_sub_pulse",
+}
 
 # Relative duration weights (sum to 1.0, guaranteed CV >= 0.18) and visual beat roles per archetype
 ARCHETYPES: dict[Archetype, list[dict[str, Any]]] = {
@@ -65,11 +82,13 @@ def build_viral_blueprint(
     archetype: Archetype = "problem_twist_proof",
     seconds: float = 24.0,
     fps: int = 24,
-    width: int = 720,
-    height: int = 1280,
-    lut: Literal["warm_film", "cool_tech", "mono"] = "cool_tech",
+    width: int | None = None,
+    height: int | None = None,
+    lut: str = "cool_tech",
     hook_a_card: str = "",
     hook_b_card: str = "",
+    style: str = "",
+    aspect: AspectName = "9:16",
 ) -> dict[str, Any]:
     """Create a complete validated Brief + A/B hook axes + material-capped Foley cue sheet."""
     if not topic.strip():
@@ -78,6 +97,12 @@ def build_viral_blueprint(
         raise ValueError("seconds must be between 10 and 60")
     if archetype not in ARCHETYPES:
         raise ValueError(f"unknown archetype {archetype!r}; choose {', '.join(ARCHETYPES)}")
+    if aspect not in _ASPECT_PLATFORMS:
+        raise ValueError(f"unknown aspect {aspect!r}; choose {', '.join(_ASPECT_PLATFORMS)}")
+
+    style_pack = get_style(style) if style.strip() else None
+    default_sizes: dict[AspectName, tuple[int, int]] = {"9:16": (720, 1280), "16:9": (1920, 1080), "1:1": (1080, 1080)}
+    w, h = width if width is not None else default_sizes[aspect][0], height if height is not None else default_sizes[aspect][1]
 
     beats = ARCHETYPES[archetype]
     # Snap durations to exact frame multiples so total_frames == round(seconds * fps)
@@ -94,6 +119,25 @@ def build_viral_blueprint(
         card_b = f"Look closer: {short_topic}"
 
     def make_shot(idx: int, beat: dict[str, Any], dur: float, card_text: str) -> dict[str, Any]:
+        if style_pack is not None:
+            tr_kind = style_pack.transitions[(idx - 1) % len(style_pack.transitions)] if (idx in (1, 3) and style_pack.transitions) else None
+            params = dict(style_pack.canvas2d_params)
+            if style_pack.canvas2d_mode == "flat_infographic":
+                params["title"] = card_text[:60]
+            elif style_pack.canvas2d_mode == "manga_motion":
+                params["speech_text"] = card_text[:40]
+            return {
+                "picture": f"{beat['role'].replace('_', ' ').title()} frame of {short_topic} ({beat['subject']})",
+                "cause": f"Physical motion driven by {beat['role'].replace('_', ' ')} progression across {beat['subject']}",
+                "seconds": dur,
+                "engine": "canvas2d",
+                "camera": style_pack.camera,
+                "cadence": style_pack.cadence,
+                "card": card_text,
+                "card_position": beat["card_pos"],
+                "params": params,
+                **({"transition": {"kind": tr_kind, "frames": 6}} if tr_kind else {}),
+            }
         return {
             "picture": f"{beat['role'].replace('_', ' ').title()} frame of {short_topic} ({beat['subject']})",
             "cause": f"Physical motion driven by {beat['role'].replace('_', ' ')} progression across {beat['subject']}",
@@ -115,51 +159,85 @@ def build_viral_blueprint(
         for i, (b, d) in enumerate(zip(beats[1:], durs[1:]), 1)
     ]
 
+    # Build physically realistic Foley cue sheet capped below material ceilings + ShotFoley list for Brief.foley
+    foley_cues = []
+    brief_foley = []
+    at_f = 0
+    for idx, (b, nf) in enumerate(zip(beats, raw_frames), 1):
+        sfx_kind = style_pack.default_sfx if style_pack is not None else _MATERIAL_TO_SFX.get(resolve_material(b["material"]), "air_swell")
+        mat = KIND_MATERIAL.get(sfx_kind, resolve_material(b["material"])) if style_pack is not None else resolve_material(b["material"])
+        ceil = CEILINGS[mat]
+        rec_db = round(ceil["max_rms_dbfs"] - 2.0, 1)
+        shot_ids = ("hook-a", "hook-b") if idx == 1 else (f"shot-{idx:02d}",)
+        foley_cues.append({
+            "id": f"cue_{idx:02d}_{b['role']}",
+            "start_frame": at_f,
+            "end_frame": at_f + nf - 1,
+            "kind": sfx_kind,
+            "material": mat,
+            "recommended_gain_dbfs": rec_db,
+            "max_rms_dbfs": ceil["max_rms_dbfs"],
+            "max_over_bgm_db": ceil["max_over_bgm_db"],
+            "highpass_hz": 80 if mat != "impact" else 30,
+        })
+        for shot_id in shot_ids:
+            brief_foley.append({
+                "kind": sfx_kind,
+                "material": mat,
+                "at_s": 0.0,
+                "seconds": 0.45,
+                "gain_dbfs": rec_db,
+                "shot_id": shot_id,
+            })
+        at_f += nf
+
     slug = "".join(c if c.isalnum() else "-" for c in topic.lower()).strip("-")[:32] or "viral-short"
-    brief_dict = {
+    brief_dict: dict[str, Any] = {
         "schema_version": 1,
         "id": slug,
-        "width": width,
-        "height": height,
+        "width": w,
+        "height": h,
         "fps": fps,
-        "look": {"lut": lut, "grain": 0.6},
+        "platforms": list(_ASPECT_PLATFORMS[aspect]),
         "meta": {
             "title": topic.strip()[:90],
             "description": f"{topic.strip()} ({archetype} blueprint; metrics UNVERIFIED until live audience test).",
-            "tags": [archetype.replace("_", ""), "shorts"],
+            "tags": [archetype.replace("_", ""), "shorts" if aspect == "9:16" else aspect.replace(":", "x")],
             "made_with_ai": True,
         },
         "hooks": hooks,
         "shots": body_shots,
+        "foley": brief_foley,
         "assets": [],
     }
+    if style_pack is not None:
+        brief_dict["style"] = style_pack.id
+        brief_dict["suite"] = style_pack.suite
+        brief_dict["safe_area"] = safe_area_for_aspect(w, h).model_dump()
+        look_d: dict[str, Any] = {}
+        if style_pack.lut is not None:
+            look_d["lut"] = style_pack.lut
+        if style_pack.grain > 0.0:
+            look_d["grain"] = style_pack.grain
+        if style_pack.letterbox != "none":
+            look_d["letterbox"] = style_pack.letterbox
+        if look_d:
+            brief_dict["look"] = look_d
+    else:
+        brief_dict["look"] = {"lut": lut, "grain": 0.6}
+        if aspect != "9:16":
+            brief_dict["safe_area"] = safe_area_for_aspect(w, h).model_dump()
 
     # Validate against authoritative Brief schema
     from reelforge.pipeline.autopilot import Brief
     Brief.model_validate(brief_dict)
 
-    # Build physically realistic Foley cue sheet capped below material ceilings
-    foley_cues = []
-    at_f = 0
-    for idx, (b, nf) in enumerate(zip(beats, raw_frames), 1):
-        mat = resolve_material(b["material"])
-        ceil = CEILINGS[mat]
-        foley_cues.append({
-            "id": f"cue_{idx:02d}_{b['role']}",
-            "start_frame": at_f,
-            "end_frame": at_f + nf - 1,
-            "material": mat,
-            "recommended_gain_dbfs": round(ceil["max_rms_dbfs"] - 2.0, 1),
-            "max_rms_dbfs": ceil["max_rms_dbfs"],
-            "max_over_bgm_db": ceil["max_over_bgm_db"],
-            "highpass_hz": 80 if mat != "impact" else 30,
-        })
-        at_f += nf
-
     rhythm_check = analyze_sequence([b["subject"] for b in beats], durs, PRESETS["viral_short"])
     hook_axes = {"card": [card_a, card_b]}
     return {
         "archetype": archetype,
+        "style": style_pack.id if style_pack else "",
+        "aspect": aspect,
         "brief": brief_dict,
         "hook_axes": hook_axes,
         "foley_cues": foley_cues,
@@ -173,16 +251,19 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="reelforge viral-plan", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--topic", required=True, help="video subject or product angle")
     ap.add_argument("--archetype", choices=tuple(ARCHETYPES), default="problem_twist_proof")
+    ap.add_argument("--style", default="", help="optional StylePack id or alias")
+    ap.add_argument("--aspect", choices=tuple(_ASPECT_PLATFORMS), default="9:16")
     ap.add_argument("--seconds", type=float, default=24.0)
     ap.add_argument("--fps", type=int, default=24)
-    ap.add_argument("--lut", choices=("warm_film", "cool_tech", "mono"), default="cool_tech")
+    ap.add_argument("--lut", default="cool_tech")
     ap.add_argument("--hook-a", default="", help="control opening card text")
     ap.add_argument("--hook-b", default="", help="variant opening card text (1-axis A/B change)")
     ap.add_argument("--out", type=Path, required=True, help="output folder for brief.json, hook_axes.json, foley_cues.json")
     a = ap.parse_args(argv)
     try:
         plan = build_viral_blueprint(
-            a.topic, archetype=a.archetype, seconds=a.seconds, fps=a.fps, lut=a.lut, hook_a_card=a.hook_a, hook_b_card=a.hook_b
+            a.topic, archetype=a.archetype, seconds=a.seconds, fps=a.fps, lut=a.lut,
+            hook_a_card=a.hook_a, hook_b_card=a.hook_b, style=a.style, aspect=a.aspect,
         )
         a.out.mkdir(parents=True, exist_ok=True)
         atomic_write_json(a.out / "brief.json", plan["brief"])
@@ -195,6 +276,8 @@ def main(argv=None) -> int:
     print(json.dumps({
         "out": str(a.out),
         "archetype": plan["archetype"],
+        "style": plan["style"],
+        "aspect": plan["aspect"],
         "shots": len(plan["brief"]["shots"]) + 1,
         "rhythm_verdict": plan["rhythm_audit"]["verdict"],
         "rhythm_cv": plan["rhythm_audit"]["rhythm_cv"],

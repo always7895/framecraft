@@ -22,10 +22,10 @@ The same clips and words, edited twice. On the left nobody checks, and three def
 Install `reelforge` directly from its tagged release on GitHub (requires `git`):
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
 ```
 
-ReelForge v3.0.0 (formerly FrameCraft) uses the clean `reelforge` package and CLI name, automatically migrating historical `~/.framecraft` receipts/ledgers and honoring legacy `FRAMECRAFT_*` environment variables as fallback. `reelforge doctor` checks your environment, FFmpeg, face detector, and backends.
+ReelForge v3.1.0 (formerly FrameCraft) uses the clean `reelforge` package and CLI name, automatically migrating historical `~/.framecraft` receipts/ledgers and honoring legacy `FRAMECRAFT_*` environment variables as fallback. `reelforge doctor` checks your environment, FFmpeg, face detector, and backends.
 
 A video production engine for any genre, from a brief to an upload package. Cloud, local and programmatic backends share one job format. The result is scheduled, assembled frame by frame, measured by hard quality gates and packed for six platforms. No local GPU is required.
 
@@ -38,7 +38,7 @@ ReelForge checks structure: a moving first 2 seconds, rhythm, readable text, sou
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
@@ -518,6 +518,22 @@ These projects are strong at what they were built for, and ReelForge runs severa
 | Three.js | Real-time 3D in the browser | Deterministic frames, sound and packaging |
 
 ReelForge has no graphical editor (`reelforge studio` is a viewer), no speech model in the package and a much smaller community.
+
+## v3.1.0: Multi-Style Production, Pure-CPU `canvas2d`, 2-Stage T2I->I2V & Style-Aware QA
+
+![Seven core ReelForge StylePacks rendered deterministically on CPU with honest render_fidelity tiers](docs/assets/styles_showcase.png)
+
+```bash
+reelforge styles
+reelforge autopilot --demo --style stick_whiteboard --out out/stick_demo
+reelforge ideate "How batteries age" --style blockbuster --aspect 16:9 --out out/plan
+```
+
+- **7+ Honest-Tier StylePacks (`reelforge/styles.py`)**: Built-in styles for `blockbuster` (2.39:1 `teal_orange`), `commercial_ad` (`commercial_clean`), `motion_2d`, `cgi_3d` (Three.js/Blender with `canvas2d` fallback), `anime_cel` (`cel_vivid`, on-twos), `stick_whiteboard`, `fresh_pastel` (`pastel_airy`), and `storybook_25d` plus 4 track aliases. Every style declares its honest `render_fidelity` (`native_cpu`, `asset_driven_cpu`, or `animatic_preview`); all view forecasts stay `UNVERIFIED`.
+- **Pure-CPU Deterministic `canvas2d` Engine**: Zero-GPU, zero-browser rendering for `stick_figure` (6 poses, 8 Hz line boil, whiteboard/grid/chalkboard), `manga_motion` (panel wipe-in, flash-safe speedlines, speech bubbles, cadence 1/2/3), `ken_burns_25d` (push/pull/pan/parallax/specular sweep), and `flat_infographic` (incl. 2.39:1 storyboard animatics).
+- **2-Stage T2I->I2V, Reference Images & Multi-Aspect**: `BriefShot.keyframe_engine` batches keyframe T2I jobs first via DAG, locks real PNG SHA-256 hashes before I2V, and coordinates VRAM; `comfy_custom` adds content-addressed `ref_image`/`style_image` binding; `Brief.products` & `Character.look` enforce visual consistency; `safe_area_for_aspect()` and publishers support 9:16, 16:9, and 1:1.
+- **Multi-Speaker Same-Shot Dialogue & Foley/BGM Mixing**: `Segment.speaker` + `pack_shot_segments()` pack multiple speakers inside one shot without cutting words; 5 calibrated offline micro-SFX (`chalk_write`, `camera_shutter`, `anime_impact`, `cinematic_riser`, `ui_pop`), 5 `audio_master.score()` moods, `ShotFoley` ceiling-clamped mixing, and `prepare_bed()` 40 ms loop crossfade + fade-out.
+- **5 Zero-Loophole Style-Aware QA Upgrades & Typography Polarity**: 5 new built-in LUTs, deterministic `2.39:1`/`1.85:1` letterbox + active-window QA cropping, bounded `+-12%` cross-cut matching, 6 typography presets with dark-ink karaoke polarity validation, safe-area `BrandOverlay`, cadence-aware `duplicate_frames`/`hook()`, `camera="2d_plate"` (downgrading `frozen_background` only), sparse-canvas active-stroke motion (still failing dead video + moving karaoke), and low-saturation 4x4 luma + Sobel edge rhythm clustering. Remake the showcase with `python tools/render_styles_demo.py`.
 
 ## v3.0.0: Dynamic VRAM, Open-Source Auto-Editor, Studio SDK & Harness Setup
 

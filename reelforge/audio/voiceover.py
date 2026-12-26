@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import json
 import wave
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Any, ClassVar, Literal, NamedTuple
 
 import numpy as np
 from pydantic import Field, model_validator
@@ -13,7 +13,7 @@ from pydantic import Field, model_validator
 from reelforge import plugins
 from reelforge.backends.base import SAFE_ID, BackendError, Quiet, SourceRef, Strict
 from reelforge.backends.threejs_fx import HEX
-from reelforge.media import atomic_write_json, sha256_file, sha256_json
+from reelforge.media import AudioDurationMismatchError, atomic_write_json, sha256_file, sha256_json
 from reelforge.post.master_assembler import Backing, preset
 
 from . import voice_setup
@@ -34,7 +34,8 @@ class Segment(Quiet):
     provider: str = "auto"  # auto: your file, else your command, else kokoro, else the voice of "reelforge voice install". Others: prerecorded, or a name from PROVIDERS
     audio_path: SourceRef | None = None
     second_line: str = ""  # the same in a second language, shown under the captions while the segment lasts. It is not spoken and not timed by word
-    NEW: ClassVar[frozenset[str]] = frozenset({"second_line"})
+    speaker: str = ""  # optional Character.id for multi-speaker dialogue; falls back to Character.voice when segment.voice is empty
+    NEW: ClassVar[frozenset[str]] = frozenset({"second_line", "speaker"})
 
     @model_validator(mode="after")
     def _check(self):
@@ -112,14 +113,100 @@ def provider(s: Segment) -> TTSProvider:
     raise BackendError("no voice: run reelforge voice install, give the segment an audio_path, or set REELFORGE_TTS_COMMAND or REELFORGE_KOKORO_PYTHON (see reelforge doctor)")
 
 
-def synthesize(s: Segment, folder: Path) -> Path:
+class PackedSegment(NamedTuple):
+    """Packed timing for one segment sharing a shot: audio span plus non-overlapping karaoke card end."""
+    audio_start_s: float
+    audio_end_s: float
+    card_end_s: float
+
+
+def resolve_segment_voice(segment: Segment, characters: Mapping[str, Any] | Iterable[Any] | None = None) -> str:
+    """Resolve effective TTS voice for a segment: explicit segment.voice wins, else matching Character.voice via segment.speaker."""
+    if segment.voice:
+        return segment.voice
+    if not segment.speaker or not characters:
+        return ""
+    if isinstance(characters, Mapping):
+        ch = characters.get(segment.speaker)
+        if ch is None:
+            return ""
+        return str((ch.get("voice", "") if isinstance(ch, Mapping) else getattr(ch, "voice", "")) or "")
+    for ch in characters:
+        cid = ch.get("id") if isinstance(ch, Mapping) else getattr(ch, "id", None)
+        if cid == segment.speaker:
+            return str((ch.get("voice", "") if isinstance(ch, Mapping) else getattr(ch, "voice", "")) or "")
+    return ""
+
+
+def pack_shot_segments(
+    shot_segments: Sequence[Segment | str],
+    wav_durations: Mapping[str, float] | Sequence[float],
+    shot_start_s: float,
+    shot_end_s: float,
+    fps: int,
+) -> list[PackedSegment]:
+    """Sequentially pack k segments sharing one shot_id with gap = max(0.12, 2 / fps) seconds.
+
+    Raises AudioDurationMismatchError (a ValueError subclass) reporting exact overflow seconds when
+    sum(durs) + gap * (k - 1) > (shot_end_s - shot_start_s) + 0.05.
+    Returns (audio_start_s, audio_end_s, card_end_s) per segment where card_end_s extends to
+    next_start - 1/fps (or shot_end_s for the last segment) to prevent Words.cues() HOLD_S=0.25s overlap.
+    """
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    if shot_end_s <= shot_start_s:
+        raise ValueError("shot_end_s must be greater than shot_start_s")
+    if not shot_segments:
+        return []
+    ids = [s.id if hasattr(s, "id") else str(s) for s in shot_segments]
+    if isinstance(wav_durations, Mapping):
+        durs = [float(wav_durations[sid]) for sid in ids]
+    else:
+        durs = [float(d) for d in wav_durations]
+    if len(durs) != len(ids):
+        raise ValueError("wav_durations length must match shot_segments")
+    if any(d < 0 for d in durs):
+        raise ValueError("wav_durations must be non-negative")
+
+    k = len(durs)
+    shot_dur = float(shot_end_s - shot_start_s)
+    gap = max(0.12, 2.0 / fps)
+    needed = sum(durs) + gap * (k - 1)
+    if needed > shot_dur + 0.05:
+        overflow = needed - shot_dur
+        raise AudioDurationMismatchError(
+            f"shot segments ({', '.join(ids)}) last {needed:.2f} s in a {shot_dur:.2f} s shot "
+            f"(overflow {overflow:.2f} s); shorten the text, raise speed, or lengthen the shot"
+        )
+
+    packed: list[PackedSegment] = []
+    cur = float(shot_start_s)
+    frame_s = 1.0 / fps
+    for i, dur in enumerate(durs):
+        if cur >= float(shot_end_s) - 1e-6:
+            overflow = max(needed - shot_dur, cur + dur - float(shot_end_s))
+            raise AudioDurationMismatchError(
+                f"shot segment {ids[i]} starts at {cur:.2f} s, at or past shot end {shot_end_s:.2f} s "
+                f"(overflow {overflow:.2f} s); shorten preceding text, raise speed, or lengthen the shot"
+            )
+        audio_start = cur
+        audio_end = min(float(shot_end_s), cur + dur)
+        next_start = cur + dur + gap
+        card_end = float(shot_end_s) if i == k - 1 else min(float(shot_end_s), next_start - frame_s)
+        packed.append(PackedSegment(audio_start_s=audio_start, audio_end_s=audio_end, card_end_s=card_end))
+        cur = next_start
+    return packed
+
+
+def synthesize(s: Segment, folder: Path, *, voice: str | None = None) -> Path:
     """The sound of a segment. A finished one is kept until its text, voice, speed or engine changes."""
+    eff_voice = s.voice if voice is None else voice
     p, out, mark = provider(s), folder / f"{s.id}.wav", folder / f"{s.id}.json"
-    key = sha256_json({"provider": p.name, "engine": p.key(), "text": s.text, "voice": s.voice, "speed": s.speed,
+    key = sha256_json({"provider": p.name, "engine": p.key(), "text": s.text, "voice": eff_voice, "speed": s.speed,
                        "source": sha256_file(s.audio_path.path) if s.audio_path else ""})
     old = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else {}
     if not out.is_file() or old != {"key": key, "wav": sha256_file(out)}:
-        p.speak(s.text, out, s.voice, s.speed)
+        p.speak(s.text, out, eff_voice, s.speed)
         atomic_write_json(mark, {"key": key, "wav": sha256_file(out)})
     return out
 

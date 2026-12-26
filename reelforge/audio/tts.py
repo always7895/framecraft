@@ -287,3 +287,6 @@ class SilentStubTTSProvider(TTSProvider):
 
 
 PROVIDERS: dict[str, type[TTSProvider]] = {c.name: c for c in (ExternalCLITTSProvider, KokoroSubprocessTTSProvider, BreezyVoiceTTSProvider, SilentStubTTSProvider)}
+
+# Register HTTP TTS adapters (Kokoro-FastAPI, Chatterbox, F5-TTS) into PROVIDERS.
+import reelforge.audio.tts_adapters  # noqa: E402, F401

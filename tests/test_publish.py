@@ -91,12 +91,28 @@ def test_a_good_film_passes_every_platform(name):
 
 @pytest.mark.parametrize("name", PLATFORMS)
 @pytest.mark.parametrize("change, check", [
-    ({"width": 1920, "height": 1080}, "aspect ratio"), ({"width": 270, "height": 480}, "resolution"), ({"duration_s": 5000}, "duration"),
+    ({"width": 1200, "height": 500}, "aspect ratio"), ({"width": 270, "height": 480}, "resolution"), ({"duration_s": 5000}, "duration"),
     ({"codec": "vp9"}, "video codec"),
     ({"audio_codec": "", "channels": 0}, "audio"), ({"cfr": False}, "frame rate"), ({"container": "mov"}, "container"),
     ({"bytes": 10**11}, "file size"), ({"duration_s": 1.2}, "cover time")])
 def test_each_film_defect_is_named(name, change, check):
     assert check in [r.check for r in PLATFORMS[name]().precheck({**FACTS, **change}, META) if not r.ok and r.level == "error"]
+
+
+@pytest.mark.parametrize("name", ["youtube_shorts", "tiktok", "instagram_reels"])
+@pytest.mark.parametrize("size", [(1920, 1080), (1080, 1080)])
+def test_vertical_only_platforms_reject_landscape_and_square(name, size):
+    w, h = size
+    bad = [r.check for r in PLATFORMS[name]().precheck({**FACTS, "width": w, "height": h}, META) if not r.ok and r.level == "error"]
+    assert "aspect ratio" in bad
+
+
+@pytest.mark.parametrize("name", ["x_video", "bilibili", "xiaohongshu_douyin"])
+@pytest.mark.parametrize("size", [(1080, 1920), (1920, 1080), (1080, 1080)])
+def test_multi_aspect_platforms_accept_916_169_and_11(name, size):
+    w, h = size
+    bad = [r.check for r in PLATFORMS[name]().precheck({**FACTS, "width": w, "height": h}, META) if not r.ok and r.level == "error"]
+    assert "aspect ratio" not in bad
 
 
 @pytest.mark.parametrize("name, seconds, good", [("youtube_shorts", 60, True), ("youtube_shorts", 60.1, False), ("instagram_reels", 90, True), ("instagram_reels", 91, False),

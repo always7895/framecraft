@@ -68,7 +68,8 @@ def found(timeline: Path) -> dict:
     """Tracks and words that autopilot left next to its timeline, as arguments of export(). Empty for any other timeline."""
     m, brief = re.fullmatch(r"film_([AB])\.timeline\.json", timeline.name), timeline.with_name("brief.json")
     if not m or not brief.is_file():
-        return {}
+        foley = timeline.with_name("foley.wav")
+        return {"stems": {"foley": foley}} if foley.is_file() else {}
     from reelforge.pipeline.autopilot import Brief
     from reelforge.pipeline.timing import resolve_timing
     b, v = Brief.model_validate_json(brief.read_bytes()), m[1]
@@ -76,6 +77,11 @@ def found(timeline: Path) -> dict:
     if resolve_timing(b, v)[v].voice:
         out["stems"]["voiceover"] = timeline.with_name(f"voiceover_{v}.wav")
         out["words"] = timeline.with_name(f"words_{v}.json")
+    for foley_name in (f"foley_{v}.wav", "foley.wav"):
+        foley = timeline.with_name(foley_name)
+        if foley.is_file():
+            out["stems"]["foley"] = foley
+            break
     return out
 
 

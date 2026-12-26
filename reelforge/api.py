@@ -97,11 +97,47 @@ class Studio:
         res = backend.submit(job) if submit else backend.plan(job)
         return res.model_dump(mode="json")
 
+    def styles(self) -> list[Any]:
+        """Return all declarative StylePacks with runtime-resolved availability."""
+        from reelforge import styles as styles_mod
+        return styles_mod.list_styles()
+
+    def ideate(
+        self,
+        topic: str,
+        *,
+        style: str = "explainer_edu",
+        aspect: Literal["9:16", "16:9", "1:1"] = "9:16",
+        track: str = "explainer_edu",
+        seconds: float = 24.0,
+        out: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """Run 4-role offline ideation for any StylePack and aspect ratio. Always returns HOLD (never submits or publishes)."""
+        from reelforge.crew.ideation import TRACK_SPECS
+        from reelforge.crew.ideation import ideate as run_ideate
+        from reelforge.media import atomic_write_json
+        from reelforge.styles import STYLE_ALIASES, STYLE_PACKS
+
+        resolved_track = track
+        resolved_style = style.strip()
+        if resolved_style in TRACK_SPECS and resolved_style not in STYLE_PACKS and resolved_style not in STYLE_ALIASES:
+            resolved_track = resolved_style
+            resolved_style = ""
+        pack = run_ideate(topic, track=resolved_track, seconds=seconds, style=resolved_style, aspect=aspect)
+        if out is not None:
+            dest = Path(out).resolve()
+            dest.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(dest / "brief.json", pack["brief"])
+            atomic_write_json(dest / "hook_axes.json", pack["hook_axes"])
+            atomic_write_json(dest / "storyboard_pack.json", {k: v for k, v in pack.items() if k != "brief"})
+        return {"status": "HOLD", **pack}
+
     def make(
         self,
         brief_or_topic: Path | str,
         *,
         out: Path | str | None = None,
+        style: str = "",
         ab: bool = False,
         submit: bool = False,
         draft: bool = False,
@@ -110,10 +146,12 @@ class Studio:
         """Run ReelForge Autopilot from a brief.json path or topic string. Always stops on HOLD (never publishes)."""
         from reelforge.pipeline.autopilot import Autopilot, Brief
         from reelforge.planner.topic import plan_topic
+        from reelforge.styles import get_style
 
         target_out = Path(out).resolve() if out else (self.root / "film")
         target_out.mkdir(parents=True, exist_ok=True)
         paid = {"max_usd": fal_video.usd(max_usd), "accept_usd": None, "force_resend": ()}
+        pack = get_style(style) if style.strip() else None
         cand = Path(brief_or_topic)
         if cand.is_file():
             brief = Brief.model_validate_json(cand.read_bytes())
@@ -122,6 +160,8 @@ class Studio:
             if brief_path.is_file():
                 raise FileExistsError(f"{brief_path} already exists; pass that file path or a fresh out folder")
             brief, _ = plan_topic(str(brief_or_topic))
+        if pack is not None:
+            brief = brief.model_copy(update={"style": pack.id})
         return Autopilot(brief, target_out, ab=ab, submit=submit, draft=draft, approve_publish=False, paid=paid).run()
 
     def autocut(

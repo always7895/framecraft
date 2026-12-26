@@ -22,15 +22,29 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 GitHub 태그 릴리스에서 `reelforge`를 바로 설치합니다(Python 3.11+ 및 `git` 필요):
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.0.0"
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
 
-ReelForge v3.0.0(구 FrameCraft)은 충돌 없는 `reelforge` 패키지명과 CLI를 사용하며, 기존 `~/.framecraft` 영수증/원장을 자동 마이그레이션하고 기존 `FRAMECRAFT_*` 환경 변수도 하위 호환으로 지원합니다. 모든 산출물은 기본적으로 `HOLD` 상태로 유지되며 `--approve-publish` 없이는 게시되지 않습니다. 조회수는 보장하지 않으며 모든 예측 필드는 `UNVERIFIED`로 표기됩니다.
+ReelForge v3.1.0(구 FrameCraft)은 충돌 없는 `reelforge` 패키지명과 CLI를 사용하며, 기존 `~/.framecraft` 영수증/원장을 자동 마이그레이션하고 기존 `FRAMECRAFT_*` 환경 변수도 하위 호환으로 지원합니다. 모든 산출물은 기본적으로 `HOLD` 상태로 유지되며 `--approve-publish` 없이는 게시되지 않습니다. 조회수는 보장하지 않으며 모든 예측 필드는 `UNVERIFIED`로 표기됩니다.
 
 ![기획부터 업로드 패키지까지 8단계 파이프라인 아키텍처](docs/demos/demo_pipeline_architecture.png)
+
+## v3.1.0 멀티 스타일 제작, 순수 CPU `canvas2d` 및 스타일 인식 QA
+
+![순수 CPU에서 결정론적으로 렌더링한 7개 핵심 StylePack 쇼케이스](docs/assets/styles_showcase.png)
+
+```bash
+reelforge styles
+reelforge autopilot --demo --style stick_whiteboard --out out/stick_demo
+reelforge ideate "How batteries age" --style blockbuster --aspect 16:9 --out out/plan
+```
+
+- **7+ StylePack 및 순수 CPU `canvas2d` 엔진**: `blockbuster`, `commercial_ad`, `motion_2d`, `cgi_3d`, `anime_cel`, `stick_whiteboard`, `fresh_pastel`, `storybook_25d`를 제공하며 `native_cpu` / `asset_driven_cpu` / `animatic_preview` 등급을 투명하게 표시합니다. 스틱피겨 화이트보드(8 Hz 라인 보일), 만화 모션(스피드라인/온투), 2.5D Ken Burns 및 2.39:1 애니매틱을 GPU 없이 렌더링합니다.
+- **2단계 T2I->I2V, 참조 이미지 및 다중 화면비**: `keyframe_engine` 키프레임 SHA-256 잠금, `comfy_custom` `ref_image`/`style_image` 바인딩, 9:16·16:9·1:1 안전 영역을 지원합니다.
+- **다중 화자 동일 컷 대사, Foley/BGM 및 5대 스타일 인식 QA**: 동일 컷 다중 화자 패킹, 5종 오프라인 SFX, 5종 내장 LUT·레터박스·어두운 잉크 극성 검증, 온투/온쓰리 중복/훅 검사, `camera="2d_plate"`, 희소 캔버스 스트로크 모션(정지 영상+자막은 여전히 실패), 레터박스 유효 창 크롭, Sobel 엣지 리듬 클러스터링을 추가했습니다.
 
 ## v3.0.0 주요 업그레이드
 

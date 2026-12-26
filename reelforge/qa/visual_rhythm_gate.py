@@ -26,7 +26,7 @@ from reelforge.backends.base import Strict
 from reelforge.media import decode, probe
 from reelforge.qa.stream_bus import OVERLAP, iter_chunks
 from reelforge.qa.structure_gate import FORECAST, detect_cuts, rhythm
-from reelforge.qa.vqa_gate import SMALL
+from reelforge.qa.vqa_gate import SMALL, active_crop_bounds
 
 PresetName = Literal["viral_short", "documentary"]
 
@@ -132,7 +132,20 @@ def _frame_hist(frame_bgr: np.ndarray) -> np.ndarray:
     hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
     h = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256]).astype(np.float32)
     cv2.normalize(h, h)
-    return h.ravel()
+    h_vec = h.ravel()
+    mean_sat = float(hsv[..., 1].mean())
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    dom_bg = float(cv2.calcHist([gray], [0], None, [16], [0, 256]).max()) / max(1, gray.size)
+    if mean_sat < 18.0 or dom_bg > 0.70:
+        luma_grid = (cv2.resize(gray.astype(np.float32), (4, 4), interpolation=cv2.INTER_AREA).ravel() / 255.0) * 0.25
+        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        edge_grid = cv2.resize(cv2.magnitude(gx, gy), (4, 4), interpolation=cv2.INTER_AREA).ravel().astype(np.float32)
+        e_norm = float(np.linalg.norm(edge_grid))
+        if e_norm > 1e-6:
+            edge_grid = (edge_grid / e_norm) * 2.0
+        return np.concatenate([(h_vec * 0.35).astype(np.float32), luma_grid.astype(np.float32), edge_grid]).astype(np.float32)
+    return h_vec
 
 
 def _cluster_hists(hists: list[np.ndarray], corr_threshold: float = 0.88) -> list[str]:
@@ -141,6 +154,8 @@ def _cluster_hists(hists: list[np.ndarray], corr_threshold: float = 0.88) -> lis
     for h in hists:
         matched = None
         for idx, rep in enumerate(reps):
+            if h.shape != rep.shape:
+                continue
             if float(cv2.compareHist(h, rep, cv2.HISTCMP_CORREL)) >= corr_threshold:
                 matched = f"cluster_{idx}"
                 break
@@ -173,6 +188,25 @@ def check_brief(brief_path: Path, preset: PresetName = "viral_short", policy: Rh
     return {"source": Path(brief_path).name, "preset": preset, **analyze_sequence(labels, durs, pol)}
 
 
+def _detect_letterbox_crop(block_bgr: np.ndarray) -> tuple[int, int] | None:
+    """Detect symmetric constant pure-black letterbox bars when no timeline is provided."""
+    if len(block_bgr) == 0:
+        return None
+    h = block_bgr.shape[1]
+    step = max(1, len(block_bgr) // 16)
+    row_max = block_bgr[::step].max(axis=(0, 2, 3))
+    max_bar = int(h * 0.44)
+    bar = 0
+    while bar < max_bar and int(row_max[bar]) <= 6 and int(row_max[h - 1 - bar]) <= 6:
+        bar += 1
+    if bar < max(8, int(h * 0.08)):
+        return None
+    if int(row_max[bar : h - bar].max()) < 32:
+        return None
+    pad = 2 if (h - 2 * bar > 12) else 0
+    return bar + pad, h - bar - pad
+
+
 def check_video(video_path: Path, *, timeline_path: Path | None = None, preset: PresetName = "viral_short", policy: RhythmPolicy | None = None) -> dict[str, Any]:
     """Post-render visual anti-repetition & scroll-stop opening motion audit on a real MP4 (bounded-RAM streaming)."""
     pol = policy or PRESETS[preset]
@@ -187,19 +221,21 @@ def check_video(video_path: Path, *, timeline_path: Path | None = None, preset: 
     if timeline_path:
         from reelforge.post.master_assembler import Timeline
         tl = Timeline.model_validate_json(Path(timeline_path).read_bytes())
+        crop_y = active_crop_bounds(size[0], size[1], tl)
         spans = [(c.first, c.last) for c in tl.cuts]
         mid_set = {(a + b) // 2 for a, b in spans}
         mid_hists: dict[int, np.ndarray] = {}
         total_frames = 0
         for idx, bgr_f in enumerate(decode(video_path, *size, gray=False)):
             total_frames += 1
+            active_f = bgr_f[crop_y[0] : crop_y[1]] if crop_y is not None else bgr_f
             if idx < hook_n:
-                g = cv2.cvtColor(bgr_f, cv2.COLOR_BGR2GRAY)
+                g = cv2.cvtColor(active_f, cv2.COLOR_BGR2GRAY)
                 if prev_hook is not None:
                     hook_diffs.append(float(np.abs(g.astype(np.int16) - prev_hook).mean()))
                 prev_hook = g
             if idx in mid_set:
-                mid_hists[idx] = _frame_hist(bgr_f)
+                mid_hists[idx] = _frame_hist(active_f)
         shot_hists = [mid_hists[(a + b) // 2] for a, b in spans]
     else:
         # 256-frame BGR chunk (~44 MB peak) with 8-frame gray overlap; 512-byte HSV hist per frame (~7 MB / 10 min)
@@ -207,8 +243,14 @@ def check_video(video_path: Path, *, timeline_path: Path | None = None, preset: 
         detected_cuts: set[int] = set()
         total_frames = 0
         gray_tail: list[np.ndarray] = []
+        crop_y: tuple[int, int] | None = None
+        crop_checked = False
         for start_idx, block_bgr, _tail_len, is_last in iter_chunks(decode(video_path, *size, gray=False), chunk_size=256, overlap=0):
-            fresh_gray = np.stack([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in block_bgr])
+            if not crop_checked:
+                crop_y = _detect_letterbox_crop(block_bgr)
+                crop_checked = True
+            active_block = block_bgr[:, crop_y[0] : crop_y[1]] if crop_y is not None else block_bgr
+            fresh_gray = np.stack([cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) for f in active_block])
             g_tail_len = len(gray_tail)
             g_block = np.concatenate([np.stack(gray_tail), fresh_gray], axis=0) if gray_tail else fresh_gray
             g_start = start_idx - g_tail_len
@@ -216,7 +258,7 @@ def check_video(video_path: Path, *, timeline_path: Path | None = None, preset: 
                 if c >= min(4, g_tail_len) and (c < len(g_block) - 4 or is_last):
                     detected_cuts.add(g_start + c)
             gray_tail = list(g_block[-OVERLAP:])
-            for j, f_bgr in enumerate(block_bgr):
+            for j, f_bgr in enumerate(active_block):
                 idx = start_idx + j
                 if idx < hook_n:
                     g = fresh_gray[j]
@@ -224,7 +266,7 @@ def check_video(video_path: Path, *, timeline_path: Path | None = None, preset: 
                         hook_diffs.append(float(np.abs(g.astype(np.int16) - prev_hook).mean()))
                     prev_hook = g
                 all_hists.append(_frame_hist(f_bgr))
-            total_frames += len(block_bgr)
+            total_frames += len(active_block)
         cuts = sorted(detected_cuts)
         edges = [0, *cuts, total_frames]
         spans = [(a, b - 1) for a, b in zip(edges, edges[1:]) if b > a]

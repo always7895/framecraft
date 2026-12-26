@@ -22,15 +22,29 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 直接从 GitHub 标签版本安装 `reelforge`（需要 Python 3.11+ 与 `git`）：
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.0.0"
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
 
-ReelForge v3.0.0（原名 FrameCraft）使用全新的 `reelforge` 包名与命令行入口，首次运行会自动保留并迁移 `~/.framecraft` 历史收据与账本，并继续兼容旧版 `FRAMECRAFT_*` 环境变量。所有成片默认停在 `HOLD`（人工复核后才通过 `--approve-publish` 发布），且不承诺播放量（预测字段一律标记 `UNVERIFIED`）。
+ReelForge v3.1.0（原名 FrameCraft）使用全新的 `reelforge` 包名与命令行入口，首次运行会自动保留并迁移 `~/.framecraft` 历史收据与账本，并继续兼容旧版 `FRAMECRAFT_*` 环境变量。所有成片默认停在 `HOLD`（人工复核后才通过 `--approve-publish` 发布），且不承诺播放量（预测字段一律标记 `UNVERIFIED`）。
 
 ![从企划到发布包的八个阶段与多引擎架构](docs/demos/demo_pipeline_architecture.png)
+
+## v3.1.0 多风格制作与纯 CPU 2D 动画升级
+
+![七大 ReelForge 核心风格包纯 CPU 确定性渲染展示](docs/assets/styles_showcase.png)
+
+```bash
+reelforge styles
+reelforge autopilot --demo --style stick_whiteboard --out out/stick_demo
+reelforge ideate "How batteries age" --style blockbuster --aspect 16:9 --out out/plan
+```
+
+- **7+ 诚实分级 StylePack 与纯 CPU `canvas2d` 引擎**：内置 `blockbuster`、`commercial_ad`、`motion_2d`、`cgi_3d`、`anime_cel`、`stick_whiteboard`、`fresh_pastel`、`storybook_25d`（明示 `native_cpu`／`asset_driven_cpu`／`animatic_preview` 层级），原生 CPU 渲染火柴人白板（8 Hz 线条抖动）、动态漫（速度线／拍二）、2.5D Ken Burns 扫光与 2.39:1 分镜动态脚本。
+- **两阶段 T2I->I2V、参考图与多画幅**：`BriefShot.keyframe_engine` 自动先批次生图锁 SHA-256 再交 I2V，`comfy_custom` 支持 `ref_image`/`style_image`，支持 9:16、16:9 与 1:1 安全区与发布预检。
+- **多语者同镜配音、Foley/BGM 混音与五项零漏洞风格感知 QA**：支持同镜多语者排程、5 种校准微音效、5 种情绪配乐、5 款新内置 LUT、确定性遮幅、深色墨水极性校验，以及拍二／拍三、`camera="2d_plate"`、稀疏画布动态笔画（仍 100% 拦截死图加字幕）、遮幅有效视窗与 Sobel 边缘防重复聚类。
 
 ## v3.0.0 核心升级
 

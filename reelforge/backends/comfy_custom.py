@@ -23,12 +23,13 @@ from pydantic import Field
 from reelforge import vram
 from reelforge.media import Encoder, conform, probe, read_image, sha256_file, write_image
 
-from .base import BackendError, JobSpec, RenderResult, Strict
+from .base import BackendError, JobSpec, RenderResult, SourceRef, Strict
 from .comfy_local import DEFAULT_URL
 from .comfy_remote import ComfyRemoteBackend, input_name, is_local
 
 CACHE_VERSION = 1  # raise it when the same workflow and bind give another result
-TEXT, NUMBER = ("prompt", "negative_prompt", "image", "end_image"), ("seed", "width", "height", "frames", "fps")
+TEXT = ("prompt", "negative_prompt", "image", "end_image", "ref_image", "style_image")
+NUMBER = ("seed", "width", "height", "frames", "fps")
 TARGET = re.compile(r"(.+?)\.inputs\.(.+)")
 MOVIES = (".mp4", ".webm", ".mov", ".mkv", ".gif")
 
@@ -65,11 +66,30 @@ def load_workflow(path: Path) -> dict[str, dict]:
     return graph
 
 
+def _ref_input_name(ref: SourceRef) -> str:
+    """Content-addressed upload name for a reference image: no local path leaks out."""
+    sha = ref.sha256 or (sha256_file(ref.path) if ref.path.is_file() else "")
+    return f"reelforge_ref_{sha[:16]}{ref.path.suffix.lower()}"
+
+
 def values(job: JobSpec) -> dict[str, Any]:
     """What can be bound. None: this job has nothing to say, so the workflow keeps its own value."""
     f = job.frames
-    return {"prompt": job.prompt, "negative_prompt": job.negative_prompt or None, "seed": job.seed, "width": job.width, "height": job.height,
-            "frames": job.num_frames, "fps": job.fps, "image": input_name(job, "start") if f else None, "end_image": input_name(job, "end") if f and f.end else None}
+    ref0 = job.refs[0] if job.refs else None
+    ref1 = job.refs[1] if len(job.refs) > 1 else ref0
+    return {
+        "prompt": job.prompt,
+        "negative_prompt": job.negative_prompt or None,
+        "seed": job.seed,
+        "width": job.width,
+        "height": job.height,
+        "frames": job.num_frames,
+        "fps": job.fps,
+        "image": input_name(job, "start") if f else None,
+        "end_image": input_name(job, "end") if f and f.end else None,
+        "ref_image": _ref_input_name(ref0) if ref0 else None,
+        "style_image": _ref_input_name(ref1) if ref1 else None,
+    }
 
 
 def build(job: JobSpec, p: CustomParams) -> tuple[dict[str, dict], list[str]]:
@@ -113,6 +133,9 @@ def build(job: JobSpec, p: CustomParams) -> tuple[dict[str, dict], list[str]]:
         given = have[key] is not None
         if given != (key in p.bind):
             out.append(f"the job has a {slot} frame, but bind has no {key}" if given else f"bind has {key}, but the job has no {slot} frame")
+    for key in ("ref_image", "style_image"):
+        if key in p.bind and have[key] is None:
+            out.append(f"bind has {key}, but the job has no reference image")
     if job.kind == "video" and p.frame_step > 1 and job.num_frames % p.frame_step != 1:
         out.append(f"num_frames {job.num_frames} must be {p.frame_step}n+1")
     return graph, out
@@ -179,6 +202,25 @@ class ComfyCustomBackend(ComfyRemoteBackend):
         """Unload local ComfyUI models and release VRAM when the queue is idle."""
         return vram.free_comfy_vram(self.url, force=force) if self.local else False
 
+    def _send(self, job: JobSpec, graph: dict, slots: list[str]) -> RenderResult:
+        """Upload keyframes and bound reference/style images, then send the graph via ComfyRemoteBackend."""
+        uploaded: set[str] = set()
+        for slot in slots:
+            if slot in ("start", "end"):
+                path, name = getattr(job.frames, slot), input_name(job, slot)
+            elif slot == "ref_image":
+                ref = job.refs[0]
+                path, name = ref.path, _ref_input_name(ref)
+            elif slot == "style_image":
+                ref = job.refs[1] if len(job.refs) > 1 else job.refs[0]
+                path, name = ref.path, _ref_input_name(ref)
+            else:
+                raise BackendError(f"unknown upload slot {slot!r}")
+            if name not in uploaded:
+                self._upload(path, name)
+                uploaded.add(name)
+        return super()._send(job, graph, [])
+
     def submit(self, job: JobSpec) -> RenderResult:
         from .registry import local_gpu_disabled
 
@@ -192,7 +234,8 @@ class ComfyCustomBackend(ComfyRemoteBackend):
         if self.local:
             self.refuse_busy(self.max_pending)
         self.preflight(graph)
-        return self._send(job, graph, [slot for key, slot in (("image", "start"), ("end_image", "end")) if key in p.bind])
+        slots = [slot for key, slot in (("image", "start"), ("end_image", "end"), ("ref_image", "ref_image"), ("style_image", "style_image")) if key in p.bind]
+        return self._send(job, graph, slots)
 
     def _graph(self, job: JobSpec) -> dict[str, dict]:
         return build(job, CustomParams(**job.params))[0]

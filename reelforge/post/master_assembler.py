@@ -48,16 +48,44 @@ CJK = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\
 POP = (1.08, 1.16, 1.16, 1.08)
 THIN = 2  # an outline with fewer solid pixels than this around the letters does not hold after encoding, so the picture behind it is measured too
 Backing = Literal["box", "edge_band", "clean_shadow", "outline"]
-PRESETS = {"bold_pop": {"backing": "outline", "word_motion": "pop", "size": 0.085}}
+PRESETS = {
+    "bold_pop": {"backing": "outline", "word_motion": "pop", "size": 0.085},
+    "cinema_minimal": {"color": "#F5F5F0", "highlight_color": "#E6C97A", "backing": "edge_band", "size": 0.055},
+    "pastel_ink": {"color": "#2B302C", "highlight_color": "#A61C3C", "backing": "clean_shadow", "size": 0.068},
+    "handwritten_note": {"color": "#F5F7F2", "highlight_color": "#FFE066", "backing": "clean_shadow", "size": 0.07},
+    "anime_outline": {"color": "#FFFFFF", "highlight_color": "#FFE03D", "backing": "outline", "word_motion": "pop", "size": 0.082},
+    "ad_packshot": {"color": "#1F2421", "highlight_color": "#0F5C4D", "backing": "box", "size": 0.072},
+}
+_HEX_RE = re.compile(HEX)
 
 
-def preset(d):
-    """Fields of a named caption style. What stands next to the name wins."""
-    if isinstance(d, dict) and (name := d.get("preset")) is not None:
+def preset(cls, d):
+    """Fields of a named caption style plus karaoke polarity safety. What stands next to the name wins."""
+    if not isinstance(d, dict):
+        return d
+    out = dict(d)
+    if (name := out.pop("preset", None)) is not None:
         if name not in PRESETS:
             raise ValueError(f"unknown preset {name!r}, choose {', '.join(PRESETS)}")
-        return PRESETS[name] | {k: v for k, v in d.items() if k != "preset"}
-    return d
+        out = PRESETS[name] | out
+    is_karaoke = cls.__name__ == "Captions" or out.get("mode") == "karaoke"
+    if not is_karaoke:
+        return out
+    has_color = "color" in out and isinstance(out["color"], str) and bool(_HEX_RE.match(out["color"]))
+    has_hi = "highlight_color" in out and isinstance(out["highlight_color"], str) and bool(_HEX_RE.match(out["highlight_color"]))
+    if has_color:
+        l_color = float(luminance(rgb(out["color"])))
+        if not has_hi:
+            if l_color <= 0.18:
+                out["highlight_color"] = "#A61C3C"
+        else:
+            l_hi = float(luminance(rgb(out["highlight_color"])))
+            if (l_color <= 0.18) != (l_hi <= 0.18):
+                raise ValueError(
+                    f"color {out['color']} (L={l_color:.3f}) and highlight_color {out['highlight_color']} (L={l_hi:.3f}) "
+                    "cross the 0.18 luminance polarity boundary and cannot share one backing"
+                )
+    return out
 
 
 class Cut(Quiet):
@@ -69,8 +97,9 @@ class Cut(Quiet):
     sha256: str | None = Field(default=None, pattern=SHA256)
     enter: Literal["cut", "punch", "dip"] = "cut"  # punch: settles from a 10% push-in. dip: rises from 45% exposure. Both use own frames only
     transition: Transition | None = None  # instead of enter; see transitions.py
-    camera: Literal["locked", "moving"] = "moving"  # locked: a tripod or slide shot, where a still background is intended
-    NEW: ClassVar[frozenset[str]] = frozenset({"transition"})
+    camera: Literal["locked", "moving", "2d_plate"] = "moving"  # locked: tripod/slide; 2d_plate: 2D foreground over static painted plate
+    cadence: Literal[1, 2, 3] = 1  # 1: on-ones, 2: anime on-twos, 3: on-threes
+    NEW: ClassVar[frozenset[str]] = frozenset({"transition", "cadence"})
 
     @model_validator(mode="after")
     def _start(self):
@@ -134,6 +163,15 @@ class Chapter(Quiet):
         return self
 
 
+class BrandOverlay(Quiet):
+    """Optional brand watermark and end-card overlay rendered cleanly inside safe area."""
+    watermark_text: str = ""
+    watermark_position: Literal["top_left", "top_right", "bottom_left", "bottom_right"] = "top_right"
+    end_card_title: str = ""
+    end_card_cta: str = ""
+    end_card_frames: int = Field(default=0, ge=0, le=300)
+
+
 class Timeline(Quiet, Versioned):
     width: int = Field(default=1080, ge=16, multiple_of=2)
     height: int = Field(default=1920, ge=16, multiple_of=2)
@@ -147,7 +185,8 @@ class Timeline(Quiet, Versioned):
     sync_evidence: Literal["measured", "by_construction"] = "measured"  # by_construction: the sound was synthesized from these cuts
     look: Look | None = None  # colour table and grain of the whole film, under the cards
     chapters: tuple[Chapter, ...] = ()
-    NEW: ClassVar[frozenset[str]] = frozenset({"look", "chapters"})
+    brand: BrandOverlay | None = None
+    NEW: ClassVar[frozenset[str]] = frozenset({"look", "chapters", "brand"})
 
     @model_validator(mode="after")
     def _conserve(self):
@@ -181,6 +220,8 @@ class Timeline(Quiet, Versioned):
                 raise ValueError(f"chapter {ch.title!r} overlaps previous chapter")
             prev_start = ch.start_s
             prev_end = ch.end_s if ch.end_s is not None else -1.0
+        if self.brand and self.brand.end_card_frames > self.total_frames:
+            raise ValueError(f"brand end_card_frames ({self.brand.end_card_frames}) exceeds total_frames ({self.total_frames})")
         return self
 
     def handle(self, k: int) -> int:
@@ -296,24 +337,35 @@ class CardLayer:
         w, h, sa = tl.width, tl.height, tl.safe_area
         x0, x1 = round(sa.left * w), round((1 - sa.right) * w)
         y0, y1 = round(sa.top * h), round((1 - sa.bottom) * h)
-        size = round(card.size * min(w, h))
+        cur_frac = card.size
+        size = round(cur_frac * min(w, h))
         font = load_font(shown + card.second_line, size, font_path)
         missing = bytes(font.getmask("\U0010fffe"))
         if bad := [c for c in shown + card.second_line if not c.isspace() and bytes(font.getmask(c)) == missing]:
             raise ValueError(f"font has no glyph for {bad}")
-        pad, lh = round(size * 0.4), round(size * 1.6)
-        self._fonts = {s: load_font(shown, round(size * s), font_path) for s in (1.0, *POP)} if self.pop else {1.0: font}
-        if words:
-            tokens = glue(w.word for w in words)
-            rows, wide = self._slots(tokens, x1 - x0 - 2 * pad) if self.pop else (wrap_words(tokens, font, x1 - x0 - 2 * pad), 0)
-            lines = ["".join(tokens[i] for i in row).strip() for row in rows]
-        else:
-            lines, wide = wrap(card.text, font, x1 - x0 - 2 * pad), 0
-        small = round(size * 0.62)
-        under = load_font(card.second_line, small, font_path) if card.second_line else None
-        seconds = wrap(card.second_line, under, x1 - x0 - 2 * pad) if under else []
-        wide = max([wide or max(font.getlength(x) for x in lines), *(under.getlength(x) for x in seconds)]) + 2 * pad
-        tall = lh * len(lines) + round(small * 1.6) * len(seconds) + 2 * (pad // 2)
+        tokens = glue(w.word for w in words) if words else []
+
+        def _measure(frac: float):
+            sz = round(frac * min(w, h))
+            fnt = load_font(shown + card.second_line, sz, font_path)
+            p_pad, l_h = round(sz * 0.4), round(sz * 1.6)
+            self._fonts = {s: load_font(shown, round(sz * s), font_path) for s in (1.0, *POP)} if self.pop else {1.0: fnt}
+            if words:
+                rws, wd = self._slots(tokens, x1 - x0 - 2 * p_pad) if self.pop else (wrap_words(tokens, fnt, x1 - x0 - 2 * p_pad), 0)
+                lns = ["".join(tokens[i] for i in row).strip() for row in rws]
+            else:
+                rws, lns, wd = [], wrap(card.text, fnt, x1 - x0 - 2 * p_pad), 0
+            sm = round(sz * 0.62)
+            und = load_font(card.second_line, sm, font_path) if card.second_line else None
+            secs = wrap(card.second_line, und, x1 - x0 - 2 * p_pad) if und else []
+            wd = max([wd or max(fnt.getlength(x) for x in lns), *(und.getlength(x) for x in secs)]) + 2 * p_pad
+            tl_h = l_h * len(lns) + round(sm * 1.6) * len(secs) + 2 * (p_pad // 2)
+            return sz, fnt, p_pad, l_h, rws, lns, sm, und, secs, wd, tl_h
+
+        size, font, pad, lh, rows, lines, small, under, seconds, wide, tall = _measure(cur_frac)
+        while wide > x1 - x0 and cur_frac > 0.045 + 1e-9:
+            cur_frac = max(0.045, min(cur_frac - 0.005, cur_frac * (x1 - x0) / max(wide, 1.0)))
+            size, font, pad, lh, rows, lines, small, under, seconds, wide, tall = _measure(cur_frac)
         if wide > x1 - x0 or tall > y1 - y0:
             raise ValueError(f"card {shown!r} does not fit the safe area")
         top = y0 if card.position == "top" else (y0 + y1 - tall) // 2 if card.position == "center" else y1 - tall
@@ -645,9 +697,113 @@ def _joined(tl: Timeline, first: int, last: int):
             raise RuntimeError(f"{c.id}: decoded {n} frames, expected {b - a + 1}")
 
 
-def _frames(tl: Timeline, first: int = 0, last: int | None = None):
+def _frames(tl: Timeline, first: int = 0, last: int | None = None, *, font: str | None = None):
     """Yield (master index, BGR frame) for an inclusive range: everything that lies under the cards."""
-    return graded(tl.look, _joined(tl, first, tl.total_frames - 1 if last is None else last), tl.width, tl.height)
+    cut_starts = {c.first for c in tl.cuts} if (tl.look and tl.look.match_cuts) else None
+    stream = graded(tl.look, _joined(tl, first, tl.total_frames - 1 if last is None else last), tl.width, tl.height, cut_starts=cut_starts)
+    if not tl.brand:
+        return stream
+    brand_painter = _BrandPainter(tl, font)
+
+    def _with_brand():
+        for i, f in stream:
+            out = f.copy()
+            brand_painter.draw(out, i)
+            yield i, out
+
+    return _with_brand()
+
+
+class _BrandPainter:
+    """Pre-rendered watermark and end-card overlays strictly confined to Timeline.safe_area."""
+
+    def __init__(self, tl: Timeline, font_path: str | None = None):
+        self.brand = tl.brand
+        has_end = bool(
+            self.brand
+            and self.brand.end_card_frames > 0
+            and (self.brand.end_card_title.strip() or self.brand.end_card_cta.strip())
+        )
+        self.end_start = tl.total_frames - self.brand.end_card_frames if has_end else tl.total_frames + 1
+        self._wm: tuple[tuple[slice, slice], np.ndarray, np.ndarray] | None = None
+        self._ec: tuple[np.ndarray, np.ndarray] | None = None
+        if not self.brand:
+            return
+        w, h, sa = tl.width, tl.height, tl.safe_area
+        x0, x1 = round(sa.left * w), round((1 - sa.right) * w)
+        y0, y1 = round(sa.top * h), round((1 - sa.bottom) * h)
+        safe_w, safe_h = max(1, x1 - x0), max(1, y1 - y0)
+        if self.brand.watermark_text.strip():
+            wm_text = self.brand.watermark_text.strip()
+            wm_sz = max(12, round(0.032 * min(w, h)))
+            wm_font = load_font(wm_text, wm_sz, font_path)
+            while wm_sz > 10 and wm_font.getlength(wm_text) + 12 > safe_w:
+                wm_sz = max(10, wm_sz - 2)
+                wm_font = load_font(wm_text, wm_sz, font_path)
+            l, t, r, b = wm_font.getbbox(wm_text)
+            pad = max(4, wm_sz // 4)
+            bw, bh = min(safe_w, int(math.ceil(r - l)) + 2 * pad), min(safe_h, int(math.ceil(b - t)) + 2 * pad)
+            mask_img = Image.new("L", (bw, bh), 0)
+            ImageDraw.Draw(mask_img).text((pad - l, pad - t), wm_text, font=wm_font, fill=255)
+            txt = np.asarray(mask_img, np.float32) / 255.0
+            glow = np.clip(cv2.GaussianBlur(txt, (0, 0), max(1.0, wm_sz * 0.12)) * 1.4, 0, 1) * 0.45
+            a_t = (txt * 0.72)[..., None]
+            a_g = (glow * (1.0 - txt * 0.72))[..., None]
+            keep = np.repeat(1.0 - a_t - a_g, 3, axis=2).astype(np.float32)
+            add = np.repeat(255.0 * a_t, 3, axis=2).astype(np.float32)
+            pos = self.brand.watermark_position
+            px = x0 if "left" in pos else max(x0, x1 - bw)
+            py = y0 if "top" in pos else max(y0, y1 - bh)
+            self._wm = ((slice(py, py + bh), slice(px, px + bw)), keep, add)
+        if self.end_start < tl.total_frames:
+            title = self.brand.end_card_title.strip()
+            cta = self.brand.end_card_cta.strip()
+            t_sz = max(14, round(0.065 * min(w, h)))
+            c_sz = max(12, round(0.045 * min(w, h)))
+            t_font = load_font(title, t_sz, font_path) if title else None
+            c_font = load_font(cta, c_sz, font_path) if cta else None
+            t_lines = wrap(title, t_font, safe_w - 16) if t_font else []
+            c_lines = wrap(cta, c_font, safe_w - 16) if c_font else []
+            t_lh = round(t_sz * 1.45)
+            c_lh = round(c_sz * 1.45)
+            gap = round(c_sz * 0.6) if (t_lines and c_lines) else 0
+            total_h = len(t_lines) * t_lh + gap + len(c_lines) * c_lh
+            has_center_card = any(c.position == "center" and c.last >= self.end_start for c in tl.cards)
+            if has_center_card:
+                has_top_card = any(c.position == "top" and c.last >= self.end_start for c in tl.cards)
+                cy0 = (y0 + max(0, (safe_h // 3 - total_h) // 2)) if not has_top_card else max(y0, y1 - total_h)
+            else:
+                cy0 = max(y0, y0 + (safe_h - total_h) // 2)
+            cx = (x0 + x1) / 2
+            t_img = Image.new("L", (w, h), 0)
+            c_img = Image.new("L", (w, h), 0)
+            dt, dc = ImageDraw.Draw(t_img), ImageDraw.Draw(c_img)
+            cur_y = cy0
+            for ln in t_lines:
+                if cur_y + t_lh <= y1:
+                    dt.text((cx, cur_y + t_lh / 2), ln, font=t_font, fill=255, anchor="mm")
+                cur_y += t_lh
+            cur_y += gap
+            for ln in c_lines:
+                if cur_y + c_lh <= y1:
+                    dc.text((cx, cur_y + c_lh / 2), ln, font=c_font, fill=255, anchor="mm")
+                cur_y += c_lh
+            tm = (np.asarray(t_img, np.float32) / 255.0)[..., None]
+            cm = (np.asarray(c_img, np.float32) / 255.0)[..., None]
+            bg_alpha = 0.72
+            text_cov = np.clip(tm + cm, 0.0, 1.0)
+            keep = np.repeat((1.0 - bg_alpha) * (1.0 - text_cov), 3, axis=2).astype(np.float32)
+            # Title pure white, CTA warm #FFC83D (BGR: 61, 200, 255)
+            cta_bgr = np.array([61.0, 200.0, 255.0], dtype=np.float32)
+            add = (255.0 * tm + cta_bgr * cm).astype(np.float32)
+            self._ec = (keep, add)
+
+    def draw(self, frame: np.ndarray, index: int) -> None:
+        if self._wm is not None:
+            crop, keep, add = self._wm
+            frame[crop] = _over(frame[crop], (keep, add))
+        if self._ec is not None and index >= self.end_start:
+            frame[:] = _over(frame, self._ec)
 
 
 def narrated(tl: Timeline, out, voice: Path | None = None, words: Path | None = None, style: dict | None = None) -> tuple[Timeline, dict]:
@@ -682,12 +838,12 @@ def _solve_cards_streaming(tl: Timeline, font: str | None) -> tuple[list, list[d
     lows = [math.inf] * len(entries)
     texts = [""] * len(entries)
     active_layers: dict[int, CardLayer] = {}
-    min_first = min(part.first for _, part, _ in entries)
+    min_first = 0 if (tl.look and tl.look.match_cuts) else min(part.first for _, part, _ in entries)
     max_last = max(part.last for _, part, _ in entries)
     starts: dict[int, list[int]] = {}
     for idx, (_, part, _) in enumerate(entries):
         starts.setdefault(part.first, []).append(idx)
-    for i, f in _frames(tl, min_first, max_last):
+    for i, f in _frames(tl, min_first, max_last, font=font):
         for idx in starts.get(i, ()):
             _, part, words = entries[idx]
             layer = CardLayer(part, tl, font, words)
@@ -761,7 +917,7 @@ def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
     part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix}")
     try:
         with Encoder(part, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames, loop_audio=tl.audio_loop, codec=codec) as enc:
-            for i, f in _frames(tl):
+            for i, f in _frames(tl, font=font):
                 active = [k for k, (card, _, _) in enumerate(todo) if card.first <= i <= card.last]
                 for k in [k for k in layers if k not in active]:
                     del layers[k]

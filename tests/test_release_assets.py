@@ -89,8 +89,12 @@ def test_showcase_gif(name):
 
 
 def test_only_the_showcase_is_in_assets():
-    want = [f"{n}.gif" for n in GIFS] + [f"hero_{n}.report.json" for n in HERO] + ["gates_off_vs_on.png"]
+    want = [f"{n}.gif" for n in GIFS] + [f"hero_{n}.report.json" for n in HERO] + ["gates_off_vs_on.png", "styles_showcase.png"]
     assert sorted(p.name for p in (ROOT / "docs/assets").iterdir()) == sorted(want)
+    showcase = ROOT / "docs/assets/styles_showcase.png"
+    assert 10_000 < showcase.stat().st_size < 450 * 1024
+    with Image.open(showcase) as im:
+        assert im.format == "PNG" and im.width > 400 and im.height > 300
 
 
 @pytest.mark.parametrize("name", HERO)

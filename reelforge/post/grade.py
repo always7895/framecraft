@@ -12,29 +12,53 @@ import threading
 from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 import cv2
 import numpy as np
 from pydantic import Field, model_validator
 
-from reelforge.backends.base import Strict
+from reelforge.backends.base import Quiet
 from reelforge.media import _Limit, kill_tree, tool, total_s
 
 MAX_GRAIN = 3.0  # above this, grain would hide a still picture from the static and frozen background checks
 MAX_BYTES = 24 * 1024**2
 SIZE = 33
+BUILT_IN_LUTS = (
+    "warm_film",
+    "cool_tech",
+    "mono",
+    "teal_orange",
+    "bleach_bypass",
+    "pastel_airy",
+    "cel_vivid",
+    "commercial_clean",
+)
+BuiltInLut = Literal[
+    "warm_film",
+    "cool_tech",
+    "mono",
+    "teal_orange",
+    "bleach_bypass",
+    "pastel_airy",
+    "cel_vivid",
+    "commercial_clean",
+]
+Letterbox = Literal["none", "2.39:1", "1.85:1"]
 
 
-class Look(Strict):
-    lut: Literal["warm_film", "cool_tech", "mono"] | Path | None = None  # Path, so the MCP server can keep it inside its folder
+class Look(Quiet):
+    lut: BuiltInLut | Path | None = None  # Path, so the MCP server can keep it inside its folder
     grain: float = Field(default=0.0, ge=0, le=MAX_GRAIN)  # sigma in 8-bit steps at 1080p, less for smaller films
     seed: int = Field(default=0, ge=0, le=2**32 - 1)
+    letterbox: Letterbox = "none"
+    match_cuts: bool = False
+    NEW: ClassVar[frozenset[str]] = frozenset({"letterbox", "match_cuts"})
 
     @model_validator(mode="after")
     def _suffix(self):
         if isinstance(self.lut, Path) and self.lut.suffix.lower() != ".cube":
-            raise ValueError(f"unknown lut {self.lut.name}: give warm_film, cool_tech, mono or a .cube file")
+            raise ValueError(f"unknown lut {self.lut.name}: give {', '.join(BUILT_IN_LUTS)} or a .cube file")
         return self
 
     def errors(self) -> list[str]:
@@ -83,9 +107,103 @@ def built_in(name: str) -> np.ndarray:
     y = (x @ [0.2126, 0.7152, 0.0722])[:, None]
     if name == "mono":
         return np.repeat(y * y * (3 - 2 * y) * 0.5 + y * 0.5, 3, axis=1)
-    curve = 0.65 * x + 0.35 * x * x * (3 - 2 * x)  # a mild S
-    low, high = {"warm_film": ([-0.01, 0.01, 0.03], [0.05, 0.015, -0.05]), "cool_tech": ([-0.02, 0.005, 0.035], [-0.03, 0.01, 0.03])}[name]
-    return (curve + (1 - y) ** 2 * y * 4 * np.array(low) + y * np.array(high)).clip(0, 1)
+    if name in ("warm_film", "cool_tech"):
+        curve = 0.65 * x + 0.35 * x * x * (3 - 2 * x)  # a mild S
+        low, high = {"warm_film": ([-0.01, 0.01, 0.03], [0.05, 0.015, -0.05]), "cool_tech": ([-0.02, 0.005, 0.035], [-0.03, 0.01, 0.03])}[name]
+        return (curve + (1 - y) ** 2 * y * 4 * np.array(low) + y * np.array(high)).clip(0, 1)
+    s_curve = x * x * (3 - 2 * x)
+    if name == "teal_orange":
+        curve = 0.60 * x + 0.40 * s_curve
+        sat = y + 1.08 * (curve - y)
+        return (sat + (1 - y) ** 2 * y * 4 * np.array([-0.045, 0.02, 0.055]) + y * np.array([0.06, 0.015, -0.06])).clip(0, 1)
+    if name == "bleach_bypass":
+        desat = 0.55 * x + 0.45 * y
+        s_desat = desat * desat * (3 - 2 * desat)
+        return (0.35 * desat + 0.65 * s_desat + (1 - y) ** 2 * y * 4 * np.array([-0.015, 0.0, 0.02])).clip(0, 1)
+    if name == "pastel_airy":
+        lifted = 0.05 + 0.93 * x
+        soft = 0.82 * lifted + 0.18 * (0.05 + 0.93 * y)
+        return (soft + y * np.array([0.02, 0.015, 0.005])).clip(0, 1)
+    if name == "cel_vivid":
+        vivid = (y + 1.25 * (x - y)).clip(0, 1)
+        s_vivid = vivid * vivid * (3 - 2 * vivid)
+        return (0.75 * vivid + 0.25 * s_vivid + y * np.array([0.015, 0.01, 0.01])).clip(0, 1)
+    if name == "commercial_clean":
+        curve = 0.80 * x + 0.20 * s_curve
+        clean = y + 1.08 * (curve - y)
+        return (clean + y * np.array([0.01, 0.01, 0.01])).clip(0, 1)
+    raise ValueError(f"unknown built-in lut {name!r}")
+
+
+def active_window(width: int, height: int, letterbox: str) -> tuple[int, int]:
+    """Return (y0, y1) vertical slice of the active image inside deterministic letterbox bars."""
+    ratios = {"2.39:1": 2.39, "1.85:1": 1.85}
+    ratio = ratios.get(letterbox)
+    if not ratio or width <= 0 or height <= 0:
+        return 0, height
+    active_h = max(2, min(height, int(round(width / ratio))))
+    if active_h >= height:
+        return 0, height
+    bar = (height - active_h) // 2
+    return bar, height - bar
+
+
+def apply_letterbox(frame: np.ndarray, letterbox: str) -> np.ndarray:
+    """Paint deterministic black letterbox bars when letterbox != 'none'."""
+    if letterbox == "none":
+        return frame
+    h, w = frame.shape[:2]
+    y0, y1 = active_window(w, h, letterbox)
+    if y0 == 0 and y1 == h:
+        return frame
+    out = frame.copy()
+    out[:y0] = 0
+    out[y1:] = 0
+    return out
+
+
+def match_cut_gains(ref_bgr: np.ndarray, cur_bgr: np.ndarray) -> tuple[float, float, float]:
+    """Compute bounded +-12% YCrCb luma/chroma matching gains from ref_bgr to cur_bgr."""
+    ref_ycc = cv2.cvtColor(ref_bgr, cv2.COLOR_BGR2YCrCb).astype(np.float32)
+    cur_ycc = cv2.cvtColor(cur_bgr, cv2.COLOR_BGR2YCrCb).astype(np.float32)
+    gains: list[float] = []
+    for ch in range(3):
+        r_m = max(1.0, float(ref_ycc[..., ch].mean()))
+        c_m = max(1.0, float(cur_ycc[..., ch].mean()))
+        gains.append(float(np.clip(r_m / c_m, 0.88, 1.12)))
+    return gains[0], gains[1], gains[2]
+
+
+def apply_cut_gains(frame_bgr: np.ndarray, gains: tuple[float, float, float]) -> np.ndarray:
+    """Apply bounded YCrCb luma/chroma gains to a BGR uint8 frame."""
+    if gains == (1.0, 1.0, 1.0):
+        return frame_bgr
+    ycc = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2YCrCb).astype(np.float32)
+    ycc[..., 0] = np.clip(ycc[..., 0] * gains[0], 0.0, 255.0)
+    ycc[..., 1] = np.clip(ycc[..., 1] * gains[1], 0.0, 255.0)
+    ycc[..., 2] = np.clip(ycc[..., 2] * gains[2], 0.0, 255.0)
+    return cv2.cvtColor(np.rint(ycc).astype(np.uint8), cv2.COLOR_YCrCb2BGR)
+
+
+def _match_cuts_stream(
+    frames: Iterator[tuple[int, np.ndarray]],
+    cut_starts: frozenset[int] | set[int] | None = None,
+) -> Iterator[tuple[int, np.ndarray]]:
+    """Bounded +-12% cross-cut luma/chroma matching, constant per cut so intra-shot motion never flickers."""
+    ref_frame: np.ndarray | None = None
+    prev_frame: np.ndarray | None = None
+    gains: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    for i, f in frames:
+        if ref_frame is None:
+            ref_frame = f.copy()
+            gains = (1.0, 1.0, 1.0)
+        elif cut_starts is not None:
+            if i in cut_starts:
+                gains = match_cut_gains(ref_frame, f)
+        elif prev_frame is not None and float(np.abs(f.astype(np.int16) - prev_frame).mean()) > 25.0:
+            gains = match_cut_gains(ref_frame, f)
+        prev_frame = f
+        yield i, apply_cut_gains(f, gains)
 
 
 def _through(table: np.ndarray, frames: Iterator[tuple[int, np.ndarray]], width: int, height: int) -> Iterator[tuple[int, np.ndarray]]:
@@ -201,7 +319,21 @@ def grain(frame: np.ndarray, look: Look, index: int, *, out: np.ndarray | None =
     return dst_full
 
 
-def graded(look: Look | None, frames: Iterator[tuple[int, np.ndarray]], width: int, height: int) -> Iterator[tuple[int, np.ndarray]]:
+def graded(
+    look: Look | None,
+    frames: Iterator[tuple[int, np.ndarray]],
+    width: int,
+    height: int,
+    *,
+    cut_starts: frozenset[int] | set[int] | None = None,
+) -> Iterator[tuple[int, np.ndarray]]:
     if look and look.lut:
         frames = _through(read_cube(look.lut) if isinstance(look.lut, Path) else built_in(look.lut), frames, width, height)
-    return ((i, grain(f, look, i)) for i, f in frames) if look and look.grain else frames
+    if look and look.match_cuts:
+        frames = _match_cuts_stream(frames, cut_starts=cut_starts)
+    if look and look.grain:
+        frames = ((i, grain(f, look, i)) for i, f in frames)
+    if look and look.letterbox != "none":
+        lb = look.letterbox
+        frames = ((i, apply_letterbox(f, lb)) for i, f in frames)
+    return frames
