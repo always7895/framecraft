@@ -12,6 +12,7 @@
   reelforge autopilot BRIEF.json --out DIR         brief to publishing package, all gates; --demo runs offline
   reelforge autopilot --topic "SUBJECT" --out DIR  the same from a subject, planned by the language model you set up
   reelforge create --topic "T" | --script S --out DIR  one-command HOLD film from topic or script (offline or cloud)
+  reelforge novel2series NOVEL.md --out DIR        compile long-form manuscript into SeriesBible + ep_01..ep_N HOLD briefs
   reelforge publish --video FILM.mp4 --platforms A,B --meta META.json   checks and package; sends only with --approve-publish
   reelforge hooks BRIEF.json --axes AXES.json --out DIR   one brief per hook variant, each against the same control
   reelforge hook-gate FILM.mp4 --timeline T.json   what the first 3 seconds show and say
@@ -79,7 +80,8 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "longform": "post.longform", "ideate": "crew.ideation",
          "screen": "post.screen_composer", "localize": "audio.localize",
          "lip-sync": "qa.lip_sync_gate", "broll": "post.broll",
-         "init": "profile", "harness": "harness", "styles": "styles"}
+         "init": "profile", "harness": "harness", "styles": "styles",
+         "novel2series": "planner.novel2series"}
 
 
 def main(argv=None) -> int:

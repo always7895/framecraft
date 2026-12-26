@@ -84,7 +84,7 @@ def prepare(run_dir: Path, reg: Prereg) -> list[str]:
 
 
 # ---------- transcript audit ----------
-_ABS = re.compile(r"(?<![\w.:/}`)\]])(?:[a-z]:/|/(?!/))[^\s\"'`|;&<>()\[\]{},]+", re.I)
+_ABS = re.compile(r"(?<![\w.:/}`)\]])(?:[a-z]:/[^\s\"'`|;&<>()\[\]{},]+|/(?!/)(?:[a-z0-9_.-]{2,}|[a-z]/)[^\s\"'`|;&<>()\[\]{},]*)", re.I)
 _CONCAT_PREFIX = re.compile(r"\+\s*['\"]$")
 
 

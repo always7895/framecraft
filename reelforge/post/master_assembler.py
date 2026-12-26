@@ -19,7 +19,9 @@ import re
 import subprocess
 import time
 import uuid
+from collections.abc import Sequence
 from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Literal, NamedTuple
 
@@ -143,6 +145,24 @@ def preset(cls, d):
     return out
 
 
+class SpeedRampSpec(Quiet):
+    """Frame-conserving monotonic time-warp inside a Cut (preserves Cut.frames and 0-frame audio lock)."""
+    curve: Literal["ease_in_out", "punch_slow_mo", "hero_ramp"] = "ease_in_out"
+    strength: float = Field(default=0.45, ge=0.0, le=0.85)
+    shutter_blend: bool = True
+
+
+def _speed_ramp_u(u: float, spec: SpeedRampSpec) -> float:
+    """Strictly monotonic warp u in [0, 1] -> [0, 1] with exact boundary preservation u(0)=0, u(1)=1."""
+    u = max(0.0, min(1.0, u))
+    s = spec.strength
+    if spec.curve == "ease_in_out":
+        return max(0.0, min(1.0, u - (s / (2.0 * math.pi)) * math.sin(2.0 * math.pi * u)))
+    if spec.curve == "punch_slow_mo":
+        return max(0.0, min(1.0, u + (s / (2.0 * math.pi)) * math.sin(2.0 * math.pi * u)))
+    return max(0.0, min(1.0, (1.0 - s) * u + s * u * u))
+
+
 class Cut(Quiet):
     id: str
     first: int = Field(ge=0)  # master frames, inclusive
@@ -156,7 +176,8 @@ class Cut(Quiet):
     cadence: Literal[1, 2, 3] = 1  # 1: on-ones, 2: anime on-twos, 3: on-threes
     matte: Path | None = None  # optional grayscale foreground alpha matte video for behind_subject compositing
     matte_sha256: str | None = Field(default=None, pattern=SHA256)
-    NEW: ClassVar[frozenset[str]] = frozenset({"transition", "cadence", "matte", "matte_sha256"})
+    speed_ramp: SpeedRampSpec | None = None  # frame-conserving analytical shutter-angle speed ramp
+    NEW: ClassVar[frozenset[str]] = frozenset({"transition", "cadence", "matte", "matte_sha256", "speed_ramp"})
 
     @model_validator(mode="after")
     def _start(self):
@@ -238,6 +259,15 @@ class BrandOverlay(Quiet):
     end_card_frames: int = Field(default=0, ge=0, le=300)
 
 
+class SplitStreamSpec(Quiet):
+    """Declarative dual-stream retention split (secondary kinetic sub-stream composited before CardLayer WCAG solve)."""
+    source: Path
+    sha256: str | None = Field(default=None, pattern=SHA256)
+    ratio: float = Field(default=0.38, ge=0.2, le=0.5)
+    position: Literal["bottom", "top"] = "bottom"
+    divider_px: int = Field(default=4, ge=0, le=12)
+
+
 class Timeline(Quiet, Versioned):
     width: int = Field(default=1080, ge=16, multiple_of=2)
     height: int = Field(default=1920, ge=16, multiple_of=2)
@@ -252,7 +282,8 @@ class Timeline(Quiet, Versioned):
     look: Look | None = None  # colour table and grain of the whole film, under the cards
     chapters: tuple[Chapter, ...] = ()
     brand: BrandOverlay | None = None
-    NEW: ClassVar[frozenset[str]] = frozenset({"look", "chapters", "brand"})
+    split_stream: SplitStreamSpec | None = None
+    NEW: ClassVar[frozenset[str]] = frozenset({"look", "chapters", "brand", "split_stream"})
 
     @model_validator(mode="after")
     def _conserve(self):
@@ -338,6 +369,14 @@ class Timeline(Quiet, Versioned):
                     if c.trim + need > minfo["frames"]:
                         out.append(f"{c.id}: matte needs source frames {c.trim}..{c.trim + need - 1}, file has {minfo['frames']}")
         out += self.look.errors() if self.look else []
+        if self.split_stream is not None:
+            ss = self.split_stream
+            if not ss.source.is_file():
+                out.append(f"split_stream: missing {ss.source.name}")
+            elif not is_media(ss.source):
+                out.append(f"split_stream: {ss.source.name} is not a video file")
+            elif ss.sha256 and sha256_file(ss.source) != ss.sha256:
+                out.append(f"split_stream: {ss.source.name} hash mismatch")
         if self.audio and not self.audio.is_file():
             out.append(f"missing audio {self.audio.name}")
         out += [f"missing words {f.name}" for f in dict.fromkeys(c.words for c in self.cards if c.words) if not f.is_file()]
@@ -352,10 +391,15 @@ def find_font() -> str:
     raise FileNotFoundError("no CJK font found; set REELFORGE_FONT")
 
 
+@lru_cache(maxsize=64)
+def _truetype_cached(font_file: str, size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(font_file, size)
+
+
 def load_font(text: str, size: int, path: str | None = None) -> ImageFont.FreeTypeFont:
     """The CJK font, or the one built into Pillow when there is none and the text does not need it."""
     try:
-        return ImageFont.truetype(path or find_font(), size)
+        return _truetype_cached(path or find_font(), size)
     except FileNotFoundError:
         if CJK.search(text):
             raise
@@ -566,7 +610,9 @@ class CardLayer:
         self.text = letters.astype(np.float32) / 255
         # Every style fades outwards only: the core stays solid, so contrast is the same under every glyph.
         if card.backing == "box":
-            self.backing = np.maximum(back, np.clip(cv2.GaussianBlur(back, (0, 0), size * 0.22) * 1.6, 0, 1))
+            sigma = size * 0.22
+            self.backing = _roi_op(back, max(4, math.ceil(sigma * 4.5) + 2),
+                                   lambda b: np.maximum(b, np.clip(cv2.GaussianBlur(b, (0, 0), sigma) * 1.6, 0, 1)))
         elif card.backing == "edge_band":
             self.backing = self._band(card.position, min(b[1] for b in self.lines) - pad, max(b[3] for b in self.lines) + pad, size * 3.2, w, h)
         elif card.backing == "clean_shadow":
@@ -574,10 +620,11 @@ class CardLayer:
             for k in range(len(words) if self.pop else 0):
                 for s in set(self._pop_curve):
                     self._paste(most, whole, k, s)
-            wide_, soft = _grown(most, self.rim + 2), _grown(most, 2 * self.rim)
-            self.backing = np.maximum(wide_, np.clip(cv2.GaussianBlur(soft, (0, 0), size * 0.3) * 1.15, 0, 1))
+            sigma = size * 0.3
+            r_pad = max(2 * self.rim + 2, math.ceil(sigma * 4.5) + 2 * self.rim + 4)
+            self.backing = _roi_op(most, r_pad, lambda m: np.maximum(_grown(m, self.rim + 2), np.clip(cv2.GaussianBlur(_grown(m, 2 * self.rim), (0, 0), sigma) * 1.15, 0, 1)))
         else:
-            self.backing = _outline(letters, self.stroke)
+            self.backing = _roi_op(letters, self.stroke + 2, lambda m: _outline(m, self.stroke))
         self.zone = self._zone(letters)
         self.shift = round(size * 0.6) if card.motion in ("rise", "stagger") else 0
         slam_pad = round(size * 0.35) if card.motion == "slam" else 0
@@ -688,12 +735,17 @@ class CardLayer:
 
     def _zone(self, letters: np.ndarray) -> np.ndarray:
         """Pixels that count as text background, for the solver here and for the gate on the finished film alike."""
-        zone = cv2.dilate((letters > 0).astype(np.uint8), np.ones((2 * self.near + 1,) * 2, np.uint8)) == 0
-        if self.card.backing == "clean_shadow":
-            zone &= _grown(letters, self.rim) > 0
-        elif self.card.backing == "outline":  # its outermost pixel mixes with the picture when the film is encoded
-            zone &= _grown(letters, self.stroke + self.rim if self.thin else self.stroke - 1) > 0
-        return zone
+        def _compute(sub: np.ndarray) -> np.ndarray:
+            z = cv2.dilate((sub > 0).astype(np.uint8), np.ones((2 * self.near + 1,) * 2, np.uint8)) == 0
+            if self.card.backing == "clean_shadow":
+                z &= _grown(sub, self.rim) > 0
+            elif self.card.backing == "outline":  # its outermost pixel mixes with the picture when the film is encoded
+                z &= _grown(sub, self.stroke + self.rim if self.thin else self.stroke - 1) > 0
+            return z
+
+        outside = False if self.card.backing in ("clean_shadow", "outline") else True
+        pad = max(self.near, self.rim, self.stroke + self.rim) + 2
+        return _roi_op(letters, pad, _compute, fill=outside, dtype=bool)
 
     def mask_at(self, index: int | None) -> Mask:
         """The letters in this master frame: which word has the highlight colour, and its size. None: the card at rest."""
@@ -1045,6 +1097,23 @@ def _over(picture: np.ndarray, mix: tuple[np.ndarray, np.ndarray]) -> np.ndarray
     return np.rint(cv2.add(cv2.multiply(picture.astype(np.float32), mix[0]), mix[1])).astype(np.uint8)
 
 
+def _roi_op(arr: np.ndarray, pad: int, fn, *, fill=0.0, dtype=np.float32) -> np.ndarray:
+    """Apply a local spatial operator strictly inside the padded nonzero bounding box of `arr` (bit-exact outside)."""
+    h, w = arr.shape[:2]
+    row_any = np.any(arr, axis=1)
+    if not row_any.any():
+        return np.full((h, w), fill, dtype=dtype)
+    ys = np.flatnonzero(row_any)
+    xs = np.flatnonzero(np.any(arr[ys[0] : ys[-1] + 1], axis=0))
+    y0, y1 = max(0, int(ys[0]) - pad), min(h, int(ys[-1]) + 1 + pad)
+    x0, x1 = max(0, int(xs[0]) - pad), min(w, int(xs[-1]) + 1 + pad)
+    if y0 == 0 and y1 == h and x0 == 0 and x1 == w:
+        return fn(arr)
+    out = np.full((h, w), fill, dtype=dtype)
+    out[y0:y1, x0:x1] = fn(arr[y0:y1, x0:x1])
+    return out
+
+
 def _grown(letters: np.ndarray, r: int) -> np.ndarray:
     """1 within r pixels of a letter, else 0."""
     return cv2.dilate((letters > 0).astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2))
@@ -1125,15 +1194,38 @@ def _joined(tl: Timeline, first: int, last: int):
         if t and t.handle and a - c.first < t.frames:  # what the clip before shows behind its own end
             p, skip = tl.cuts[k - 1], a - c.first
             old = decode(p.source, tl.width, tl.height, start=p.trim + p.frames + skip, count=min(b - a + 1, t.frames - skip), fit="cover")
-        for f in decode(c.source, tl.width, tl.height, start=c.trim + a - c.first, count=b - a + 1, fit="cover"):
-            at = a + n - c.first
-            if t and at < t.frames:
-                if old and (before := next(old, None)) is None:
-                    raise RuntimeError(f"{tl.cuts[k - 1].id}: no frames left for the {t.kind} into {c.id}")
-                yield a + n, cross(before, f, t, at) if old else own(f, t, at)
-            else:
-                yield a + n, _enter(f, c.enter, at)
-            n += 1
+        if c.speed_ramp is not None and c.frames >= 4:
+            raw_frames = list(decode(c.source, tl.width, tl.height, start=c.trim, count=c.frames, fit="cover"))
+            if len(raw_frames) != c.frames:
+                raise RuntimeError(f"{c.id}: decoded {len(raw_frames)} frames, expected {c.frames}")
+            for idx in range(a, b + 1):
+                at = idx - c.first
+                src_pos = _speed_ramp_u(at / (c.frames - 1), c.speed_ramp) * (c.frames - 1)
+                i0 = int(math.floor(src_pos))
+                i1 = min(c.frames - 1, i0 + 1)
+                frac = src_pos - i0
+                f = (
+                    cv2.addWeighted(raw_frames[i0], 1.0 - frac, raw_frames[i1], frac, 0.0)
+                    if (c.speed_ramp.shutter_blend and i0 != i1 and frac > 1e-4)
+                    else raw_frames[round(src_pos)]
+                )
+                if t and at < t.frames:
+                    if old and (before := next(old, None)) is None:
+                        raise RuntimeError(f"{tl.cuts[k - 1].id}: no frames left for the {t.kind} into {c.id}")
+                    yield idx, cross(before, f, t, at) if old else own(f, t, at)
+                else:
+                    yield idx, _enter(f, c.enter, at)
+                n += 1
+        else:
+            for f in decode(c.source, tl.width, tl.height, start=c.trim + a - c.first, count=b - a + 1, fit="cover"):
+                at = a + n - c.first
+                if t and at < t.frames:
+                    if old and (before := next(old, None)) is None:
+                        raise RuntimeError(f"{tl.cuts[k - 1].id}: no frames left for the {t.kind} into {c.id}")
+                    yield a + n, cross(before, f, t, at) if old else own(f, t, at)
+                else:
+                    yield a + n, _enter(f, c.enter, at)
+                n += 1
         if old:
             old.close()
         if n != b - a + 1:
@@ -1160,7 +1252,33 @@ def _matte_frames(tl: Timeline, first: int = 0, last: int | None = None):
                 old = decode(p.matte, tl.width, tl.height, start=p.trim + p.frames + skip, count=min(count, trans_left), gray=True, fit="cover")
             if t.kind == "luma_wipe":
                 vid_trans = decode(c.source, tl.width, tl.height, start=c.trim + skip, count=min(count, trans_left), fit="cover")
-        for g in decode(c.matte, tl.width, tl.height, start=c.trim + a - c.first, count=count, gray=True, fit="cover"):
+        if c.speed_ramp is not None and c.frames >= 4:
+            raw_mattes = list(decode(c.matte, tl.width, tl.height, start=c.trim, count=c.frames, gray=True, fit="cover"))
+            if len(raw_mattes) != c.frames:
+                raise RuntimeError(f"{c.id}: matte decoded {len(raw_mattes)} frames, expected {c.frames}")
+
+            def _matte_seq(frames_buf=raw_mattes, cut=c, lo_i=a, hi_i=b):
+                sr = cut.speed_ramp
+                assert sr is not None
+                for idx in range(lo_i, hi_i + 1):
+                    at_i = idx - cut.first
+                    src_pos = _speed_ramp_u(at_i / (cut.frames - 1), sr) * (cut.frames - 1)
+                    i0 = int(math.floor(src_pos))
+                    i1 = min(cut.frames - 1, i0 + 1)
+                    frac = src_pos - i0
+                    yield (
+                        cv2.addWeighted(frames_buf[i0], 1.0 - frac, frames_buf[i1], frac, 0.0)
+                        if (sr.shutter_blend and i0 != i1 and frac > 1e-4)
+                        else frames_buf[round(src_pos)]
+                    )
+            matte_src_iter = _matte_seq()
+        else:
+            matte_src_iter = decode(c.matte, tl.width, tl.height, start=c.trim + a - c.first, count=count, gray=True, fit="cover")
+
+        split_ss = tl.split_stream
+        sub_h = max(16, (round(tl.height * split_ss.ratio) // 2) * 2) if split_ss is not None else 0
+        main_h = (tl.height - sub_h) if split_ss is not None else tl.height
+        for g in matte_src_iter:
             at = a + n - c.first
             if t and at < t.frames:
                 if t.handle:
@@ -1178,7 +1296,16 @@ def _matte_frames(tl: Timeline, first: int = 0, last: int | None = None):
                 m = cv2.warpAffine(g, emat, (g.shape[1], g.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
             else:
                 m = g
-            yield a + n, (m.astype(np.float32) / 255.0)
+            alpha_f = m.astype(np.float32) / 255.0
+            if split_ss is not None:
+                m_res = cv2.resize(alpha_f, (tl.width, main_h), interpolation=cv2.INTER_AREA)
+                full_m = np.zeros((tl.height, tl.width), dtype=np.float32)
+                if split_ss.position == "bottom":
+                    full_m[:main_h] = m_res
+                else:
+                    full_m[sub_h:] = m_res
+                alpha_f = full_m
+            yield a + n, alpha_f
             n += 1
         if old:
             old.close()
@@ -1188,10 +1315,59 @@ def _matte_frames(tl: Timeline, first: int = 0, last: int | None = None):
             raise RuntimeError(f"{c.id}: matte decoded {n} frames, expected {count}")
 
 
+def _stream_split_frames(source: Path, width: int, height: int, first: int, end: int, sub_total: int):
+    """Stream exact secondary split frames for absolute indices [first..end] modulo sub_total in O(1) RAM."""
+    cur = first
+    while cur <= end:
+        s_start = cur % sub_total
+        take = min(end - cur + 1, sub_total - s_start)
+        got = 0
+        for sf in decode(source, width, height, start=s_start, count=take, fit="cover"):
+            yield cur + got, sf
+            got += 1
+        if got != take:
+            raise RuntimeError(f"split_stream {source.name}: decoded {got} frames from {s_start}, expected {take}")
+        cur += take
+
+
 def _frames(tl: Timeline, first: int = 0, last: int | None = None, font: str | None = None):
     """Yield (master index, BGR frame) for an inclusive range: everything that lies under the cards."""
+    end = tl.total_frames - 1 if last is None else last
     cut_starts = {c.first for c in tl.cuts} if (tl.look and tl.look.match_cuts) else None
-    stream = graded(tl.look, _joined(tl, first, tl.total_frames - 1 if last is None else last), tl.width, tl.height, cut_starts=cut_starts)
+    stream = graded(tl.look, _joined(tl, first, end), tl.width, tl.height, cut_starts=cut_starts)
+    if tl.split_stream is not None:
+        ss = tl.split_stream
+        sub_h = max(16, (round(tl.height * ss.ratio) // 2) * 2)
+        main_h = tl.height - sub_h
+        div = ss.divider_px
+        sub_total = max(1, int(probe(ss.source)["frames"]))
+
+        def _with_split(base_stream):
+            sub_iter = _stream_split_frames(ss.source, tl.width, sub_h, first, end, sub_total)
+            try:
+                for i, f in base_stream:
+                    si, sub_f = next(sub_iter)
+                    if si != i:
+                        raise RuntimeError(f"split_stream index {si} drifted from frame {i}")
+                    main_r = cv2.resize(f, (tl.width, main_h), interpolation=cv2.INTER_AREA)
+                    canvas = np.empty_like(f)
+                    if ss.position == "bottom":
+                        canvas[:main_h] = main_r
+                        canvas[main_h:] = sub_f
+                        if div > 0:
+                            y_d0 = max(0, main_h - div // 2)
+                            canvas[y_d0 : min(tl.height, y_d0 + div)] = 28
+                    else:
+                        canvas[:sub_h] = sub_f
+                        canvas[sub_h:] = main_r
+                        if div > 0:
+                            y_d0 = max(0, sub_h - div // 2)
+                            canvas[y_d0 : min(tl.height, y_d0 + div)] = 28
+                    yield i, canvas
+            finally:
+                sub_iter.close()
+
+        stream = _with_split(stream)
     if not tl.brand:
         return stream
     brand_painter = _BrandPainter(tl, font)
@@ -1451,16 +1627,23 @@ def assemble(tl: Timeline, out, font: str | None = None, *, encoder: str = hardw
     return {"frames": tl.total_frames, "cards": report, "sha256": sha256_file(out), "encoder_used": codec.name, "fallback_reason": why}
 
 
-def _draw_stack(frame: np.ndarray, active_layers: list[CardLayer], index: int) -> None:
+def _draw_stack(
+    frame: np.ndarray,
+    active_layers: list[CardLayer],
+    index: int,
+    *,
+    extra_protect: Sequence[CardLayer] = (),
+) -> None:
     """Draw one or more co-active CardLayers cleanly: all backings first (edge_band lowest), then all pills & glyphs on top."""
-    if len(active_layers) == 1:
+    if len(active_layers) == 1 and not extra_protect:
         active_layers[0].draw(frame, index)
         return
     h, w = frame.shape[:2]
+    all_peer = (*active_layers, *extra_protect)
     for lr in sorted(active_layers, key=lambda x: 0 if x.card.backing == "edge_band" else 1):
         protect: np.ndarray | None = None
         if lr.card.backing == "edge_band":
-            opp = [other for other in active_layers if other is not lr and other.under != lr.under]
+            opp = [other for other in all_peer if other is not lr and other.under != lr.under]
             if opp:
                 oy0, oy1 = lr.crop[0].start, lr.crop[0].stop
                 ox0, ox1 = lr.crop[1].start, lr.crop[1].stop
@@ -1522,7 +1705,7 @@ def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
                         fg = np.clip(mf, 0.0, 1.0)[..., None]
                         f = np.rint(fg * base_graded.astype(np.float32) + (1.0 - fg) * bg_layer.astype(np.float32)).astype(np.uint8)
                     if top_ks:
-                        _draw_stack(f, [layers[k] for k in top_ks], i)
+                        _draw_stack(f, [layers[k] for k in top_ks], i, extra_protect=[layers[k] for k in behind_ks])
                 enc.write(f.tobytes())
         try:
             got = probe(part)["frames"]

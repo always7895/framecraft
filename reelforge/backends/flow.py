@@ -200,7 +200,12 @@ class FlowGate:
                 s["halted"] = f"challenge halted during send: {e}"
                 self.save(s)
                 raise FlowHalted(s["halted"]) from None
-            s["owed"], s["uncertain"] = cost, 0
+            if isinstance(transport, StagedFlowTransport):
+                # Staged outbox write has not been submitted in Flow yet: keep cost in uncertain so
+                # reconcile() accepts either 0 (not submitted / cancelled) or -cost (submitted by human).
+                s["owed"], s["uncertain"] = 0, cost
+            else:
+                s["owed"], s["uncertain"] = cost, 0
             self.save(s)
             return remote, cost
 

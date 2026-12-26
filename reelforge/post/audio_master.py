@@ -2,6 +2,7 @@
 after AAC encoding."""
 from __future__ import annotations
 
+import re
 import subprocess
 import tempfile
 import wave
@@ -17,7 +18,6 @@ from reelforge.audio.voiceover import Ducking
 from reelforge.backends.base import Quiet, SourceRef
 from reelforge.media import AudioDurationMismatchError, Encoder, audio_seconds, run, tool
 from reelforge.qa.audio_realism_gate import CEILINGS, analyze_waveform, check_foley, resolve_material
-from reelforge.qa.vqa_gate import loudness
 
 RATE = 48000
 CHUNK_FRAMES = 5 * RATE  # 5-second fixed streaming window (~1.9 MB float32 / ~3.8 MB float64 stereo) to prevent long-form OOM
@@ -593,18 +593,29 @@ def duck(bed, voice, out, seconds: float, d: Ducking | None = None, loop: bool =
     return {"voice_gain_db": round(gain, 2), "voiced_s": round(float(on.sum()) / rate, 2), "ducked_db": round(10 * np.log10(was / now), 2) if was > 0 and now > 0 else None}
 
 
+def _loudness_audio_only(path: Path) -> dict[str, float]:
+    """EBU R128 loudness on an audio-only container (no dummy video stream or ffprobe overhead)."""
+    log = run([
+        tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(path),
+        "-map", "0:a:0", "-af", "ebur128=peak=true:framelog=quiet", "-f", "null", "-",
+    ]).stderr.decode("utf-8", "replace")
+    s = log[log.rfind("Summary:"):]
+    return {
+        "lufs": float(re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", s)[1]),
+        "true_peak": float(re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", s)[1]),
+    }
+
+
 def master(source, out, lufs: float = -14.0, max_peak: float = -1.0) -> dict:
     """Bring a mix to the target. The limiter works at 4x rate, so peaks between samples are caught. Measured on an AAC copy, like the film."""
     gain, limit = 0.0, max_peak - 1
     with tempfile.TemporaryDirectory() as t:
-        copy = Path(t) / "check.mp4"
+        copy = Path(t) / "check.m4a"
         for _ in range(8):
             chain = f"volume={gain:.3f}dB,aresample={4 * RATE},alimiter=limit={10 ** (limit / 20):.5f}:attack=2:release=60:level=disabled,aresample={RATE}"
             run([tool("ffmpeg"), "-v", "error", "-y", "-i", str(source), "-af", chain, "-c:a", "pcm_s24le", "-ac", "2", str(out)], out=out)
-            # the picture is a dummy: loudness() reads films
-            run([tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "color=s=16x16:r=5", "-i", str(out), "-shortest",
-                 "-c:v", "libx264", "-c:a", "aac", "-b:a", "192k", str(copy)])
-            got = loudness(copy)
+            run([tool("ffmpeg"), "-v", "error", "-y", "-i", str(out), "-vn", "-c:a", "aac", "-b:a", "192k", str(copy)])
+            got = _loudness_audio_only(copy)
             if got["lufs"] < -60:
                 raise ValueError("the mix is silent")
             if abs(got["lufs"] - lufs) <= 0.5 and got["true_peak"] <= max_peak - 0.2:

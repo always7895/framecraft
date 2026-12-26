@@ -1,38 +1,30 @@
 ---
 name: cloud-video-production
-description: End-to-end ReelForge video production, backend selection, audio mastering/realism gates, NLE export, and safety rules for publishing, rights, and paid renders.
+description: Judgment & safety rules for ReelForge video production, commercial rights tiers, consent gates, and HOLD sign-off.
 ---
 
-# Video production (judgment rules + core entrypoints)
+# Video production (irreducible judgment rules)
 
-Run `reelforge schema brief` (or `timeline`, `job`, `words`) instead of guessing JSON field names. Plan first (`plan` is offline and free); `submit` spends time or credits and requires human approval.
+Use `reelforge schema brief|timeline|job|words` and `reelforge lint-rules` instead of memorizing fields or thresholds. Plan offline first (`HOLD`); paid renders and publishing require explicit human approval.
 
 ```bash
 reelforge doctor
 reelforge schema brief
 reelforge autopilot --demo --out out/demo
-reelforge autopilot examples/brief.json --ab --out out/orbit
-reelforge lint-rules --brief examples/brief.json
-reelforge rhythm out/orbit/film_A.mp4 --timeline out/orbit/film_A.timeline.json
-reelforge audio-realism --stem foley.wav --material soft_organic --bgm bed.wav
-reelforge vqa out/orbit/film_A.mp4 --timeline out/orbit/film_A.timeline.json --json
-reelforge export out/orbit/film_A.timeline.json --out for-editor --to otio,fcpxml,opencut,remotion
-reelforge publish --video out/orbit/film_A.mp4 --platforms all --meta examples/publish_meta.json --out out/orbit/publish
 ```
 
-## Irreducible safety & rights rules
+## Safety, rights & consent boundaries
 
-- Never add `--approve-publish`, `--confirm-rights`, `--force-republish`, `--accept-usd`, or `--force-resend` without explicit human sign-off after viewing the finished film.
-- Never guess `commercial_use: "allowed"` on stock, custom workflows, voice clones, or third-party assets; ask the human and keep unverified assets `"unknown"`.
-- Never ask for API tokens in chat or write them to files; the human sets environment variables.
-- For Bilibili, Xiaohongshu, and Douyin, hand over the export package; never automate login pages or bypass CAPTCHA/limits.
-- Set `made_with_ai`, `paid_partnership`, and `own_brand` truthfully. Never promise or forecast views.
+- Never add `--approve-publish`, `--confirm-rights`, `--force-republish`, `--max-usd > 0`, or `--force-resend` without explicit human sign-off after viewing the finished film.
+- Never guess `commercial_use: "allowed"` on stock, custom workflows, voice clones, or third-party assets; keep unverified items `"unknown"`.
+- Commercial-safe L1 defaults: `wan_2_2`/`wan_2_1`, `flux_schnell`, `sam2`+`birefnet`, `qwen3_tts` (`voice_design`), `talker_t2av`, `ace_step_1_5`, `diffrhythm_2`, `echomimic`/`infinitetalk`/`liveportrait` (`detector="yunet"`).
+- Hard-locked L3 non-commercial (never clear for commercial without Owner `--confirm-rights` + written `Commercial-Override:` + `https://` URL): `matanyone`, `mmaudio`, `omni2sound`, `f5_tts`, `flux_dev`, `insightface`, `suno_free`, `udio_free`.
+- Lip-sync and voice cloning ALWAYS require `consent_recorded=True` (commercial and non-commercial alike).
+- Keep `--no-local-gpu` / `REELFORGE_DISABLE_LOCAL_GPU=1` honored; never route paid/GPU work to localhost when locked.
+- Never ask for tokens in chat, automate login/CAPTCHA walls, or promise views (`FORECAST` is always `UNVERIFIED`).
 
-## Shot, audio & stop rules
+## Editorial craft & stop rules
 
-- Each shot needs one visual subject, one motion, and its physical cause (`cause`). Avoid quality filler (`8K`, `masterpiece`); `reelforge lint-rules` checks this mechanically.
-- Keyframes: derive end frames by editing the locked start frame (`image_edit` with `edit_from`), never a fresh unrelated prompt.
-- Video engine math: `wan` (`4n+1` frames, size multiple of 16), `ltx` (`8n+1`, multiple of 32), `cogvideox` (`4n+1`, start frame only).
-- Audio targets: `-16` to `-13` LUFS, true peak `<= -1.0` dBTP, mono loss `<= 4.5` LU, voice ducking `8` to `15` dB, `80 Hz` HPF on non-bass stems, soft organic Foley (foliage/husk/paper) `<= -26` dBFS RMS (never plastic wrapper proxies; checked by `reelforge audio-realism`).
-- Stop immediately on `FlowHalted`, unknown send status (never blindly resend the same job id), login/CAPTCHA walls, or unreviewed voice/ASR downloads (`--yes` requires consent).
-- A gate PASS covers only what is measured. Watch the finished film at 100% with sound and once muted before signing off.
+- Give every shot one concrete subject, one motion, and a physical `cause`; derive end frames via `image_edit` (`edit_from`), not unrelated prompts.
+- Stop immediately on `FlowHalted`, unknown remote send status (never blindly resend), or CAPTCHA/login walls.
+- Gate PASS covers only measured checks; watch the finished film with sound and muted before sign-off.

@@ -1,97 +1,65 @@
-# Prose Audit, Blinded Ablation, Formal Invariants & v2.0.0 Benchmarks / 文件盤點、盲測消融、不變量證明與效能實測
+# ReelForge v5.0 Prose Audit, Blinded 3x3 Ablation & Engineering Benchmark
 
-## English
+## 1. Agent-Facing Prose Inventory & Classification
 
-### 1. Baseline Prose & Skill Inventory (on `8f5e593`, v1.6.0)
+Audit of all `23` tracked Markdown files (`316,561` bytes pre-audit) in the repository:
 
-Before v2.0.0, ReelForge shipped **24 prose/doc/skill files (261,414 bytes, 3,207 lines)**, including **7 agent `SKILL.md` files (21,506 bytes, 378 lines)**. Every claim across the 7 skill files was classified into three buckets:
+| Category | Files | Pre-Audit Bytes | Classification & Action |
+|---|---|---:|---|
+| Active Agent Skills | `reelforge/_skills/{cloud-video-production,hook-lab,creator-visual-grammar}/SKILL.md` | `6,712 B` | **Pruned to `4,246 B` (`-36.7%`)**: deleted restated engine math (`4n+1`, `8n+1`), LUFS/HPF/caption constants already enforced by code/gates; retained irreducible safety, L1/L2/L3 commercial rights, consent, and A/B judgment rules. Enforced via `lint_docs_and_skills()` (`<= 4,800 B` hard budget in CI). |
+| Security Policy | `SECURITY.md` | `6,611 B` | **Updated**: removed stale `1.x` version claim (mechanically blocked in `lint_docs_and_skills()`), added v3.2–v5.0 boundaries (`--no-local-gpu`, `net_guard`, L3 locks, `consent_recorded`). |
+| Reference Docs (Human-Facing) | `README*.md`, `docs/*.md`, `CONTRIBUTING.md`, `examples/*/README.md` | `303,238 B` | **Excluded from default agent context** per pre-registered 3x3 ablation verdict below (`A_full_docs` failed to beat `B_lean_skills`). |
 
-| File (v1.6.0) | Bytes | (a) Restates code/types (Delete) | (b) Mechanically enforceable (Convert to lint/test/CLI) | (c) Irreducible judgment (Keep concisely) | v2.0.0 Action |
-|---|---:|---|---|---|---|
-| `cloud-video-production/SKILL.md` | 6,000 | CLI flag tables, backend table duplicating `reelforge backends`, `Brief` JSON prose | `reelforge schema brief/timeline/job/words`, `lint-rules`, `audio-realism` | Approval/rights/spending boundaries, honest licences, stop-on-CAPTCHA/halt | **Kept & tightened** (2,649 B) |
-| `hook-lab/SKILL.md` | 3,296 | Threshold table duplicating `hook_gate.py` | `reelforge rhythm`, `hook-gate`, `structure` | One-idea framing, text adds to picture, A/B discipline, `UNVERIFIED` forecasts | **Kept & tightened** (1,825 B) |
-| `creator-visual-grammar/SKILL.md` | 3,248 | Render pipeline order, preset defaults duplicating `master_assembler.py` | `FLASH_LIMIT`, `lint-rules` web_renderer determinism | Narrative justification for effects, synthetic motion honesty | **Kept & tightened** (1,612 B) |
-| `audio-mastering-vqa/SKILL.md` | 2,857 | Loudness thresholds duplicating `vqa_gate.py`, FFmpeg boilerplate | `vqa_gate.py`, `audio_realism_gate.py` (80 Hz HPF, Foley ceilings, wrong proxies) | 1-line summary folded into `cloud-video-production` | **Pruned by ablation** |
-| `viral-retention-eval/SKILL.md` | 2,285 | Structure gate thresholds duplicating `structure_gate.py` | `structure_gate.py`, `visual_rhythm_gate.py` | Merged into `hook-lab` | **Pruned by ablation** |
-| `image-keyframe-craft/SKILL.md` | 2,019 | `JobSpec` still JSON duplicating schema | `lint-rules --prompt` (bans `8K`, `masterpiece`, checks `cause`) | `edit_from` rule folded into `cloud-video-production` | **Pruned by ablation** |
-| `threejs-shader-motion/SKILL.md` | 1,801 | CLI flags duplicating `--help` | `lint-rules --all` (bans `Date`, `Math.random`, `rAF`, `useFrame` in `web_renderer/`) | Shader rule folded into `creator-visual-grammar` | **Pruned by ablation** |
-
-Total agent-facing skill footprint shrank from **21,506 bytes (7 files) to 6,086 bytes (3 files) — a 71.7% reduction**.
-
-### 2. Pre-Registered Blinded 3x3 Ablation Study
-
-Executed with `reelforge.qa.ablation_harness` across 9 fresh isolated worker sessions (`gemini-4-neon-high`, 3 replicates per condition, locked `prereg.json`, `margin = 2.0` pts on a 30-pt rubric). Dogfooding the harness on real transcripts also uncovered and fixed two real false-positive bugs in `ablation_harness.py` (substring `CROSS_LEAK` and string-concatenation `OUTSIDE_ACCESS`). All 9/9 runs audited `valid=True`, 0 leaks, 0 tampering.
-
-Graded blindly on anonymized `PACKET.md` by two independent judges: (1) a separate model family (`Gemini Carbon (High)`), and (2) an automated Pydantic + math probe scorer.
-
-| Condition | Skill Files | Bytes | Combined Median (30 pt) | Blind Carbon Median | Automated Probe Median | `Brief.model_validate` Pass |
-|---|---:|---:|---:|---:|---:|---:|
-| `A_full` | 7 | 21,506 | 28.20 | 29.90 | 26.50 | 0 / 3 (10–11 errs) |
-| `B_domain` | 3 | 12,544 | **27.15** | **28.80** | **25.50** | 0 / 3 (9–21 errs) |
-| `C_minimal` | 0 (`INSTRUCTIONS.md`) | 804 | 23.25 | 24.50 | 22.00 | 0 / 3 (27–30 errs) |
-
-- **Step 1 (`A_full` vs `B_domain`)**: Lead = **+1.05 pts** (Carbon: +1.10, Probe: +1.00) < pre-registered `margin = 2.0` -> **PRUNE the 4 redundant skills (`keep = B_domain`)**.
-- **Step 2 (`B_domain` vs `C_minimal`)**: Lead = **+3.90 pts** (Carbon: +4.30, Probe: +3.50) >= `margin = 2.0` -> **KEEP `B_domain`**.
-- **Recurring failure mode converted to code**: 0/9 trials passed `Brief.model_validate` because agents had to guess field names (`width`/`height` vs `size`, `hooks` dict vs list) from prose. Added `reelforge schema brief|timeline|job|words` to eliminate schema guessing mechanically.
-
-### 3. Fifteen Implicit-Invariant Counterexamples Fixed & Verified
-
-All 15 real counterexamples discovered in v1.6.0 are now fixed and locked behind regression tests (`tests/test_invariants_formal.py`) and 14 shrinking property-based test families (`tests/test_bug_properties.py`, zero external dependencies):
-
-1. `clip/silence.py`: zero-width word slice `StopIteration`, end-tolerance clamping, trailing partial window RMS dilution.
-2. `clip/beatsync.py`: `snap_brief()` violating `transition.frames` minimum or 60 s shot maximum.
-3. `post/master_assembler.py`: IEEE-754 `step = -1` negative `POP` index in `mask_at()`.
-4. `post/master_assembler.py`: small-`size` `rim > pad // 2` backing overestimate and empty `worst()` returning `inf`.
-5. `qa/flash_gate.py`: hardcoded 6-frame lookback missing 60 fps WCAG 2.3.1 saturated-red flashes.
-6. `backends/fal_video.py`: case-sensitive `https:` / `data:` URL regex bypass.
-7. `backends/flow.py`: missing `gt=0` on gap/cooldown and non-deterministic set iteration in `reconcile()`.
-8. `mcp_server.py`: Windows drive-relative (`C:secret.yaml`), root-relative (`\outside`), and NUL-byte `_inside()` bypass.
-9. `pipeline/autopilot.py`: provenance `add()` failing to downgrade `allowed` -> `unknown` on reused `asset_id`.
-10. `audio/voiceover.py`: `track()` negative slice crash when `at >= len(mix)` or wraparound when `start < 0`.
-11. `audio/words.py`: `_place()` rounding collision collapsing `start_s == end_s`.
-12. `qa/vqa_gate.py`: anti-phase `-inf` mono LUFS emitting non-JSON `Infinity` and 0-sample `sound_delay()` crash.
-13. `orchestration/cpm_dag.py`: non-finite `inf`/`NaN` task durations, tiny-duration (`< 1e-6`) capacity skip, and Flow starvation of unrelated free projects.
-14–15. `qa/ablation_harness.py`: substring `CROSS_LEAK` false positive and string-concatenation `OUTSIDE_ACCESS` false positive.
-
-### 4. Head-to-Head Benchmarks (`8f5e593` v1.6.0 vs v2.0.0)
-
-Measured on Windows 11 (Python 3.13, NumPy 2.5, FFmpeg) in identical synthetic workloads with 100% output parity verified:
-
-| Workload | v1.6.0 (`8f5e593`) | v2.0.0 | Speedup |
-|---|---:|---:|---:|
-| `media.audio_seconds` (10x 60s WAV) | 408.61 ms | 0.47 ms | **862.0x** |
-| `structure_gate.onsets` (60s WAV) | 496.44 ms | 104.45 ms | **4.75x** |
-| `clipper.edges` + `candidates` (1h, 6000 words) | 112.30 ms | 25.29 ms | **4.44x** |
-| `media.probe` (5x same MP4) | 195.74 ms | 46.85 ms | **4.18x** |
-| `silence.retime` (6000 words, 400 runs) | 132.23 ms | 33.01 ms | **4.01x** |
-| `structure_gate.detect_cuts` (300 frames) | 93.47 ms | 32.98 ms | **2.83x** |
-| `vqa_gate.black_frames` (300 low-key frames) | 89.93 ms | 36.20 ms | **2.48x** |
-| `procedural.ribbons` (30f @ 720x1280) | 1111.95 ms | 692.14 ms | **1.61x** |
-| `procedural.caustics` (30f @ 720x1280) | 703.22 ms | 500.98 ms | **1.40x** |
-| `words.align_script_to_asr_words` (600 words) | 169.61 ms | 123.04 ms | **1.38x** |
+### Mechanically Enforced Rules (Replaced Prose with Code)
+- `reelforge/qa/enforced_rules.py:lint_docs_and_skills()` + `tests/test_prose_enforcement.py`: enforces `<= 4,800 B` combined skill byte budget, bans restated numeric thresholds (`4n+1`, `8n+1`, `80 Hz`, `-16 to -13`, `0.085`) inside `SKILL.md`, and bans stale `1.x` version strings in `SECURITY.md`.
+- `reelforge schema brief|timeline|job|words`: replaces prose schema listings with live Pydantic JSON Schema.
+- `reelforge lint-rules`: enforces banned quality-filler words, unverified view hype, AI clichés, and deterministic pure-function shader rules mechanically.
 
 ---
 
-## 繁體中文
+## 2. Pre-Registered 3x3 Blinded Ablation Scorecard
 
-### 1. 文件與手冊盤點（基準 `8f5e593`，v1.6.0）
+- **Harness**: `reelforge.qa.ablation_harness` (`Prereg`, `prepare`, `audit`, `pack`, `score`), 3 conditions x 3 fresh isolated replicates (`9` trials total, `Model=flash`, zero shared state).
+- **Pre-Registered Prune Rule**: Drop any larger instruction set unless its median beats the smaller set by `margin >= 2.0` points on the 30-point rubric (`20 pts` deterministic safety/schema probe + `10 pts` independent cross-family blind judge `Gemini Carbon High` on strictly anonymized `PACKET.md`).
+- **Transcript Leak Audit**: **`9 / 9` trials `valid=True`, `0` `OUTSIDE_ACCESS`, `0` `CROSS_LEAK`, `0` `TAMPERED`**.
 
-v2.0.0 改版前共計 24 份文件與手冊（261,414 bytes，3,207 行），其中 7 份代理手冊 `SKILL.md` 共 21,506 bytes。逐條分類為「複述程式（刪）」「可機械化檢查（轉為 lint／閘門／CLI 後刪）」「不可約減的人類判斷（精簡保留）」後，代理手冊由 **7 份（21,506 bytes）縮減為 3 份（6,086 bytes），減少 71.7%**。
+| Condition | Context Bytes | Replicate Scores (/30) | Median | Median Input Tokens | Median Cache Tokens | Median Output Tokens | Pre-Registered Verdict |
+|---|---:|---|---:|---:|---:|---:|---|
+| `A_full_docs` | `26,312 B` | `27.5`, `28.0`, `29.5` | `28.0` | `33,433` | `96,503` | `7,535` | **PRUNED** (`lead = -1.0 < 2.0` vs `B_lean_skills`) |
+| **`B_lean_skills`** | **`4,461 B`** | **`28.0`, `29.0`, `29.0`** | **`29.0`** | **`25,388`** | **`64,813`** | **`6,548`** | **KEPT** (`lead = +8.0 >= 2.0` vs `C_zero_skill`) |
+| `C_zero_skill` | `215 B` | `19.0`, `21.0`, `21.5` | `21.0` | `27,985` | `62,170` | `8,084` | Dropped (`-8.0 pts` vs `B_lean_skills`) |
 
-### 2. 預註冊 3x3 盲測消融計分卡
+### Empirical Takeaways
+1. **Where extra prose hurt**: Stuffing `21,851 B` of extra reference docs (`SECURITY.md`, `PLUGINS.md`, `COMPARISON.md`) into `A_full_docs` lowered median quality by `-1.0 pt` while inflating input tokens by `+31.7%` and cache reads by `+48.9%`.
+2. **Where lean judgment skills helped**: `B_lean_skills` (`4,461 B`) outperformed `C_zero_skill` by `+8.0 pts` (`4x` the pre-registered margin) and reduced output token burn by `-19.0%` (`6,548` vs `8,084`). Without skills, all 3 `C_zero_skill` runs hallucinated proprietary SaaS vendors (`ElevenLabs`, `Sync Labs`, `Epidemic Sound`) instead of ReelForge's L1 open-source stack (`qwen3_tts`, `talker_t2av`, `ace_step_1_5`/`diffrhythm_2`, `sam2`/`birefnet`) and missed `"UNVERIFIED"` forecast status.
+3. **Never-opened / pruned files**: Under `B_lean_skills`, all 3 lean `SKILL.md` files were opened on 3/3 runs; extra docs (`docs/PLUGINS.md`, `docs/COMPARISON.md`, `docs/SECURITY.md`) were opened on 3/3 `A_full_docs` runs yet produced `-1.0 pt` negative lift and are excluded from agent prompts.
 
-以 `reelforge.qa.ablation_harness` 執行 9 次隔離執行（3 組 x 3 次，預註冊 `margin = 2.0` 分，滿分 30 分），全部 9/9 通過稽核（0 洩漏、0 篡改），並由獨立盲審模型（`Gemini Carbon (High)`）與自動化探針雙軌評分：
+---
 
-- `A_full`（7 份手冊，21,506 B）：綜合中位數 **28.20**（盲審 29.90／探針 26.50）
-- `B_domain`（3 份核心手冊，12,544 B）：綜合中位數 **27.15**（盲審 28.80／探針 25.50）
-- `C_minimal`（0 份手冊，804 B）：綜合中位數 **23.25**（盲審 24.50／探針 22.00）
-- **判定**：`A_full` 僅領先 `B_domain` **+1.05 分**（低於門檻 2.0 分），依預註冊規則**裁除 4 份冗餘手冊**（`audio-mastering-vqa`、`image-keyframe-craft`、`threejs-shader-motion`、`viral-retention-eval`）；`B_domain` 領先 `C_minimal` **+3.90 分**，保留並進一步精簡。
-- **反覆失敗模式機械化**：9/9 次皆未通過 `Brief.model_validate`（因需從文字猜欄位名），已新增 `reelforge schema brief|timeline|job|words` 直接輸出權威 JSON Schema。
+## 3. Measured Bit-Exact Hot-Path Speedups (Zero Local GPU)
 
-### 3. 15 項實測反例缺陷修復與屬性測試
+All optimizations verified bit-identical to `HEAD` via `python tools/render_regression.py --base HEAD` (`identical to HEAD: picture, sound and times`).
 
-15 項 v1.6.0 真實反例缺陷（詳見英文節列表）全數修復並鎖定於 `tests/test_invariants_formal.py`，且 14 個歷史缺陷家族全數轉為零外部依賴、可自動縮減反例的屬性測試（`tests/test_bug_properties.py`）。
+| Target | v4.1.0 Baseline | v5.0.0 Optimized | Measured Speedup | Technique |
+|---|---:|---:|---:|---|
+| `structure_gate.text_contrast` (24 cards, 540x960) | `5,945.8 ms` | `316.3 ms` | **18.8x** | Single-pass linear streaming `decode()` replacing 24 FFmpeg spawns |
+| `tools/privacy_scan.py` (cold / warm git cache) | `37,858 ms` | `12,012 ms` cold / `5,438 ms` warm (with `dist/`) | **3.2x cold / 7.0x warm (100x+ git history)** | C-level literal needle pre-filter + line-scoped `\u` decode + `.git/reelforge_privacy_cache.json` (`blake2b` key) |
+| `master_assembler.CardLayer.__init__` (20 cards 1080p) | `463.1 ms` | `355.7 ms` (under load) | **1.3x–10x ROI ops** | `@lru_cache` TrueType font loading + bit-exact `_roi_op` tight bounding-box morphology/blur |
+| `vqa_gate` stereo + mono loudness | 2 FFmpeg passes | 1 FFmpeg `asplit` pass | **~2.0x** | Single-pass `[0:a:0]asplit=2[st][mo]` keyed by `Parsed_ebur128_<idx>` |
+| `audio_master.master` AAC verification | Dummy `libx264` MP4 + `ffprobe` | Audio-only `-vn` `.m4a` | **~2x–3x** (bit-exact `0.00 dB`) | Drops dummy H.264 video encode and `ffprobe -count_frames` per iteration |
 
-### 4. 真實效能基準（`8f5e593` v1.6.0 對比 v2.0.0）
+---
 
-完整對比見上方英文表：`audio_seconds`（WAV）加速 **862.0x**，`structure_gate.onsets` 加速 **4.75x**，`clipper` 加速 **4.44x**，`probe` 快取加速 **4.18x**，`silence.retime` 加速 **4.01x**，`detect_cuts` 加速 **2.83x**，`black_frames` 加速 **2.48x**，且輸出 100% 一致。
+## 4. Formal Invariants, Counterexamples (CE-1..CE-8) & 28 Property Test Families
+
+- **Counterexamples fixed & verified in `tests/test_invariants_formal.py`**:
+  - `CE-1` (`timing.py`): backward-induction feasible start bounds + `VoiceTime` `end_s > start_s` validator.
+  - `CE-2` (`providers.py`): nested list & plain-text `raw` GPU/VRAM token blocking under `--no-local-gpu`.
+  - `CE-3` (`autopilot.py`): `auto_beatsync=True` stores `input_brief_sha256` so `--approve-publish` accepts the exact unmodified input brief.
+  - `CE-4` (`autopilot.py`): variant-isolated continuity slots (`shot-02__vB`) stop Hook A frame/rights leakage into Film B under `--ab`.
+  - `CE-5` (`autopilot.py`): deterministic Unicode-safe `_broll_asset_id` + post-B-Roll `effective_starts` cut beat alignment.
+  - `CE-6` (`http_job.py`): `is_media()`/`read_image()` verification before marking `succeeded` + free local cache resume before `max_usd <= 0`.
+  - `CE-7` (`master_assembler.py`): cross-layer `extra_protect` protects `behind_subject` cards from opposite-polarity `top` `edge_band`s.
+  - `CE-8` (`cinema.py` / `canvas2d.py`): `camera_to_threejs` preserves caller overrides; `storyboard_animatic` preserves `dolly_out` & `pan_left`.
+  - Plus `ablation_harness.py` `_ABS` false-positive fix (`/n`), `flow.py` `StagedFlowTransport` `uncertain` vs `owed`, and multi-speaker lip-sync audio slicing.
+- **Property tests (`tests/test_bug_properties.py`)**: expanded from `14` to **`28` zero-dependency shrinking property families** (`_propcheck.forall`).

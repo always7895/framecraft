@@ -397,6 +397,24 @@ def verify_endpoint_allowed(entry: ProviderEntry, *, timeout: float = 3.0) -> No
         _assert_no_gpu_in_health(entry.id, payload)
 
 
+_GPU_HARD_RX = re.compile(
+    r"(?:cuda|rocm|vulkan|directml|tensorrt|dmlexecutionprovider|nvidia|geforce|\brtx\b|radeon)"
+    r"|(?:^|[^a-z0-9])(mps|dml)(?:[^a-z0-9]|$)"
+)
+_GPU_SOFT_RX = re.compile(r"(?:^|[^a-z0-9])(gpu|vram)(?:[^a-z0-9]|$)")
+_GPU_NEGATED_RX = re.compile(
+    r"(?:no[\s_-]+(?:gpu|vram)|(?:use_gpu|has_gpu|gpu|vram(?:_used|_total|_mb|_free)?)\s*[:=]\s*(?:false|0(?:\.0+)?|none|off|no)(?:\s|$|[,;}\]\"']))"
+)
+
+
+def _str_reports_gpu(text: str) -> bool:
+    low = text.lower()
+    if _GPU_HARD_RX.search(low):
+        return True
+    cleaned = _GPU_NEGATED_RX.sub(" ", low)
+    return bool(_GPU_SOFT_RX.search(cleaned))
+
+
 def _assert_no_gpu_in_health(provider_id: str, payload: Any) -> None:
     """Reject any loopback health payload that reports GPU/VRAM backends under --no-local-gpu."""
     gpu_tokens = ("cuda", "rocm", "vulkan", "mps", "directml", "dml", "tensorrt", "gpu")
@@ -405,22 +423,32 @@ def _assert_no_gpu_in_health(provider_id: str, payload: Any) -> None:
             kl = str(k).lower()
             if kl in ("vram_total", "vram_total_mb", "vram_mb", "vram_used", "vram_free", "gpu_memory_mb", "gpu_count"):
                 try:
-                    if float(v) > 0:
+                    num = float(re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)", v).group(1)) if isinstance(v, str) and re.match(r"^\s*[0-9]", v) else float(v)
+                    if num > 0:
                         raise BackendError(f"provider {provider_id}: loopback health reported {k}={v} while local GPU is disabled")
                 except (TypeError, ValueError):
                     pass
-            if kl in ("gpu", "use_gpu", "has_gpu", "cuda", "cuda_available") and v is True:
-                raise BackendError(f"provider {provider_id}: loopback health reported {k}=True while local GPU is disabled")
-            if kl in ("device", "backend", "accelerator", "runtime", "provider") and isinstance(v, str):
-                if any(tok in v.lower() for tok in gpu_tokens):
+            if kl in ("gpu", "use_gpu", "has_gpu", "cuda", "cuda_available"):
+                if (
+                    v is True
+                    or (isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0)
+                    or (isinstance(v, str) and v.strip().lower() in ("true", "yes", "1", "on"))
+                ):
                     raise BackendError(f"provider {provider_id}: loopback health reported {k}={v!r} while local GPU is disabled")
+            if kl in ("gpu_name", "gpu_model", "gpu_device", "cuda_device"):
+                if isinstance(v, str) and v.strip() and v.strip().lower() not in ("none", "null", "false", "cpu", "n/a", "0"):
+                    raise BackendError(f"provider {provider_id}: loopback health reported {k}={v!r} while local GPU is disabled")
+            if kl in ("device", "devices", "backend", "backends", "accelerator", "accelerators", "runtime", "provider", "providers", "execution_providers", "hardware"):
+                vals = v if isinstance(v, (list, tuple)) else (v,)
+                for item in vals:
+                    if isinstance(item, str) and (any(tok in item.lower() for tok in gpu_tokens) or _str_reports_gpu(item)):
+                        raise BackendError(f"provider {provider_id}: loopback health reported {k}={item!r} while local GPU is disabled")
             _assert_no_gpu_in_health(provider_id, v)
     elif isinstance(payload, (list, tuple)):
         for item in payload:
             _assert_no_gpu_in_health(provider_id, item)
     elif isinstance(payload, str):
-        low = payload.lower()
-        if any(tok in low for tok in ("cuda", "rocm", "directml", "tensorrt")):
+        if _str_reports_gpu(payload):
             raise BackendError(f"provider {provider_id}: loopback health reported GPU backend while local GPU is disabled")
 
 

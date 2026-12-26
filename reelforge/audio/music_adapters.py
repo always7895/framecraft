@@ -13,73 +13,37 @@ Strict license & ToS guarantees:
 from __future__ import annotations
 
 import base64
-import http.client
-import json
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
 from typing import Any, Literal
 
+from reelforge.backends._http_media import atomic_write_verified_media, post_media_json, validate_service_url
 from reelforge.backends.base import BackendError
-from reelforge.backends.registry import local_gpu_disabled, model_license
+from reelforge.backends.registry import model_license
 from reelforge.clip.beatsync import find_beats
 from reelforge.media import audio_seconds, is_media, sha256_file
-from reelforge.net_guard import safe_opener
 from reelforge.post.audio_master import prepare_bed
-from reelforge.providers import _validate_safe_url
 
 MAX_MUSIC_BYTES = 256 * 1024 * 1024  # 256 MB cap
-_open = safe_opener().open
 LicenseTier = Literal["unknown", "basic_free", "pro", "premier"]
 
 
 def _safe_music_url(base_url: str, path: str, *, allow_local_gpu: bool = False) -> str:
-    try:
-        clean_base, loopback = _validate_safe_url(base_url, "music base_url")
-    except ValueError as e:
-        raise BackendError(f"music adapter: {e}") from None
-    if loopback and local_gpu_disabled() and not allow_local_gpu:
-        raise BackendError(
-            f"blocked local loopback music endpoint {clean_base} while local GPU is disabled "
-            "(--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
-        )
-    return clean_base + "/" + path.lstrip("/")
+    url, _ = validate_service_url(base_url, path, label="music adapter", allow_local_gpu=allow_local_gpu)
+    return url
 
 
 def _post_music(url: str, payload: dict[str, Any], *, token_env: str = "", timeout: float = 300.0) -> bytes:
-    headers = {"Content-Type": "application/json", "Accept": "audio/wav, application/octet-stream"}
-    if token_env and url.startswith("https://") and (tok := os.environ.get(token_env, "").strip()):
-        headers["Authorization"] = f"Bearer {tok}"
-    req = urllib.request.Request(url, json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers, method="POST")
-    try:
-        with _open(req, timeout=timeout) as r:
-            raw = r.read(MAX_MUSIC_BYTES + 1)
-    except urllib.error.HTTPError as e:
-        raise BackendError(f"music service HTTP {e.code}") from None
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-        raise BackendError(f"music service unreachable: {e}") from None
-    if len(raw) > MAX_MUSIC_BYTES:
-        raise BackendError("music response exceeded 256 MB safety cap")
-    if not raw:
-        raise BackendError("music service returned empty audio")
-    return raw
+    return post_media_json(
+        url, payload, label="music service", accept="audio/wav, application/octet-stream",
+        token_env=token_env, timeout=timeout, max_bytes=MAX_MUSIC_BYTES,
+    )
 
 
 def _write_verified_audio(out: Path, raw: bytes) -> Path:
     """Write audio atomically to .part and verify container via is_media() before os.replace()."""
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    part = out.with_name(f"{out.stem}.part{out.suffix or '.wav'}")
-    try:
-        part.write_bytes(raw)
-        if not is_media(part):
-            raise BackendError(f"music service returned non-media bytes (not a valid audio container) for {out.name}")
-        os.replace(part, out)
-    finally:
-        part.unlink(missing_ok=True)
-    return out
+    dest, _ = atomic_write_verified_media(raw, out, label="music service", max_bytes=MAX_MUSIC_BYTES, default_suffix=".wav")
+    return dest
 
 
 class ACEStepMusicAdapter:

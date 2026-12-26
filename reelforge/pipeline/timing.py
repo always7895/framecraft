@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pydantic import model_validator
+
 from reelforge.audio.words import speech_seconds
 from reelforge.backends.base import Strict
 
@@ -25,6 +27,12 @@ class VoiceTime(Strict):
     id: str
     start_s: float
     end_s: float
+
+    @model_validator(mode="after")
+    def _check_span(self):
+        if self.start_s < 0 or self.end_s <= self.start_s:
+            raise ValueError(f"voice {self.id}: invalid non-positive span [{self.start_s}, {self.end_s}]")
+        return self
 
 
 class Timing(Strict):
@@ -112,23 +120,28 @@ def _voice(brief: Brief, variant: str, shots: list[ShotTime]) -> tuple[VoiceTime
 
     starts = [max(0.0, a - pre) for _, a, _, pre, _ in entries]
     ends = [min(end, b + tail) for _, _, b, _, tail in entries]
-    min_durs = [max(1e-3, min(0.1, (b - a) * 0.5)) for _, a, b, _, _ in entries]
-    for i in range(1, len(entries)):
+    min_durs = [min(0.1, (b - a) * 0.5) for _, a, b, _, _ in entries]
+    # Backward pass: compute the tightest feasible upper bound on each segment's start_s so that
+    # every remaining segment i..n-1 is guaranteed >= min_durs[j] without ever inverting a span.
+    n = len(entries)
+    max_start = [0.0] * n
+    max_start[n - 1] = ends[n - 1] - min_durs[n - 1]
+    for j in range(n - 2, -1, -1):
+        max_end_j = min(ends[j], max_start[j + 1])
+        max_start[j] = max_end_j - min_durs[j]
+    for i in range(1, n):
         prev_tail = entries[i - 1][4]
         cur_pre = entries[i][3]
         if ends[i - 1] > starts[i]:
             lo = starts[i - 1] + min_durs[i - 1]
-            hi = ends[i] - min_durs[i]
-            if lo > hi:
-                cut = (starts[i - 1] + ends[i]) * 0.5
+            hi = min(ends[i] - min_durs[i], max_start[i])
+            if cur_pre > 0.0 and prev_tail == 0.0:
+                target = starts[i]
+            elif prev_tail > 0.0 and cur_pre == 0.0:
+                target = ends[i - 1]
             else:
-                if cur_pre > 0.0 and prev_tail == 0.0:
-                    target = starts[i]
-                elif prev_tail > 0.0 and cur_pre == 0.0:
-                    target = ends[i - 1]
-                else:
-                    target = (ends[i - 1] + starts[i]) * 0.5
-                cut = min(hi, max(lo, target))
+                target = (ends[i - 1] + starts[i]) * 0.5
+            cut = min(hi, max(lo, target))
             ends[i - 1] = cut
             starts[i] = cut
 

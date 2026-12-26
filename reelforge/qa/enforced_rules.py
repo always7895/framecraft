@@ -110,6 +110,39 @@ def lint_prompt(prompt: str, *, cause: str | None = "") -> dict[str, Any]:
     return {"verdict": "FAIL" if fails else "PASS", "fails": fails, "warnings": warnings}
 
 
+def lint_docs_and_skills(repo_root: Path, *, max_skill_bytes: int = 4800) -> dict[str, Any]:
+    """Mechanically enforce agent-facing prose hygiene: skill byte budget, no stale version headers, no restated engine math."""
+    root = Path(repo_root)
+    fails: list[str] = []
+    warnings: list[str] = []
+    skill_dir = root / "reelforge" / "_skills"
+    skill_bytes: dict[str, int] = {}
+    restated_rx = re.compile(r"\b(?:4n\+1|8n\+1|80\s*hz|-16\s*to\s*-13|0\.085)\b", re.I)
+    if skill_dir.is_dir():
+        for p in sorted(skill_dir.rglob("SKILL.md")):
+            raw = p.read_text(encoding="utf-8")
+            rel = p.relative_to(root).as_posix()
+            skill_bytes[rel] = len(raw.encode("utf-8"))
+            if hits := sorted({m.group(0) for m in restated_rx.finditer(raw)}):
+                fails.append(f"{rel}: restates code/threshold constants {hits} (delete prose; enforced by code/schema)")
+    total_skill_bytes = sum(skill_bytes.values())
+    if total_skill_bytes > max_skill_bytes:
+        fails.append(f"SKILL_BYTE_BUDGET: total skill bytes {total_skill_bytes} exceeds limit {max_skill_bytes}")
+    sec = root / "SECURITY.md"
+    if sec.is_file():
+        sec_txt = sec.read_text(encoding="utf-8")
+        if re.search(r"最新的\s*1\.x|latest\s+1\.x", sec_txt, re.I):
+            fails.append("SECURITY.md: stale '1.x' supported version claim")
+    return {
+        "verdict": "FAIL" if fails else "PASS",
+        "skill_bytes": skill_bytes,
+        "total_skill_bytes": total_skill_bytes,
+        "max_skill_bytes": max_skill_bytes,
+        "fails": fails,
+        "warnings": warnings,
+    }
+
+
 def lint_with_taste(text: str, taste: TasteProfile | None = None) -> dict[str, Any]:
     """Lint text for standard prompt rules, AI cliches (WARN), and TasteProfile.banned_phrases (FAIL)."""
     base = lint_prompt(text, cause=None)

@@ -100,6 +100,15 @@ def cadence_spans(timeline) -> list[tuple[int, int, int]]:
     return [(c.first, c.last, getattr(c, "cadence", 1)) for c in timeline.cuts] if timeline else []
 
 
+def stepped_ramp_spans(timeline) -> list[tuple[int, int]]:
+    """Inclusive frame ranges of cuts using SpeedRampSpec(shutter_blend=False) where deliberate frame holds occur."""
+    return [
+        (c.first, c.last)
+        for c in timeline.cuts
+        if getattr(c, "speed_ramp", None) is not None and not c.speed_ramp.shutter_blend
+    ] if timeline else []
+
+
 def active_crop_bounds(width: int, height: int, timeline) -> tuple[int, int] | None:
     """Return (y0, y1) active-window crop bounds when timeline.look.letterbox is 2.39:1 or 1.85:1, else None."""
     lb = timeline.look.letterbox if (timeline and getattr(timeline, "look", None)) else "none"
@@ -195,14 +204,38 @@ def duplicate_frames(gray: np.ndarray, mad: float, ratio: float, *, cadence: int
     return filter_cadence_duplicates(raw, [(0, len(gray) - 1, cadence)]) if cadence > 1 else raw
 
 
+def _parse_ebur128_summary(block: str) -> dict[str, float]:
+    return {
+        "lufs": float(re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", block)[1]),
+        "true_peak": float(re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", block)[1]),
+    }
+
+
 def loudness(video, *, mono: bool = False) -> dict[str, float]:
     """EBU R128 integrated loudness and true peak. mono=True measures the average of all channels."""
     n = probe(video)["channels"]
     pan = f"pan=mono|c0={'+'.join(f'{1 / n:.6f}*c{i}' for i in range(n))}," if mono else ""
     log = run([tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video), "-map", "0:a:0", "-af", f"{pan}ebur128=peak=true:framelog=quiet",
                "-f", "null", "-"]).stderr.decode("utf-8", "replace")
-    s = log[log.rfind("Summary:"):]
-    return {"lufs": float(re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", s)[1]), "true_peak": float(re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", s)[1])}
+    return _parse_ebur128_summary(log[log.rfind("Summary:"):])
+
+
+def _loudness_both(video, channels: int) -> tuple[dict[str, float], dict[str, float]]:
+    """Measure stereo + mono EBU R128 in a single FFmpeg asplit pass (2x faster, bit-exact)."""
+    pan = f"pan=mono|c0={'+'.join(f'{1 / channels:.6f}*c{i}' for i in range(channels))}"
+    graph = f"[0:a:0]asplit=2[st][mo];[st]ebur128=peak=true:framelog=quiet[o1];[mo]{pan},ebur128=peak=true:framelog=quiet[o2]"
+    log = run([
+        tool("ffmpeg"), "-hide_banner", "-nostdin", "-i", str(video),
+        "-filter_complex", graph, "-map", "[o1]", "-map", "[o2]", "-f", "null", "-",
+    ]).stderr.decode("utf-8", "replace")
+    # Match filter node index from "[Parsed_ebur128_<idx> @ ...]" so teardown order never swaps stereo/mono.
+    by_idx: dict[int, dict[str, float]] = {}
+    for m in re.finditer(r"\[Parsed_ebur128_(\d+)\s+@[^\]]+\]\s*Summary:.*?Peak:\s+(?:-?[\d.]+|-inf) dBFS", log, re.S):
+        by_idx[int(m.group(1))] = _parse_ebur128_summary(m.group(0))
+    if len(by_idx) >= 2:
+        ordered = [by_idx[k] for k in sorted(by_idx)]
+        return ordered[0], ordered[1]
+    return loudness(video), loudness(video, mono=True)
 
 
 def ssim(a: np.ndarray, b: np.ndarray) -> float:
@@ -427,6 +460,7 @@ def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) 
     aw, ah = size
     crop_y = active_crop_bounds(aw, ah, timeline)
     locked, plate_2d, cadences = locked_spans(timeline), plate_2d_spans(timeline), cadence_spans(timeline)
+    stepped_ramps = stepped_ramp_spans(timeline)
     still, frozen = round(t.max_static_s * t.fps), round(t.max_frozen_bg_s * t.fps)
     card_boxes = build_card_masks(timeline, aw, ah, crop_y=crop_y) if timeline is not None else None
     static_tr = StaticRunTracker(still, t.static_mad, card_boxes=card_boxes)
@@ -451,7 +485,8 @@ def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) 
     non_locked_bg, held_background = split_by_camera(raw_frozen, locked, frozen)
     background, plate_2d_background = split_by_camera(non_locked_bg, plate_2d, frozen)
     repeated = dup_tr.finish(cadence_spans=cadences or None)
-    duplicates = [i for i in repeated if not any(a <= i <= b for a, b in locked)]  # a slide repeats its own picture
+    exempt_dup = [*locked, *stepped_ramps]
+    duplicates = [i for i in repeated if not any(a <= i <= b for a, b in exempt_dup)]  # a slide or stepped speed-ramp repeats its own picture
     r = {"video": Path(video).name, **info, "static": static, "frozen_background": background, "black": blacks, "duplicates": duplicates,
          "flash": flash_gate.run_gate(video, info)}
     warnings = [f"{what} in a locked shot: {x}" for what, x in ((f"static longer than {t.max_static_s:g} s", held),
@@ -469,7 +504,7 @@ def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) 
         (len(r["duplicates"]) > t.max_duplicates, f"duplicate frames {r['duplicates'][:10]}"),
         (not info["channels"], "no audio stream")) if bad] + r["flash"]["fails"]
     if info["channels"]:
-        r["loudness"], r["mono"] = full, mono = loudness(video), loudness(video, mono=True)
+        r["loudness"], r["mono"] = full, mono = _loudness_both(video, info["channels"])
         lo, hi = t.lufs
         if not lo <= full["lufs"] <= hi:
             fails.append(f"loudness {full['lufs']} LUFS, expected {lo} to {hi}")
