@@ -419,8 +419,10 @@ def test_m23_plugin_bridge_templates_and_docs(tmp_path, monkeypatch):
         flow_mod.load_safe_job(outside, ws)
 
     colab_mod = _load_module(py_files[1], "colab_tpl")
+    monkeypatch.setenv("REELFORGE_DISABLE_LOCAL_GPU", "")
     monkeypatch.delenv("REELFORGE_DISABLE_LOCAL_GPU", raising=False)
     staged = colab_mod.stage_colab_bundle(job_file, ws, ws / "colab_out")
+    monkeypatch.delenv("REELFORGE_DISABLE_LOCAL_GPU", raising=False)
     assert staged["status"] == "HOLD" and staged["local_gpu_disabled"] is True
     assert len(staged["bundle_files"]) == 3
 

@@ -697,7 +697,7 @@ def _joined(tl: Timeline, first: int, last: int):
             raise RuntimeError(f"{c.id}: decoded {n} frames, expected {b - a + 1}")
 
 
-def _frames(tl: Timeline, first: int = 0, last: int | None = None, *, font: str | None = None):
+def _frames(tl: Timeline, first: int = 0, last: int | None = None, font: str | None = None):
     """Yield (master index, BGR frame) for an inclusive range: everything that lies under the cards."""
     cut_starts = {c.first for c in tl.cuts} if (tl.look and tl.look.match_cuts) else None
     stream = graded(tl.look, _joined(tl, first, tl.total_frames - 1 if last is None else last), tl.width, tl.height, cut_starts=cut_starts)
@@ -843,7 +843,8 @@ def _solve_cards_streaming(tl: Timeline, font: str | None) -> tuple[list, list[d
     starts: dict[int, list[int]] = {}
     for idx, (_, part, _) in enumerate(entries):
         starts.setdefault(part.first, []).append(idx)
-    for i, f in _frames(tl, min_first, max_last, font=font):
+    frame_stream = _frames(tl, min_first, max_last, font) if tl.brand else _frames(tl, min_first, max_last)
+    for i, f in frame_stream:
         for idx in starts.get(i, ()):
             _, part, words = entries[idx]
             layer = CardLayer(part, tl, font, words)
@@ -917,7 +918,8 @@ def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
     part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix}")
     try:
         with Encoder(part, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames, loop_audio=tl.audio_loop, codec=codec) as enc:
-            for i, f in _frames(tl, font=font):
+            frame_stream = _frames(tl, 0, None, font) if tl.brand else _frames(tl)
+            for i, f in frame_stream:
                 active = [k for k, (card, _, _) in enumerate(todo) if card.first <= i <= card.last]
                 for k in [k for k in layers if k not in active]:
                     del layers[k]
