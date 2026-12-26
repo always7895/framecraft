@@ -2,6 +2,14 @@
 
 ## 繁體中文
 
+### v3.2.0
+
+- **宣告式多模態服務註冊表與 47 平台雲端／網路目錄（`reelforge/providers.py`）**：新增 `~/.reelforge/providers.yaml` 宣告式註冊表與 5 道資安硬鎖（遞迴封鎖明文密鑰與常見前綴、禁止自訂 headers／URL userinfo／query 參數、白名單 `api_key_env`、載入階段即攔截雲端 Metadata／RFC1918／非 loopback 私有 IP、`--no-local-gpu` 強制健康檢查驗證且拒絕偽造 `accelerator: cpu`）；內建涵蓋 47 個主流雲端／網路 AI 平台規格（Kling、Runway、Luma、Hailuo、Seedance、Veo、Flow、Sora、Vidu、PixVerse、Wan DashScope、Hunyuan、HeyGen、Hedra、D-ID、fal.ai、Replicate、RunPod、Modal、HF、ComfyDeploy、RunningHub、Colab Free/Pro、Kaggle、Lightning AI、FLUX、Ideogram、Recraft、Stability、Midjourney、Suno、Udio、Mureka、ElevenLabs、Fish Audio、Cartesia、OpenAI、Anthropic、Gemini、OpenRouter、DeepSeek、Groq、Together、Fireworks、Pexels、Pixabay、Freesound）。
+- **開源權重 L1/L2/L3 商用授權三級閘門與生物特徵同意鏈**：於 `registry.py` 納入權重級授權分類（L1 商用安全 / L2 條件式商用 / L3 非商用硬鎖 `"forbidden"`），將 `MMAudio` 與 `F5-TTS` 預設權重鎖定為 `"forbidden"`，`LivePortrait` 鎖定 MIT `YuNet`/`MediaPipe` 並阻斷非商用 `InsightFace`；任何 `lipsync` 鏡頭不論商用或非商用均強制 `consent_recorded=True`；唯 Owner 持 `Commercial-Override:<vendor>`、`https://` 授權憑證與 `--confirm-rights` 旗標方可覆寫 L3 鎖。
+- **StylePack 硬體自適應脫鉤與繁中離線企劃**：`StylePack` 區分 `ai_upgrade`（`never`／`auto_i2v`／`hybrid_3d`），無雲端金鑰／無 `--submit` 時誠實降級至 `canvas2d` 不卡死 `Colab WAITING`，開啟 `--submit` 與即時影片通道時自動升級兩階段 T2I->I2V；`ideate` 與 `viral-plan` 補齊 CJK 原生中文離線模板與 ASCII `Brief.id` 安全產生器。
+- **Tier 0 3 GB 舊筆電極限離線瘦身**：`breezy_runner.py` 改為 `np.memmap` 與 5 階段逐模載入釋放（並由 `tts.py` 傳遞低記憶體旗標＋自動偵測 cgroup/RAM）；`asr.py` 改為單一常駐 JSONL 子行程（`stderr` 導向暫存檔防死鎖、`stdout` 獨立 FD 隔離、`memory.low()` 自動切 `tiny+int8`）；`audio_master.py` `score()`／`mix_foley()`／`prepare_bed()` 全面改為 10 秒串流分塊。
+- **嚴守 5 核心依賴、6 MCP 工具與 `Quiet.NEW` 向後相容**：新增選填強型別 `MusicSpec`、`LipSyncSpec`、`EnhanceSpec`、`Cut.matte`、`Card.layer`（`karaoke` 鎖死 `layer="top"`），強化 `reelforge_doctor`（脫敏輸出硬體檔位與平台就緒表）與 `reelforge_plan_brief`（離線 `target_lane="colab_free_batch"` 預檢清單）。
+
 ### v3.1.0
 
 - **7+ 誠實分級 StylePack 與純 CPU `canvas2d` 引擎**：新增 `reelforge/styles.py`（`blockbuster`、`commercial_ad`、`motion_2d`、`cgi_3d`、`anime_cel`、`stick_whiteboard`、`fresh_pastel`、`storybook_25d` 及 4 組賽道別名）與 `reelforge styles`，每組風格明確標註 `native_cpu`／`asset_driven_cpu`／`animatic_preview` 誠實層級；新增純 CPU 確定性 `canvas2d`（火柴人白板／黑板 8 Hz 線條抖動、動態漫速度線／對話框／拍二拍三、2.5D Ken Burns 掃光與扁平 MG／2.39:1 分鏡動態腳本）。

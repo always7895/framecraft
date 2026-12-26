@@ -100,6 +100,8 @@ class MusicSpec(Quiet):
     def _check(self):
         if self.source and self.source.in_s:
             raise ValueError("music.source: in_s is for clips, not for background music")
+        if self.provider in ("suno_ingest", "udio_ingest") and self.source is None:
+            raise ValueError(f"music.provider={self.provider!r} requires music.source so rights and license_tier can be audited")
         return self
 
 
@@ -184,6 +186,7 @@ class BriefShot(Quiet):
         out = {"clip": self.source and self.source.asset_id or self.id, "start": self.start and self.start.asset_id or f"{self.id}-start",
                "end": self.end and self.end.asset_id or f"{self.id}-end", "keyframe": f"{self.id}-keyframe", "model": f"{self.id}-model"}
         if self.lipsync:
+            out["lipsync"] = f"{self.id}-lipsync"
             if self.lipsync.face_ref:
                 out["lipsync_face"] = self.lipsync.face_ref.asset_id or f"{self.id}-face"
             if self.lipsync.audio_source:
@@ -710,15 +713,11 @@ class Autopilot:
         for k, raw_s in list(self.shots.items()):
             s = self._resolve_style_shot(k, raw_s)
             self.shots[k] = s
-            # Biometric Consent Hard Gate: applies equally to commercial AND noncommercial runs
+            # Biometric Consent Hard Gate: applies equally to commercial AND noncommercial runs for ALL face sources
             if s.lipsync and s.lipsync.enabled:
-                has_face = bool(s.lipsync.face_ref) or any(
-                    (ch := self.characters.get(cid)) is not None and ch.reference_image is not None
-                    for cid in s.characters
-                )
-                if has_face and not s.lipsync.consent_recorded:
+                if not s.lipsync.consent_recorded:
                     raise BackendError(
-                        f"{k}: lipsync with a face reference requires explicit consent_recorded=True (applies to commercial and noncommercial)"
+                        f"{k}: lipsync requires explicit consent_recorded=True (applies to commercial and noncommercial)"
                     )
                 if errors := [e for x in (s.lipsync.face_ref, s.lipsync.audio_source) if x for e in x.errors()]:
                     raise BackendError(f"{k}-lipsync: {'; '.join(errors)}")
@@ -984,7 +983,8 @@ class Autopilot:
             if s.card:
                 inset = min(2, n // 8)
                 cards.append(Card(text=s.card, first=t.first + inset, last=t.last - inset, position=s.card_position, backing=s.card_style,
-                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=s.card_size or (0.085 if s is self.hooks[variant] else 0.07)))
+                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=s.card_size or (0.085 if s is self.hooks[variant] else 0.07),
+                                  layer=s.card_layer))
         voice = self.timing[variant].voice
         if voice and (look := self.b.voiceover.captions):
             c_ends = self.card_ends.get(variant, {})
@@ -1098,6 +1098,7 @@ class Autopilot:
         lut = tl.look and tl.look.lut
         used = list(dict.fromkeys([
             *(c.source for c in tl.cuts),
+            *(c.matte for c in tl.cuts if c.matte),
             *([tl.audio] if tl.audio else []),
             *(c.words for c in tl.cards if c.words),
             *([lut] if isinstance(lut, Path) else []),
@@ -1164,18 +1165,23 @@ class Autopilot:
         declared, assets = {r.asset_id: r for r in self.b.assets}, {}
 
         def add(asset_id: str, path: Path | None, role: str, origin: str, *, sha256: str = "", rights: dict | None = None, **facts) -> str:
-            rights = rights or {}
+            rights = dict(rights or {})
+            if "license_note" in rights:
+                note = rights.pop("license_note")
+                if note and not rights.get("caveat") and not facts.get("caveat"):
+                    rights["caveat"] = str(note)
             decl = declared.get(asset_id)
             d = {"asset_id": asset_id, **rights} | ({k: x for k, x in decl.model_dump().items() if x} if decl else {})
             if rights.get("commercial_use") == "forbidden":
                 # L3 Non-Commercial hard lock: ordinary Brief.assets cannot lift 'forbidden'.
-                # Only Owner explicit --confirm-rights + written Commercial-Override license_id & license_url lifts it.
+                # Only Owner explicit --confirm-rights + written Commercial-Override:<vendor> & https:// license_url lifts it.
                 override_ok = (
                     self.confirm_rights
                     and decl is not None
                     and decl.commercial_use == "allowed"
                     and decl.license_id.startswith("Commercial-Override:")
-                    and bool(decl.license_url.strip())
+                    and bool(decl.license_id.removeprefix("Commercial-Override:").strip())
+                    and decl.license_url.strip().startswith("https://")
                 )
                 if not override_ok:
                     d["commercial_use"] = "forbidden"
@@ -1246,25 +1252,29 @@ class Autopilot:
                 if ch.style_anchor:
                     parents.append(add(aids["style_anchor"], ch.style_anchor.path, "keyframe", "provided"))
             parents = list(dict.fromkeys(parents))
-            # Propagate shot-level lipsync license & biometric consent audit facts into provenance closure
+            # Propagate shot-level lipsync inputs (separately as provided), model license & biometric consent into provenance closure
             for t in self.timing[v].shots:
                 sh = self.shots[t.id]
                 if sh.lipsync and sh.lipsync.enabled:
-                    if sh.lipsync.provider == "liveportrait":
+                    if sh.lipsync.detector == "insightface" or sh.lipsync.provider == "liveportrait":
                         lic = liveportrait_license(sh.lipsync.detector)
-                    elif sh.lipsync.provider in ("echomimic", "infinitetalk"):
-                        lic = model_license(sh.lipsync.provider)
                     else:
                         lic = model_license(sh.lipsync.provider)
-                    face_p = sh.lipsync.face_ref.path if sh.lipsync.face_ref else self.clip(t.id)
-                    face_aid = sh.asset_ids().get("lipsync_face", f"{t.id}-lipsync")
+                    ls_parents: list[str] = []
+                    aids = sh.asset_ids()
+                    if sh.lipsync.face_ref is not None:
+                        ls_parents.append(add(aids["lipsync_face"], sh.lipsync.face_ref.path, "keyframe", "provided"))
+                    if sh.lipsync.audio_source is not None:
+                        ls_parents.append(add(aids["lipsync_audio"], sh.lipsync.audio_source.path, "audio", "provided"))
+                    parents.extend(ls_parents)
                     parents.append(add(
-                        face_aid,
-                        face_p,
-                        "keyframe" if sh.lipsync.face_ref else "clip",
-                        "provided" if sh.lipsync.face_ref else "generated",
+                        aids["lipsync"],
+                        self.clip(t.id),
+                        "clip",
+                        "generated",
                         rights={"commercial_use": lic.commercial_use, "license_id": lic.license_id},
                         provider=sh.lipsync.provider,
+                        parents=tuple(ls_parents),
                         caveat="likeness_and_voice_consent_recorded" if sh.lipsync.consent_recorded else "",
                         consent_recorded=sh.lipsync.consent_recorded,
                     ))

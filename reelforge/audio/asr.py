@@ -11,6 +11,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +55,7 @@ class FasterWhisperAligner:
     def __init__(self, model: str = "small"):
         self.name, self._model = model, None
         self._proc: subprocess.Popen | None = None
+        self._proc_log = None
         self._proc_model: str = ""
 
     @staticmethod
@@ -65,8 +67,9 @@ class FasterWhisperAligner:
         return "tiny" if memory.low() and self.name == "small" else self.name
 
     def close(self) -> None:
-        """Terminate persistent JSONL child worker so CTranslate2 RSS returns 100% to the OS before Stage 3."""
+        """Terminate persistent JSONL child worker and close all pipes/logs so CTranslate2 RSS returns 100% to OS."""
         p, self._proc = self._proc, None
+        log, self._proc_log = self._proc_log, None
         self._proc_model = ""
         if p is not None:
             try:
@@ -76,6 +79,18 @@ class FasterWhisperAligner:
             except Exception:
                 p.kill()
                 p.wait(timeout=5)
+            finally:
+                for stream in (p.stdout, p.stderr):
+                    if stream is not None and hasattr(stream, "close"):
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+        if log is not None:
+            try:
+                log.close()
+            except OSError:
+                pass
 
     def __del__(self) -> None:
         try:
@@ -91,15 +106,21 @@ class FasterWhisperAligner:
             return self._proc
         self.close()
         env = os.environ | {"PYTHONPATH": os.pathsep.join(x for x in (str(Path(__file__).resolve().parents[2]), os.environ.get("PYTHONPATH")) if x)}
-        # -P: a json.py in the folder of the film is not imported; persistent JSONL worker loads Whisper once per run
-        proc = subprocess.Popen(
-            [sys.executable, "-P", "-c", "from reelforge.audio.asr import child; child()"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-        )
+        # Redirect stderr to a temp file (prevents OS pipe buffer deadlock on multi-segment runs)
+        log = tempfile.TemporaryFile()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-P", "-c", "from reelforge.audio.asr import child; child()"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                env=env,
+            )
+        except Exception:
+            log.close()
+            raise
         self._proc = proc
+        self._proc_log = log
         self._proc_model = model_name
         return proc
 
@@ -117,7 +138,13 @@ class FasterWhisperAligner:
             self.close()
             raise BackendError(f"speech recognition worker failed: {e}") from None
         if not line:
-            err = proc.stderr.read().decode("utf-8", "replace")[-300:] if proc.stderr else ""
+            err = ""
+            if self._proc_log is not None:
+                try:
+                    self._proc_log.seek(0)
+                    err = self._proc_log.read().decode("utf-8", "replace")[-300:]
+                except OSError:
+                    err = ""
             rc = proc.wait(timeout=5)
             self.close()
             raise BackendError(f"speech recognition ended with code {rc}: {err}")
@@ -143,22 +170,30 @@ class FasterWhisperAligner:
 
 
 def child() -> None:
-    """Persistent JSONL side of _apart(): keeps Whisper loaded across segments until stdin closes."""
+    """Persistent JSONL side of _apart(): isolates stdout protocol channel and keeps Whisper loaded until stdin closes."""
+    # Isolate protocol FD 1 so noisy C++/library prints to stdout go to stderr instead of corrupting JSONL
+    sink = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
     aligners: dict[str, FasterWhisperAligner] = {}
-    for raw_line in sys.stdin.buffer:
-        raw_line = raw_line.strip()
-        if not raw_line:
-            continue
-        try:
-            q = json.loads(raw_line)
-            m = q["model"]
-            al = aligners.get(m)
-            if al is None:
-                al = FasterWhisperAligner(m)
-                aligners[m] = al
-            answer = {"words": [w.model_dump() for w in al.recognize(q["script"], q["audio"], q["segment_id"])]}
-        except BackendError as e:
-            answer = {"error": str(e)}
-        except Exception as e:
-            answer = {"error": f"{type(e).__name__}: {e}"[:400]}
-        print(json.dumps(answer), flush=True)
+    try:
+        for raw_line in sys.stdin.buffer:
+            raw_line = raw_line.strip()
+            if not raw_line:
+                continue
+            try:
+                q = json.loads(raw_line)
+                m = q["model"]
+                al = aligners.get(m)
+                if al is None:
+                    al = FasterWhisperAligner(m)
+                    aligners[m] = al
+                answer = {"words": [w.model_dump() for w in al.recognize(q["script"], q["audio"], q["segment_id"])]}
+            except BackendError as e:
+                answer = {"error": str(e)}
+            except Exception as e:
+                answer = {"error": f"{type(e).__name__}: {e}"[:400]}
+            sink.write(json.dumps(answer) + "\n")
+            sink.flush()
+    finally:
+        sink.close()

@@ -104,6 +104,42 @@ class Tokenizer:
         return out
 
 
+def _detect_low_memory() -> bool:
+    """Detect low-memory Tier 0 (<= 6 GiB cgroup v2 or host RAM) when REELFORGE_MEMORY_PROFILE is unset/auto."""
+    prof = os.environ.get("REELFORGE_MEMORY_PROFILE", "").strip().lower()
+    if prof == "low":
+        return True
+    if prof == "standard":
+        return False
+    limit = 1 << 60
+    try:
+        raw = Path("/sys/fs/cgroup/memory.max").read_text(encoding="ascii").strip()
+        if raw.isdigit():
+            limit = min(limit, int(raw))
+    except OSError:
+        pass
+    try:
+        if hasattr(os, "sysconf"):
+            pages = os.sysconf("SC_PHYS_PAGES")
+            page_sz = os.sysconf("SC_PAGE_SIZE")
+            if pages > 0 and page_sz > 0:
+                limit = min(limit, int(pages) * int(page_sz))
+    except (OSError, ValueError):
+        pass
+    if limit == (1 << 60) and sys.platform == "win32":
+        try:
+            import ctypes
+            class _Mem(ctypes.Structure):
+                _fields_ = [("len", ctypes.c_ulong), ("load", ctypes.c_ulong), ("phys", ctypes.c_ulonglong),
+                            *[(f"u{i}", ctypes.c_ulonglong) for i in range(6)]]
+            m = _Mem(len=ctypes.sizeof(_Mem))
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) and m.phys > 0:
+                limit = min(limit, int(m.phys))
+        except Exception:
+            pass
+    return limit <= 6 * (1024**3)
+
+
 class Breezy:
     def __init__(self, folder: Path, *, low_memory: bool | None = None):
         import onnxruntime as ort
@@ -116,7 +152,7 @@ class Breezy:
         self._ort = ort
         self._options = options
         if low_memory is None:
-            low_memory = os.environ.get("REELFORGE_MEMORY_PROFILE", "").strip().lower() == "low"
+            low_memory = _detect_low_memory()
         self.low_memory = bool(low_memory)
 
         self.value = ort.OrtValue.ortvalue_from_numpy

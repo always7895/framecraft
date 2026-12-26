@@ -2,6 +2,7 @@
 after AAC encoding."""
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import wave
 from collections.abc import Sequence
@@ -19,7 +20,7 @@ from reelforge.qa.audio_realism_gate import CEILINGS, analyze_waveform, check_fo
 from reelforge.qa.vqa_gate import loudness
 
 RATE = 48000
-CHUNK_FRAMES = 10 * RATE  # 10-second fixed streaming window (~3.8 MB float32 stereo) to prevent long-form OOM
+CHUNK_FRAMES = 5 * RATE  # 5-second fixed streaming window (~1.9 MB float32 / ~3.8 MB float64 stereo) to prevent long-form OOM
 VOICE_DB = -20.0  # RMS of the voice while it speaks, before the master gain
 ScoreMood = Literal["neutral", "epic_brass_pad", "upbeat_pulse", "airy_acoustic", "playful_pluck"]
 SCORE_MOODS: tuple[str, ...] = ("neutral", "epic_brass_pad", "upbeat_pulse", "airy_acoustic", "playful_pluck")
@@ -172,7 +173,7 @@ def _score_chunk(
     env = np.minimum(1.0, (total_n - idx_arr) / (0.15 * RATE))
     if mood != "neutral":
         env *= np.minimum(1.0, idx_arr / (0.02 * RATE))
-    out = np.empty((m, 2), dtype=np.float32)
+    out = np.empty((m, 2), dtype=np.float64)
     out[:, 0] = left * env
     out[:, 1] = right * env
     return out
@@ -260,15 +261,42 @@ def _stream_stereo_wav_chunks(path: Path | None, total_n: int):
                     return
         except (wave.Error, EOFError):
             pass
-    # Fallback for non-48kHz/non-PCM WAV inputs via decoded stereo float32 buffer sliced into windows
-    src = _load_stereo_f32(p)
-    for pos in range(0, total_n, CHUNK_FRAMES):
-        want = min(CHUNK_FRAMES, total_n - pos)
-        buf = np.zeros((want, 2), dtype=np.float32)
-        if pos < len(src):
-            take = min(want, len(src) - pos)
-            buf[:take] = src[pos:pos + take]
-        yield pos, buf
+    # Streaming FFmpeg decode for MP3/FLAC/24-bit/non-48kHz inputs in O(CHUNK_FRAMES) RAM
+    proc = subprocess.Popen(
+        [tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(p), "-map", "0:a:0", "-ac", "2", "-ar", str(RATE), "-f", "f32le", "-"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert proc.stdout is not None
+        for pos in range(0, total_n, CHUNK_FRAMES):
+            want = min(CHUNK_FRAMES, total_n - pos)
+            want_bytes = want * 2 * 4
+            raw_parts: list[bytes] = []
+            got_bytes = 0
+            while got_bytes < want_bytes:
+                piece = proc.stdout.read(want_bytes - got_bytes)
+                if not piece:
+                    break
+                raw_parts.append(piece)
+                got_bytes += len(piece)
+            buf = np.zeros((want, 2), dtype=np.float32)
+            if got_bytes >= 8:
+                full = b"".join(raw_parts)
+                n_frames = len(full) // 8
+                arr = np.frombuffer(full[:n_frames * 8], "<f4").reshape(n_frames, 2)
+                buf[:n_frames] = arr
+            yield pos, buf
+    finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
 
 
 def mix_foley(
@@ -423,27 +451,26 @@ def prepare_bed(
     out_path = Path(out_wav)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Fast streaming path when looping is not needed and source is 48kHz 16-bit WAV
-    if not loop and src_path.suffix.lower() == ".wav":
-        try:
-            with wave.open(str(src_path), "rb") as w:
-                if w.getframerate() == RATE and w.getsampwidth() == 2 and w.getnchannels() in (1, 2) and w.getnframes() > 0:
-                    with wave.open(str(out_path), "wb") as wf:
-                        wf.setnchannels(2)
-                        wf.setsampwidth(2)
-                        wf.setframerate(RATE)
-                        for pos, chunk in _stream_stereo_wav_chunks(src_path, target_n):
-                            _apply_fades(chunk, pos)
-                            wf.writeframes((np.clip(chunk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
-                    return out_path
-        except (wave.Error, EOFError):
-            pass
+    # Streaming path whenever looping is not needed (works for WAV, MP3, FLAC, 24-bit in O(CHUNK_FRAMES) RAM)
+    if not loop:
+        wrote_any = False
+        with wave.open(str(out_path), "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(RATE)
+            for pos, chunk in _stream_stereo_wav_chunks(src_path, target_n):
+                if not wrote_any and np.any(chunk):
+                    wrote_any = True
+                _apply_fades(chunk, pos)
+                wf.writeframes((np.clip(chunk, -1.0, 1.0) * 32767.0).astype("<i2").tobytes())
+        return out_path
 
     src = _load_stereo_f32(src_path)
     src_n = len(src)
     if src_n == 0:
         raise ValueError("audio bed is empty")
-    xf = min(xfade_n, src_n // 3) if (loop and src_n < target_n) else 0
+    raw_xf = min(xfade_n, src_n // 3) if (loop and src_n < target_n) else 0
+    xf = raw_xf if raw_xf >= 2 else 0
     stride = src_n - xf if xf > 0 else src_n
     if xf > 0:
         u_xf = np.linspace(0.0, 1.0, xf, dtype=np.float32)

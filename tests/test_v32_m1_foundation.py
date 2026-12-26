@@ -298,8 +298,11 @@ def test_tier0_streaming_memory_bounds(tmp_path, monkeypatch):
             spawns.append(1)
             self.alive = True
             self.stdin = types.SimpleNamespace(write=lambda b: None, flush=lambda: None, close=lambda: setattr(self, "alive", False))
-            self.stdout = types.SimpleNamespace(readline=lambda: (json.dumps({"words": [{"word": "hi", "start_s": 0.0, "end_s": 0.4, "segment_id": "s1"}]}) + "\n").encode())
-            self.stderr = types.SimpleNamespace(read=lambda: b"")
+            self.stdout = types.SimpleNamespace(
+                readline=lambda: (json.dumps({"words": [{"word": "hi", "start_s": 0.0, "end_s": 0.4, "segment_id": "s1"}]}) + "\n").encode(),
+                close=lambda: None,
+            )
+            self.stderr = types.SimpleNamespace(read=lambda: b"", close=lambda: None)
 
         def poll(self):
             return None if self.alive else 0
@@ -460,3 +463,120 @@ def test_license_consent_redteam_and_mcp_6_tools(tmp_path):
     assert EnhanceSpec().target_scale == 1
     assert doctor.report()["ok"] in (True, False)
     assert registry.local_gpu_disabled() is False
+
+
+# 6. Carbon High M1 Code Review Red-Team Regressions (all 6 MUST-FIX + 3 POLISH)
+def test_carbon_m1_security_rights_and_streaming_regressions(tmp_path, monkeypatch):
+    from reelforge.audio.tts_adapters import F5TTSAdapter, F5TTSProvider, KokoroFastAPIProvider
+    from reelforge.providers import ProviderEntry
+
+    # MUST-FIX 1: loopback accelerator='cpu' MUST reject empty health_path, and private/metadata IPs MUST fail at load time
+    no_health = tmp_path / "no_health.yaml"
+    no_health.write_text(
+        "schema_version: 1\nproviders:\n  - id: bad_cpu\n    category: tts\n"
+        "    base_url: http://127.0.0.1:8880\n    accelerator: cpu\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="health_path"):
+        load_providers(no_health)
+
+    rfc1918_ip = ".".join(("192", "168", "1", "10"))
+    for bad_ip in ("https://169.254.169.254", f"https://{rfc1918_ip}", "https://127.0.0.2"):
+        p_ip = tmp_path / "bad_ip.yaml"
+        p_ip.write_text(
+            f"schema_version: 1\nproviders:\n  - id: bad_ip\n    category: video\n    base_url: {bad_ip}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError):
+            load_providers(p_ip)
+
+    # MUST-FIX 2: ValidationError in capabilities_summary NEVER leaks private values/URLs; slash-prefixed secrets caught
+    leak_cfg = tmp_path / "leak.yaml"
+    leak_cfg.write_text(
+        "schema_version: 1\nproviders:\n  - id: p1\n    category: llm\n"
+        "    base_url: https://corp.internal.invalid/v1\n    extra_secret_field: super_private_val_999\n",
+        encoding="utf-8",
+    )
+    s_err = capabilities_summary(leak_cfg)
+    assert s_err["errors"] and "super_private_val_999" not in json.dumps(s_err) and "corp.internal.invalid" not in json.dumps(s_err)
+
+    slash_sk = tmp_path / "slash_sk.yaml"
+    slash_sk.write_text(
+        "schema_version: 1\nproviders:\n  - id: p1\n    category: llm\n"
+        "    base_url: https://api.openai.com/v1\n    model: openai/sk" + "-1234567890abcdef\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="credential/token prefix"):
+        load_providers(slash_sk)
+
+    # MUST-FIX 3: lipsync without consent fails even when face_ref is None; auto + insightface is L3 forbidden;
+    # external face_ref stays origin='provided' (unknown) instead of inheriting L1 allowed
+    base = Brief.model_validate_json(DEMO.read_bytes())
+    no_face_ref = base.model_copy(update={
+        "intended_use": "noncommercial",
+        "shots": (base.shots[0].model_copy(update={"lipsync": LipSyncSpec(enabled=True, consent_recorded=False)}), *base.shots[1:]),
+    })
+    p0 = Autopilot(no_face_ref, tmp_path / "ls_no_consent")
+    p0.resolve()
+    with pytest.raises(BackendError, match="consent_recorded=True"):
+        p0.route()
+
+    face = tmp_path / "face2.png"
+    face.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    ls_insight = base.model_copy(update={
+        "intended_use": "commercial",
+        "shots": (
+            base.shots[0].model_copy(update={
+                "lipsync": LipSyncSpec(enabled=True, provider="auto", detector="insightface", face_ref=SourceRef(path=face), consent_recorded=True),
+            }),
+            *base.shots[1:],
+        ),
+        "assets": (
+            Rights(asset_id=f"{base.shots[0].id}-lipsync", commercial_use="allowed", license_id="self"),
+            Rights(asset_id=f"{base.shots[0].id}-face", commercial_use="allowed", license_id="self"),
+        ),
+    })
+    r_ins = Autopilot(ls_insight, tmp_path / "ls_insight").run()
+    assert r_ins["status"] == Status.FAIL and r_ins["error_code"] == ErrorCode.RIGHTS_BLOCKED
+
+    ls_l1_unlicensed_face = base.model_copy(update={
+        "intended_use": "commercial",
+        "shots": (
+            base.shots[0].model_copy(update={
+                "lipsync": LipSyncSpec(enabled=True, provider="liveportrait", detector="yunet", face_ref=SourceRef(path=face), consent_recorded=True),
+            }),
+            *base.shots[1:],
+        ),
+    })
+    r_face_blk = Autopilot(ls_l1_unlicensed_face, tmp_path / "ls_face_blk").run()
+    assert r_face_blk["status"] == Status.FAIL and r_face_blk["error_code"] == ErrorCode.RIGHTS_BLOCKED
+
+    # MUST-FIX 4: F5TTS is L3 forbidden and no TTS adapter emits extra 'license_note' that crashes Asset
+    assert F5TTSProvider.rights["commercial_use"] == "forbidden"
+    assert F5TTSAdapter.rights["commercial_use"] == "forbidden"
+    for rdict in (KokoroFastAPIProvider.rights, F5TTSProvider.rights, MMAudioFoleyAdapter.rights):
+        assert "license_note" not in rdict
+        Asset(asset_id="a1", sha256="0" * 64, role="audio", origin="generated", **rdict)
+
+    # POLISH 3: suno_ingest without source rejected; empty Commercial-Override or non-https URL rejected
+    with pytest.raises(ValidationError, match="requires music.source"):
+        MusicSpec(provider="suno_ingest", source=None, license_tier="pro")
+    suno_wav = _write_wav(tmp_path / "suno_empty_ovr.wav", seconds=0.5)
+    bad_ovr = base.model_copy(update={
+        "intended_use": "commercial",
+        "music": MusicSpec(provider="suno_ingest", source=SourceRef(path=suno_wav, asset_id="music"), license_tier="basic_free"),
+        "assets": (Rights(asset_id="music", commercial_use="allowed", license_id="Commercial-Override:", license_url="x"),),
+    })
+    r_bad_ovr = Autopilot(bad_ovr, tmp_path / "bad_ovr", confirm_rights=True).run()
+    assert r_bad_ovr["status"] == Status.FAIL and r_bad_ovr["error_code"] == ErrorCode.RIGHTS_BLOCKED
+
+    # POLISH 1: tiny 4-sample audio bed with loop=True never crashes on xf==1
+    tiny_wav = tmp_path / "tiny.wav"
+    with wave.open(str(tiny_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(48000)
+        wf.writeframes((np.zeros((4, 2), dtype="<i2")).tobytes())
+    out_tiny = audio_master.prepare_bed(tiny_wav, tmp_path / "tiny_out.wav", total_s=0.1, loop=True)
+    assert out_tiny.is_file() and ProviderEntry is not None
+

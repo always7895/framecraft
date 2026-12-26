@@ -73,7 +73,7 @@ def _post_audio(url: str, payload: dict[str, Any], *, token_env: str = "", timeo
 class KokoroFastAPIProvider:
     """OpenAI-compatible Kokoro-FastAPI local/HTTPS TTS adapter (https://github.com/remsky/Kokoro-FastAPI)."""
     name = "kokoro_fastapi"
-    rights = {"commercial_use": "unknown", "license_note": "check Kokoro model & voice pack licence"}
+    rights = {"commercial_use": "unknown", "caveat": "check Kokoro model & voice pack licence"}
 
     def __init__(self, base_url: str | None = None, *, default_voice: str = "af_heart", allow_local_gpu: bool = False):
         self.base_url = (base_url or os.environ.get("REELFORGE_KOKORO_API_URL", "")).strip()
@@ -100,7 +100,7 @@ class KokoroFastAPIProvider:
 class ChatterboxTTSProvider:
     """Chatterbox open-source expressive TTS HTTP adapter (Resemble AI MIT)."""
     name = "chatterbox"
-    rights = {"commercial_use": "unknown", "license_note": "Chatterbox code is MIT; verify voice reference consent"}
+    rights = {"commercial_use": "unknown", "caveat": "Chatterbox code is MIT; verify voice reference consent"}
 
     def __init__(self, base_url: str | None = None, *, allow_local_gpu: bool = False):
         self.base_url = (base_url or os.environ.get("REELFORGE_CHATTERBOX_URL", "")).strip()
@@ -124,9 +124,13 @@ class ChatterboxTTSProvider:
 
 
 class F5TTSProvider:
-    """F5-TTS zero-shot multilingual (Mandarin + English) HTTP adapter."""
+    """F5-TTS zero-shot multilingual (Mandarin + English) HTTP adapter (default weights CC BY-NC 4.0)."""
     name = "f5_tts"
-    rights = {"commercial_use": "unknown", "license_note": "check F5-TTS weights licence (CC-BY-NC for some checkpoints) and speaker consent"}
+    rights = {
+        "commercial_use": "forbidden",
+        "license_id": "CC-BY-NC-4.0-weights",
+        "caveat": "Default F5-TTS pretrained weights are CC BY-NC 4.0 (non-commercial) and require speaker consent",
+    }
 
     def __init__(self, base_url: str | None = None, *, allow_local_gpu: bool = False):
         self.base_url = (base_url or os.environ.get("REELFORGE_F5TTS_URL", "")).strip()
@@ -302,7 +306,7 @@ class MMAudioFoleyAdapter:
     rights = {
         "commercial_use": "forbidden",
         "license_id": "CC-BY-NC-4.0-weights",
-        "license_note": "MMAudio code is MIT, but official pretrained weights are CC BY-NC 4.0 (non-commercial)",
+        "caveat": "MMAudio code is MIT, but official pretrained weights are CC BY-NC 4.0 (non-commercial)",
     }
 
     def __init__(self, base_url: str | None = None, *, allow_local_gpu: bool = False):

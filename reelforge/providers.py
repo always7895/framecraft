@@ -15,6 +15,7 @@ Security & Isolation Contract:
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -25,12 +26,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from reelforge.backends.base import SAFE_ID, BackendError, Strict
 from reelforge.backends.registry import local_gpu_disabled
 from reelforge.env import env_get
-from reelforge.net_guard import is_local, is_local_host, safe_opener
+from reelforge.net_guard import SSRFError, is_local, is_local_host, safe_opener, validate_ip
 
 ProviderCategory = Literal["video", "image", "music", "foley", "tts", "asr", "llm", "lipsync", "matting", "enhance"]
 AcceleratorKind = Literal["auto", "cpu", "local_gpu", "cloud"]
@@ -42,7 +43,12 @@ FORBIDDEN_KEY_NAMES: frozenset[str] = frozenset({
     "authorization", "auth", "headers", "private_key",
 })
 SECRET_VALUE_RX = re.compile(
-    r"(?:^|\s)(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|fal_[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|AIza[0-9A-Za-z_-]{16,}|r8_[A-Za-z0-9]{10,}|a[ks]-[A-Za-z0-9]{10,})"
+    r"(?<![A-Za-z0-9])(?:"
+    r"sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|fal_[A-Za-z0-9_-]{8,}|"
+    r"gh[opsur]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|"
+    r"AIza[0-9A-Za-z_-]{16,}|r8_[A-Za-z0-9]{10,}|a[ks]-[A-Za-z0-9]{10,}|"
+    r"hf_[A-Za-z0-9]{12,}|rpa_[A-Za-z0-9]{10,}|xox[abprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9._-]{12,}"
+    r")"
 )
 API_KEY_ENV_RX = re.compile(
     r"^(?:REELFORGE_[A-Z0-9_]+|FAL_KEY|REPLICATE_API_TOKEN|RUNPOD_API_KEY|HF_TOKEN|"
@@ -225,13 +231,25 @@ def _validate_safe_url(raw_url: str, field_name: str = "base_url") -> tuple[str,
     host = (u.hostname or "").lower()
     if not host:
         raise ValueError(f"{field_name}: missing host")
-    loopback = is_local(url) or is_local_host(host)
+    # Block cloud metadata, RFC1918, CGNAT, 0.0.0.0, 127.0.0.2, [::ffff:127.0.0.1] IP literals at load time
+    is_ip = False
+    try:
+        ipaddress.ip_address(host)
+        is_ip = True
+    except ValueError:
+        is_ip = False
+    if is_ip:
+        try:
+            validate_ip(host, allow_local=is_local_host(host))
+        except SSRFError as e:
+            raise ValueError(f"{field_name}: {e}") from None
+    loopback = is_local_host(host)
     if loopback:
         if u.scheme not in ("http", "https"):
             raise ValueError(f"{field_name}: unsupported scheme {u.scheme!r}; use https:// or localhost")
-        if u.scheme == "http" and not is_local_host(host):
-            raise ValueError(f"{field_name}: plain http is only allowed on explicit loopback hosts")
         return url.rstrip("/"), True
+    if is_local(url):
+        raise ValueError(f"{field_name}: non-loopback local/private address is forbidden")
     if u.scheme != "https":
         raise ValueError(f"{field_name}: non-local endpoints must use https://")
     return url.rstrip("/"), False
@@ -259,13 +277,18 @@ class ProviderEntry(Strict):
                     "(REELFORGE_*, FAL_KEY, PEXELS_API_KEY, PIXABAY_API_KEY)"
                 )
         if self.health_path:
-            if "://" in self.health_path or "?" in self.health_path or ".." in self.health_path:
-                raise ValueError(f"provider {self.id}.health_path must be a clean relative path without query strings")
-        if loopback and self.accelerator == "cpu" and self.category not in CPU_EXEMPT_CATEGORIES:
-            raise ValueError(
-                f"provider {self.id}: category {self.category!r} cannot claim accelerator='cpu' on loopback "
-                f"(only {sorted(CPU_EXEMPT_CATEGORIES)} may claim CPU exemption)"
-            )
+            if any(ch in self.health_path for ch in (" ", "\t", "\r", "\n", "#", "?")) or "://" in self.health_path or ".." in self.health_path:
+                raise ValueError(f"provider {self.id}.health_path must be a clean relative path without whitespace, fragments, or query strings")
+        if loopback and self.accelerator == "cpu":
+            if self.category not in CPU_EXEMPT_CATEGORIES:
+                raise ValueError(
+                    f"provider {self.id}: category {self.category!r} cannot claim accelerator='cpu' on loopback "
+                    f"(only {sorted(CPU_EXEMPT_CATEGORIES)} may claim CPU exemption)"
+                )
+            if not self.health_path.strip():
+                raise ValueError(
+                    f"provider {self.id}: loopback accelerator='cpu' requires an explicit health_path for pre-flight GPU verification"
+                )
         return self
 
     @property
@@ -355,7 +378,11 @@ def verify_endpoint_allowed(entry: ProviderEntry, *, timeout: float = 3.0) -> No
             f"provider {entry.id}: blocked loopback endpoint while local GPU is disabled "
             "(--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
         )
-    if local_gpu_disabled() and entry.is_loopback and entry.accelerator == "cpu" and entry.health_path:
+    if local_gpu_disabled() and entry.is_loopback and entry.accelerator == "cpu":
+        if not entry.health_path.strip():
+            raise BackendError(
+                f"provider {entry.id}: loopback accelerator='cpu' requires health_path when local GPU is disabled"
+            )
         url = entry.base_url + "/" + entry.health_path.lstrip("/")
         req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
         try:
@@ -371,18 +398,21 @@ def verify_endpoint_allowed(entry: ProviderEntry, *, timeout: float = 3.0) -> No
 
 
 def _assert_no_gpu_in_health(provider_id: str, payload: Any) -> None:
-    """Reject any loopback health payload that reports CUDA/ROCm or non-zero VRAM under --no-local-gpu."""
+    """Reject any loopback health payload that reports GPU/VRAM backends under --no-local-gpu."""
+    gpu_tokens = ("cuda", "rocm", "vulkan", "mps", "directml", "dml", "tensorrt", "gpu")
     if isinstance(payload, dict):
         for k, v in payload.items():
             kl = str(k).lower()
-            if kl in ("vram_total", "vram_total_mb", "vram_mb", "gpu_memory_mb", "gpu_count"):
+            if kl in ("vram_total", "vram_total_mb", "vram_mb", "vram_used", "vram_free", "gpu_memory_mb", "gpu_count"):
                 try:
                     if float(v) > 0:
                         raise BackendError(f"provider {provider_id}: loopback health reported {k}={v} while local GPU is disabled")
                 except (TypeError, ValueError):
                     pass
-            if kl in ("device", "backend", "accelerator", "runtime") and isinstance(v, str):
-                if any(tok in v.lower() for tok in ("cuda", "rocm", "vulkan", "mps", "gpu")):
+            if kl in ("gpu", "use_gpu", "has_gpu", "cuda", "cuda_available") and v is True:
+                raise BackendError(f"provider {provider_id}: loopback health reported {k}=True while local GPU is disabled")
+            if kl in ("device", "backend", "accelerator", "runtime", "provider") and isinstance(v, str):
+                if any(tok in v.lower() for tok in gpu_tokens):
                     raise BackendError(f"provider {provider_id}: loopback health reported {k}={v!r} while local GPU is disabled")
             _assert_no_gpu_in_health(provider_id, v)
     elif isinstance(payload, (list, tuple)):
@@ -390,8 +420,20 @@ def _assert_no_gpu_in_health(provider_id: str, payload: Any) -> None:
             _assert_no_gpu_in_health(provider_id, item)
     elif isinstance(payload, str):
         low = payload.lower()
-        if any(tok in low for tok in ("cuda", "rocm")):
+        if any(tok in low for tok in ("cuda", "rocm", "directml", "tensorrt")):
             raise BackendError(f"provider {provider_id}: loopback health reported GPU backend while local GPU is disabled")
+
+
+def _safe_error(e: Exception) -> str:
+    """Sanitize load/validation errors so external providers.yaml raw values or paths never leak to doctor/MCP."""
+    if isinstance(e, ValidationError):
+        parts = [f"{'.'.join(map(str, err['loc'])) or 'providers.yaml'}: {err['msg']}" for err in e.errors(include_input=False, include_url=False)]
+        return "; ".join(parts) or "providers.yaml validation failed"
+    if isinstance(e, yaml.YAMLError):
+        return "providers.yaml syntax error (invalid YAML)"
+    if isinstance(e, OSError):
+        return f"providers.yaml unreadable ({type(e).__name__})"
+    return "providers.yaml rejected: invalid or unsafe configuration"
 
 
 def capabilities_summary(path: Path | None = None) -> dict[str, Any]:
@@ -410,14 +452,14 @@ def capabilities_summary(path: Path | None = None) -> dict[str, Any]:
         }
     try:
         reg = load_providers(target)
-    except (ValueError, OSError, yaml.YAMLError) as e:
+    except (ValidationError, ValueError, OSError, yaml.YAMLError) as e:
         return {
             "configured": True,
             "count": 0,
             "providers": [],
             "known_platform_count": len(known),
             "ready_known_platforms": ready_known,
-            "errors": [str(e)],
+            "errors": [_safe_error(e)],
         }
     return {
         "configured": True,

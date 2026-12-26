@@ -194,7 +194,7 @@ class Workspace:
         from reelforge.doctor import report
         from reelforge.providers import capabilities_summary
         rep = report()
-        rep["hardware_profile"] = profile.detect()
+        rep["hardware_profile"] = profile.detect(probe_services=False)
         rep["providers"] = capabilities_summary()
         return rep
 
