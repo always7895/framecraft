@@ -1,5 +1,5 @@
 import React from "react";
-import { AbsoluteFill, Composition, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Audio, Composition, OffthreadVideo, Sequence, interpolate, useCurrentFrame, useVideoConfig } from "remotion";
 import { ThreeFxScene } from "./ThreeFxScene";
 
 // type, not interface: Remotion needs an index signature on props
@@ -11,6 +11,44 @@ export type ThreeFxProps = {
   accentColor: string;
   background: string;
   particles: number;
+};
+
+export type ReelForgeSequence = {
+  id: string;
+  from: number;
+  durationInFrames: number;
+  src: string;
+  startFrom: number;
+  camera?: string;
+};
+
+export type ReelForgeOverlay = {
+  from: number;
+  durationInFrames: number;
+  text: string;
+  position: "top" | "center" | "bottom";
+  size?: number;
+  color?: string;
+  backing?: string;
+  wordMotion?: string;
+  mode?: string;
+};
+
+export type ReelForgeTimelineProps = {
+  schema: "reelforge.remotion.props.v1";
+  compositionId: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationInFrames: number;
+  sequences: ReelForgeSequence[];
+  overlays?: ReelForgeOverlay[];
+  stems?: {
+    voice?: string | null;
+    bed?: string | null;
+    foley?: string | null;
+  };
+  subtitles?: string | null;
 };
 
 const Title: React.FC<{ text: string }> = ({ text }) => {
@@ -50,6 +88,57 @@ const ThreeFx: React.FC<ThreeFxProps> = (props) => (
   </AbsoluteFill>
 );
 
+const ReelForgeOverlayCard: React.FC<{ overlay: ReelForgeOverlay }> = ({ overlay }) => {
+  const { width, height } = useVideoConfig();
+  const fontSize = Math.round((overlay.size ?? 0.06) * Math.min(width, height));
+  const justifyContent =
+    overlay.position === "top" ? "flex-start" : overlay.position === "center" ? "center" : "flex-end";
+  return (
+    <AbsoluteFill
+      style={{
+        padding: `${height * 0.12}px ${width * 0.08}px ${height * 0.18}px ${width * 0.08}px`,
+        justifyContent,
+        alignItems: "center",
+        pointerEvents: "none",
+      }}
+    >
+      <div
+        style={{
+          color: overlay.color ?? "#FFFFFF",
+          background: "rgba(0,0,0,0.68)",
+          borderRadius: Math.round(fontSize * 0.25),
+          padding: `${Math.round(fontSize * 0.22)}px ${Math.round(fontSize * 0.45)}px`,
+          fontFamily: '"Noto Sans TC","Noto Sans CJK TC","Microsoft JhengHei",sans-serif',
+          fontWeight: 700,
+          fontSize,
+          textAlign: "center",
+          maxWidth: "88%",
+        }}
+      >
+        {overlay.text}
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+const ReelForgeTimeline: React.FC<ReelForgeTimelineProps> = ({ sequences, overlays = [], stems }) => (
+  <AbsoluteFill style={{ background: "#000000" }}>
+    {sequences.map((seq) => (
+      <Sequence key={seq.id} from={seq.from} durationInFrames={seq.durationInFrames}>
+        {seq.src ? <OffthreadVideo src={seq.src} startFrom={seq.startFrom} /> : null}
+      </Sequence>
+    ))}
+    {overlays.map((ov, idx) => (
+      <Sequence key={`ov-${idx}`} from={ov.from} durationInFrames={ov.durationInFrames}>
+        {ov.text ? <ReelForgeOverlayCard overlay={ov} /> : null}
+      </Sequence>
+    ))}
+    {stems?.bed ? <Audio src={stems.bed} /> : null}
+    {stems?.foley ? <Audio src={stems.foley} /> : null}
+    {stems?.voice ? <Audio src={stems.voice} /> : null}
+  </AbsoluteFill>
+);
+
 const defaults: ThreeFxProps = {
   seed: 20260101,
   title: "ReelForge",
@@ -60,9 +149,37 @@ const defaults: ThreeFxProps = {
   particles: 260,
 };
 
+const timelineDefaults: ReelForgeTimelineProps = {
+  schema: "reelforge.remotion.props.v1",
+  compositionId: "ReelForgeShort",
+  width: 1080,
+  height: 1920,
+  fps: 24,
+  durationInFrames: 96,
+  sequences: [],
+  overlays: [],
+  stems: { voice: null, bed: null, foley: null },
+  subtitles: null,
+};
+
 export const Root: React.FC = () => (
   <>
     <Composition id="ThreeFx" component={ThreeFx} durationInFrames={96} fps={24} width={1080} height={1920} defaultProps={defaults} />
     <Composition id="ThreeFxWide" component={ThreeFx} durationInFrames={96} fps={24} width={1920} height={1080} defaultProps={defaults} />
+    <Composition
+      id="ReelForgeShort"
+      component={ReelForgeTimeline}
+      durationInFrames={96}
+      fps={24}
+      width={1080}
+      height={1920}
+      defaultProps={timelineDefaults}
+      calculateMetadata={({ props }) => ({
+        durationInFrames: Math.max(1, props.durationInFrames),
+        fps: Math.max(1, props.fps),
+        width: Math.max(16, props.width),
+        height: Math.max(16, props.height),
+      })}
+    />
   </>
 );

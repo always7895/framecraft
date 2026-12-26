@@ -978,8 +978,11 @@ class Autopilot:
         cuts, cards = [], []
         for t in self.timing[variant].shots:
             s, n = self.shots[t.id], t.frames
+            matte_p = self.out / "clips" / f"{self.twin.get(t.id, t.id)}.matte.mp4"
+            use_matte = matte_p if (s.matte and matte_p.is_file()) else None
             cuts.append(Cut(id=t.id, first=t.first, last=t.last, source=self.media.get(t.id, self.clip(t.id)),
-                            enter=s.enter, transition=s.transition, camera=s.camera, cadence=s.cadence))
+                            enter=s.enter, transition=s.transition, camera=s.camera, cadence=s.cadence,
+                            matte=use_matte, matte_sha256=sha256_file(use_matte) if use_matte else None))
             if s.card:
                 inset = min(2, n // 8)
                 cards.append(Card(text=s.card, first=t.first + inset, last=t.last - inset, position=s.card_position, backing=s.card_style,

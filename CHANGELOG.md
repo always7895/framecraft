@@ -2,6 +2,13 @@
 
 ## 繁體中文
 
+### v4.0.0
+
+- **主體後方文字三明治合成與雙重硬閘（`reelforge/post/master_assembler.py`, `qa/structure_gate.py`）**：支援 `Card.layer="behind_subject"` 與 `Cut.matte` 逐幀三明治合成（`F_final = alpha_fg * F_graded + (1 - alpha_fg) * _over(F_graded, card)`），於組裝求解與成片結構閘門同步強制執行雙重硬閘：未遮蔽字形面積 `p10 >= 60%` 且逐行 `>= 50%`（攔截 90% 遮擋與多行腰斬），以及純背景未遮蔽字芯（`alpha_fg < 0.10`）WCAG 對比度 `>= 4.5`；卡拉 OK 字幕鎖死 `layer="top"`。
+- **前景去背授權分級適配器（`reelforge/post/matting.py`）**：新增商用安全 L1 預設 `SAM2BiRefNetMatteAdapter`（SAM 2 Apache-2.0 + BiRefNet MIT）與選用 `MatAnyoneMatteAdapter`（NTU S-Lab 1.0 硬鎖 L3 `"forbidden"`），全面受 `net_guard`、`--no-local-gpu` 與原子 `.part` + `verify_matte()` 保護。
+- **Stage 3.5 單鏡超分與光流補幀（`reelforge/post/enhance.py`）**：新增 L1 商用安全 `SeedVR2UpscaleAdapter`、`RealESRGANUpscaleAdapter`、`PracticalRIFEAdapter` 與 `enhance_shot_clip()`，嚴格在單鏡切點內且早於向量字卡繪製執行，透過 `conform()` 保證幀數守恆且零跨切點重影。
+- **語意 B-Roll 自動對齊與 Remotion Props 互通（`reelforge/post/broll.py`, `Composition.tsx`）**：新增中英文關鍵字／字幕語意評分與 `--auto-conform` 自動轉頻快取（維持 0 幀口型對齊）；Remotion 範本新增 `ReelForgeShort` 元件與 `calculateMetadata`，直接消費 `reelforge.remotion.props.v1`。
+
 ### v3.3.0
 
 - **統一冪等雲端續傳帳本與 47 平台直連（`reelforge/backends/cloud_ledger.py`, `http_job.py`）**：抽離共用 `CloudJobLedger`（預寫式 `submitting` + `worker_instance_id` + `request_sha256` 換網址續傳 `/reelforge/receipts/<sha256>`，防 Colab Pro／RunPod 重連重複派工與重複扣款）；`HttpJobBackend` 支援首尾鎖幀／角色參考圖傳送與 `HttpJobBackend.for_platform()` 一鍵對接內建 47 個雲端 API 平台。
@@ -256,6 +263,13 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v4.0.0
+
+- **Behind-Subject Sandwich Compositor & Dual Hard Gates (`reelforge/post/master_assembler.py`, `qa/structure_gate.py`)**: Implemented `Card.layer="behind_subject"` with per-frame `Cut.matte` sandwich compositing (`F_final = alpha_fg * F_graded + (1 - alpha_fg) * _over(F_graded, card)`), enforcing dual hard gates in both `assemble()` and `structure_gate.run_gate()`: unoccluded glyph area `p10 >= 60%` overall AND `>= 50%` per line, plus unoccluded pure-background glyph core (`alpha_fg < 0.10`) WCAG contrast `>= 4.5`; karaoke captions remain locked to `layer="top"`.
+- **Foreground Matting License Tiers (`reelforge/post/matting.py`)**: Added commercial-safe L1 default `SAM2BiRefNetMatteAdapter` (SAM 2 Apache-2.0 + BiRefNet MIT) and optional `MatAnyoneMatteAdapter` hard-locked L3 `"forbidden"` (NTU S-Lab 1.0), protected by `net_guard`, `--no-local-gpu`, and atomic `.part` + `verify_matte()`.
+- **Stage 3.5 Per-Shot Super-Resolution & Optical-Flow VFI (`reelforge/post/enhance.py`)**: Added L1 commercial-safe `SeedVR2UpscaleAdapter`, `RealESRGANUpscaleAdapter`, `PracticalRIFEAdapter`, and `enhance_shot_clip()`, executing strictly per-shot before caption vector drawing with zero cross-cut ghosting and strict frame conservation.
+- **Semantic B-Roll Auto-Conform & Remotion Props Alignment (`reelforge/post/broll.py`, `Composition.tsx`)**: Added ASCII/CJK semantic keyword scoring and `--auto-conform` FPS normalization preserving 0-frame lip-sync alignment; added `ReelForgeShort` with `calculateMetadata` directly consuming `reelforge.remotion.props.v1`.
 
 ### v3.3.0
 

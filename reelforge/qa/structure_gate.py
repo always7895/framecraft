@@ -21,7 +21,16 @@ from pydantic import Field
 
 from reelforge.backends.base import Strict
 from reelforge.media import contrast, decode, luminance, probe, run, tool
-from reelforge.post.master_assembler import MIN_CONTRAST, CardLayer, Timeline, captions
+from reelforge.post.master_assembler import (
+    BEHIND_SUBJECT_MIN_LINE_VISIBLE,
+    BEHIND_SUBJECT_MIN_VISIBLE,
+    BEHIND_SUBJECT_PURE_BG_ALPHA,
+    MIN_CONTRAST,
+    CardLayer,
+    Timeline,
+    _matte_frames,
+    captions,
+)
 
 from .declarative_eval import Suite, load_suite
 from .stream_bus import (
@@ -189,11 +198,40 @@ def sync(cuts: list[int], sounds: list[int], total: int, tol: int) -> dict:
             "missed": [c for c in cuts if c not in hits]}
 
 
+def behind_subject_audit(tl: Timeline, font: str | None = None) -> list[dict]:
+    """Audit all layer='behind_subject' cards for p10 total (>=60%) and per-line (>=50%) unoccluded glyph visibility."""
+    results: list[dict] = []
+    for card, words in (x for c in tl.cards if c.layer == "behind_subject" for x in captions(c, tl.fps)):
+        layer = CardLayer(card, tl, font, words)
+        tot_vis: list[float] = []
+        line_vis: list[list[float]] = []
+        for i, mf in _matte_frames(tl, card.settled, card.last):
+            if mf is None:
+                tot_vis.append(0.0)
+                line_vis.append([0.0] * max(1, len(layer.lines)))
+                continue
+            tv, lvs = layer.measure_behind_visibility(mf, i)
+            tot_vis.append(tv)
+            line_vis.append(lvs)
+        total_p10 = float(np.percentile(tot_vis, 10)) if tot_vis else 0.0
+        per_line_series = list(zip(*line_vis)) if line_vis else []
+        min_line_p10 = min((float(np.percentile(s, 10)) for s in per_line_series), default=total_p10)
+        results.append({
+            "text": layer.shown,
+            "position": card.position,
+            "visible_p10": round(total_p10, 3),
+            "line_visible_p10": round(min_line_p10, 3),
+            "ok": total_p10 >= BEHIND_SUBJECT_MIN_VISIBLE and min_line_p10 >= BEHIND_SUBJECT_MIN_LINE_VISIBLE,
+        })
+    return results
+
+
 # ---------- text ----------
 def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, float | None]:
     """Lowest contrast per layer (top, center, bottom), measured on the finished film. None: layer not used.
 
     The card spec gives the glyph shapes; both colours are read from the film, so a card that was never drawn fails too.
+    For layer='behind_subject', contrast is measured strictly on unoccluded pure-background glyph core (alpha_fg < 0.10).
     A film with karaoke cards adds karaoke_text and karaoke_highlight: the lowest contrast of each of the two text colours, and with
     word_motion pop karaoke_pop: the lowest of the frames in which a word is larger."""
     out: dict[str, float | None] = {"top": None, "center": None, "bottom": None}
@@ -206,24 +244,42 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
         layer = CardLayer(card, tl, font, words)
         lows = {"text": np.inf, "highlight": np.inf, "pop": np.inf}
         rim = layer.rim
+        is_behind = card.layer == "behind_subject"
+        matte_iter = _matte_frames(tl, card.settled, card.last) if is_behind else None
         for i, f in enumerate(decode(video, tl.width, tl.height, start=card.settled, count=card.last - card.settled + 1), card.settled):
+            pure_bg_all = None
+            if matte_iter is not None:
+                _, mf = next(matte_iter)
+                pure_bg_all = (mf < BEHIND_SUBJECT_PURE_BG_ALPHA) if mf is not None else np.zeros((tl.height, tl.width), bool)
             m = layer.mask_at(i)
             lit = np.zeros(m.text.shape, bool)
             if m.lit is not None:
                 lit[layer.spots[m.lit]] = True
+            seen_behind_frame = not is_behind
             for (x0, y0, x1, y1), window in zip(layer.lines, layer.windows):
                 x0, y0, x1, y1 = max(x0 - rim, 0), max(y0 - rim, 0), x1 + rim, y1 + rim
                 lum = luminance(f[y0:y1, x0:x1, ::-1])
                 core, back = m.text[y0:y1, x0:x1] > 0.98, m.zone[y0:y1, x0:x1]
+                if pure_bg_all is not None:
+                    pbg = pure_bg_all[y0:y1, x0:x1]
+                    core = core & pbg
+                    back = back & pbg
                 here = lit[y0:y1, x0:x1]
+                if is_behind and not core.any():
+                    continue
                 inks = {k: np.median(lum[on]) for k, on in (("text", core & ~here), ("highlight", core & here)) if on.any()} or {"text": 0.5}
                 for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
+                    if is_behind and not core[:, x:x + window].any():
+                        continue
                     part = lum[:, x:x + window][back[:, x:x + window]]
                     if part.size:
+                        seen_behind_frame = True
                         ground = np.percentile(part, 95 if layer.under == 0 else 5)
                         for k, ink in inks.items():
                             lows[k] = min(lows[k], value := float(contrast(ink, ground)))
                             lows["pop"] = min(lows["pop"], value) if m.popped else lows["pop"]
+            if not seen_behind_frame:
+                lows["text"] = 0.0
         note(card.position, min(lows.values()))
         if words:
             for k, low in lows.items():
@@ -308,6 +364,14 @@ def run_gate(video, policy: StructurePolicy | None = None, timeline: Timeline | 
     if timeline and timeline.cards:
         r["contrast"] = text_contrast(video, timeline, font)
         fails += [f"contrast: {k.replace('_', ' ')} layer {v}, minimum {MIN_CONTRAST}" for k, v in r["contrast"].items() if v is not None and v < MIN_CONTRAST]
+        if any(c.layer == "behind_subject" for c in timeline.cards):
+            bs = behind_subject_audit(timeline, font)
+            r["behind_subject"] = bs
+            for item in bs:
+                if item["visible_p10"] < BEHIND_SUBJECT_MIN_VISIBLE:
+                    fails.append(f"behind_subject: {item['text']!r} visible area p10={item['visible_p10']:.1%}, minimum {BEHIND_SUBJECT_MIN_VISIBLE:.0%}")
+                if item["line_visible_p10"] < BEHIND_SUBJECT_MIN_LINE_VISIBLE:
+                    fails.append(f"behind_subject: {item['text']!r} per-line visible area p10={item['line_visible_p10']:.1%}, minimum {BEHIND_SUBJECT_MIN_LINE_VISIBLE:.0%}")
     else:
         unmeasured.append("contrast: needs a timeline with cards")
     return r | {"fails": fails, "warnings": warnings, "unmeasured": unmeasured, "verdict": "FAIL" if fails else "INCOMPLETE" if unmeasured else "PASS", "forecast": dict(FORECAST)}

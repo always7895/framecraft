@@ -15,14 +15,36 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from reelforge.media import atomic_write_json, probe
+from reelforge.media import atomic_write_json, conform, probe, sha256_file
 from reelforge.post.master_assembler import Cut, Timeline
 
 VIDEO_EXT = frozenset({".mp4", ".mov", ".mkv", ".webm"})
+_ASCII_TOK = re.compile(r"[a-z0-9]{2,}")
+_CJK_RUN = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{2,}")
+
+
+def _semantic_tokens(text: str) -> set[str]:
+    """Extract lowercase ASCII tokens and CJK bigrams/runs for lightweight zero-dependency semantic B-Roll matching."""
+    low = text.lower()
+    toks = set(_ASCII_TOK.findall(low))
+    for run in _CJK_RUN.findall(low):
+        toks.add(run)
+        for i in range(len(run) - 1):
+            toks.add(run[i:i + 2])
+    return toks
+
+
+def _semantic_score(clip_path: Path, query_tokens: set[str]) -> int:
+    if not query_tokens:
+        return 0
+    clip_toks = _semantic_tokens(clip_path.stem.replace("_", " ").replace("-", " "))
+    return len(clip_toks & query_tokens)
 
 
 def insert_broll(
@@ -32,14 +54,24 @@ def insert_broll(
     min_talk_s: float = 5.0,
     protect_head_s: float = 1.5,
     insert_s: float = 2.5,
+    keywords: Sequence[str] | None = None,
+    transcript_text: str = "",
+    auto_conform: bool = False,
+    work_dir: Path | None = None,
 ) -> tuple[Timeline, list[dict]]:
-    """Replace middle windows of long talking cuts with B-Roll clips while conserving total_frames and lip-sync."""
+    """Replace middle windows of long talking cuts with B-Roll clips while conserving total_frames and lip-sync.
+
+    Optional semantic scoring matches `keywords` / `transcript_text` against B-Roll filenames.
+    When `auto_conform=True`, clips whose FPS differs from `tl.fps` are conformed automatically instead of skipped.
+    """
     if min_talk_s <= 0 or protect_head_s < 0 or insert_s <= 0:
         raise ValueError("min_talk_s and insert_s must be positive, protect_head_s non-negative")
     seen_resolved: set[Path] = set()
     want_fps = f"{tl.fps}/1"
     pool: list[Path] = []
     broll_frames: dict[Path, int] = {}
+    conformed_flags: dict[Path, bool] = {}
+    cache_dir = Path(work_dir) if work_dir is not None else (Path(tempfile.gettempdir()) / "reelforge_broll_conform")
     for raw_p in broll_clips:
         p = Path(raw_p)
         if not p.is_file():
@@ -49,27 +81,52 @@ def insert_broll(
             continue
         seen_resolved.add(rp)
         info = probe(p)
+        use_p = p
+        was_conformed = False
         if info.get("fps") != want_fps:
-            continue
-        pool.append(p)
-        broll_frames[p] = int(info["frames"])
+            if not auto_conform:
+                continue
+            src_num, src_den = map(int, str(info["fps"]).split("/"))
+            src_fps = max(1e-6, src_num / max(1, src_den))
+            est_frames = max(2, int(round(int(info["frames"]) * tl.fps / src_fps)))
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            key = sha256_file(p)[:12]
+            conformed_p = cache_dir / f"{p.stem}.{key}.{tl.width}x{tl.height}_{tl.fps}fps.mp4"
+            if not conformed_p.is_file():
+                conform(p, conformed_p, tl.width, tl.height, tl.fps, est_frames, in_s=0.0, hold=True)
+            info = probe(conformed_p)
+            use_p = conformed_p
+            was_conformed = True
+        pool.append(use_p)
+        broll_frames[use_p] = int(info["frames"])
+        conformed_flags[use_p] = was_conformed
     if not pool:
         return tl, []
+    base_query = _semantic_tokens(" ".join(keywords or ()) + " " + transcript_text)
     min_talk_f = max(3, round(min_talk_s * tl.fps))
     head_f = max(1, round(protect_head_s * tl.fps))
     want_f = max(2, round(insert_s * tl.fps))
 
     new_cuts: list[Cut] = []
     report: list[dict] = []
-    pool_idx = 0
+    available: list[Path] = list(pool)
 
     for k, c in enumerate(tl.cuts):
         handle_next = tl.handle(k)
         # Keep short cuts, opening protected window, and cuts with insufficient room untouched
-        if c.frames < min_talk_f or pool_idx >= len(pool):
+        if c.frames < min_talk_f or not available:
             new_cuts.append(c)
             continue
-        clip_path = pool[pool_idx]
+        cut_query = base_query | _semantic_tokens(c.id.replace("_", " ").replace("-", " "))
+        best_idx = 0
+        if cut_query:
+            best_score = -1
+            for idx_c, cand in enumerate(available):
+                sc = _semantic_score(cand, cut_query)
+                if sc > best_score:
+                    best_score = sc
+                    best_idx = idx_c
+        clip_path = available[best_idx]
         avail_broll = broll_frames[clip_path]
         # Protect global opening `head_f` even across multiple early cuts, plus local lead/transition frames
         lead_f = max(head_f - c.first, max(1, round(1.0 * tl.fps)), c.transition.frames if c.transition else 1)
@@ -78,6 +135,7 @@ def insert_broll(
         if max_broll < max(2, round(0.5 * tl.fps)):
             new_cuts.append(c)
             continue
+        available.pop(best_idx)
         # Center the B-Roll window inside the eligible span
         spare = c.frames - lead_f - tail_min - max_broll
         before_f = lead_f + spare // 2
@@ -120,8 +178,9 @@ def insert_broll(
             "last": c_broll.last,
             "frames": max_broll,
             "resumed_trim": c_after.trim,
+            "semantic_score": _semantic_score(clip_path, cut_query),
+            "auto_conformed": conformed_flags.get(clip_path, False),
         })
-        pool_idx += 1
 
     out_tl = tl.model_copy(update={"cuts": tuple(new_cuts)})
     return out_tl, report
@@ -135,11 +194,20 @@ def main(argv=None) -> int:
     ap.add_argument("--min-talk", type=float, default=5.0, metavar="SECONDS")
     ap.add_argument("--protect-head", type=float, default=1.5, metavar="SECONDS")
     ap.add_argument("--insert-s", type=float, default=2.5, metavar="SECONDS")
+    ap.add_argument("--keywords", default="", help="comma-separated semantic keywords for B-Roll matching")
+    ap.add_argument("--transcript", type=Path, default=None, help="optional transcript/text file for semantic B-Roll scoring")
+    ap.add_argument("--auto-conform", action="store_true", help="automatically conform B-Roll clips whose FPS differs from the timeline")
     a = ap.parse_args(argv)
     try:
         tl = Timeline.model_validate_json(a.timeline.read_bytes())
         clips = sorted(p for p in a.broll_dir.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXT)
-        out_tl, rep = insert_broll(tl, clips, min_talk_s=a.min_talk, protect_head_s=a.protect_head, insert_s=a.insert_s)
+        kw = [x.strip() for x in a.keywords.split(",") if x.strip()] if a.keywords else None
+        tr_txt = a.transcript.read_text(encoding="utf-8") if a.transcript and a.transcript.is_file() else ""
+        out_tl, rep = insert_broll(
+            tl, clips, min_talk_s=a.min_talk, protect_head_s=a.protect_head, insert_s=a.insert_s,
+            keywords=kw, transcript_text=tr_txt, auto_conform=a.auto_conform,
+            work_dir=a.out.parent / "broll_conformed" if a.auto_conform else None,
+        )
         a.out.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(a.out, out_tl.model_dump(mode="json"))
     except (ValueError, OSError, RuntimeError) as e:
