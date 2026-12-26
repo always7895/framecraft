@@ -37,7 +37,8 @@ class ShotFoley(Quiet):
     seed: int = Field(default=42, ge=0, le=2**32 - 1)
     shot_id: str | None = None
     source_name: str = ""
-    NEW: ClassVar[frozenset[str]] = frozenset({"shot_id", "source_name"})
+    align: Literal["start", "end_at_cut"] = "start"  # end_at_cut: cue ends right at at_s (cut frame)
+    NEW: ClassVar[frozenset[str]] = frozenset({"shot_id", "source_name", "align"})
 
     @model_validator(mode="after")
     def _check(self):
@@ -354,9 +355,31 @@ def mix_foley(
                 clamped = True
 
         gate = check_foley(material, samples=samples, sr=RATE, source_name=src_name)
-        at = round(cue.at_s * RATE)
-        if 0 <= at < n and len(samples) > 0:
-            placed.append((at, samples[:min(len(samples), n - at)].astype(np.float32, copy=False)))
+        at = round(cue.at_s * RATE) - len(samples) if cue.align == "end_at_cut" else round(cue.at_s * RATE)
+        placed_samples = samples
+        head_trimmed = False
+        dropped = False
+        if cue.align == "end_at_cut" and round(cue.at_s * RATE) <= 0:
+            placed_samples = samples[:0]
+            at = 0
+            dropped = True
+        elif at < 0:
+            placed_samples = samples[-at:].copy()
+            at = 0
+            if len(placed_samples) > 0:
+                fade_n = min(max(2, round(0.005 * RATE)), len(placed_samples))
+                placed_samples[:fade_n] *= np.linspace(0.0, 1.0, fade_n, dtype=np.float32)
+                head_trimmed = True
+            else:
+                dropped = True
+        if not dropped and 0 <= at < n and len(placed_samples) > 0:
+            placed.append((at, placed_samples[:min(len(placed_samples), n - at)].astype(np.float32, copy=False)))
+            resolved_end = min(n, at + len(placed_samples))
+            is_placed = True
+        else:
+            dropped = True
+            is_placed = False
+            resolved_end = at
 
         cue_meta.append({
             "kind": cue.kind,
@@ -364,6 +387,12 @@ def mix_foley(
             "shot_id": cue.shot_id,
             "material": material,
             "at_s": cue.at_s,
+            "align": cue.align,
+            "placed": is_placed,
+            "dropped": dropped,
+            "head_trimmed": head_trimmed,
+            "resolved_start_s": round(at / RATE, 6),
+            "resolved_end_s": round(resolved_end / RATE, 6),
             "ceiling_rms_dbfs": limits["max_rms_dbfs"],
             "clamped": clamped,
             "realism_gate": gate,
@@ -407,7 +436,7 @@ def mix_foley(
         "foley_stem": str(foley_stem_path) if foley_stem_path else None,
         "total_s": total_s,
         "fps": fps,
-        "cue_count": len(cue_meta),
+        "cue_count": sum(1 for c in cue_meta if c["placed"]),
         "cues": cue_meta,
     }
 

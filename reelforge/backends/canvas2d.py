@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import math
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -22,7 +23,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field
 
-from reelforge.media import Encoder, luminance, probe, read_image
+from reelforge.cinema import CameraGrammar
+from reelforge.media import Encoder, atomic_write_json, luminance, probe, read_image, sha256_file
 
 from .base import BackendError, JobSpec, RenderBackend, RenderResult, Strict
 from .threejs_fx import HEX, rgb
@@ -127,7 +129,18 @@ class Canvas2DSpec(Strict):
     motion: Literal["push_in", "pull_out", "pan_lr", "parallax_depth", "specular_sweep"] = "push_in"
     zoom_amount: float = Field(default=0.14, ge=0.02, le=0.40)
     # flat_infographic fields
-    variant: Literal["default", "title_split", "gauge", "checklist", "packshot", "storyboard_animatic"] = "default"
+    variant: Literal[
+        "default",
+        "title_split",
+        "gauge",
+        "checklist",
+        "packshot",
+        "storyboard_animatic",
+        "vox_documentary",
+        "noir_mystery",
+        "podcast_split",
+        "kinetic_editorial",
+    ] = "default"
     title: str = Field(default="", max_length=120)
     subtitle: str = Field(default="", max_length=160)
     items: tuple[str, ...] = ()
@@ -136,11 +149,207 @@ class Canvas2DSpec(Strict):
     progress: float = Field(default=0.82, ge=0.0, le=1.0)
     focal_mm: int = Field(default=35, ge=12, le=200)
     camera_move: Literal["dolly_in", "pan_right", "tilt_up", "crane"] = "dolly_in"
+    # v4.1 viral motion-graphics & cinematography extensions
+    camera_spec: CameraGrammar | None = None
+    emit_matte: bool = False
+    highlight_text: str = Field(default="", max_length=160)
+    metric_label: str = Field(default="", max_length=80)
+    metric_value: str = Field(default="", max_length=40)
+    speakers: tuple[str, ...] = ()
+    rms_envelope: tuple[float, ...] = ()
+    bars: tuple[tuple[str, float], ...] = ()
+    evidence_notes: tuple[str, ...] = ()
     # shared styling
     bg: str | None = Field(default=None, pattern=HEX)
     ink: str | None = Field(default=None, pattern=HEX)
     accent: str = Field(default="#D94E41", pattern=HEX)
     speed: float = Field(default=1.0, gt=0.0, le=4.0)
+
+
+_SHOT_SIZE_SCALE: dict[str, float] = {
+    "ECU": 1.24,
+    "macro": 1.28,
+    "CU": 1.16,
+    "MCU": 1.10,
+    "MS": 1.04,
+    "WS": 1.00,
+    "EWS": 1.00,
+    "OTS": 1.08,
+    "POV": 1.06,
+}
+
+_METRIC_RX = re.compile(r"([+\-$€£¥]?\d+(?:[.,]\d+)?(?:\s?[%xXkKmMbB+])?)")
+
+
+def _short_headline(text: str, default: str, max_len: int = 34) -> str:
+    clean = " ".join(text.strip().split())
+    if not clean:
+        return default
+    if len(clean) <= max_len:
+        return clean
+    return clean[: max_len - 1].rstrip() + "…"
+
+
+def _extract_metric_from_text(text: str, default_value: str) -> str:
+    m = _METRIC_RX.search(text or "")
+    if m:
+        return m.group(1).strip()
+    return default_value
+
+
+def _parse_numeric_target(text: str, fallback: float = 82.0) -> tuple[str, float, str, int]:
+    """Parse prefix, numeric target, suffix, decimals from metric string like '+84.5%' or '3.2x'."""
+    m = re.search(r"([^\d\-+.]*)([+\-]?\d+(?:\.\d+)?)(.*)", (text or "").strip())
+    if not m:
+        return ("", fallback, "%", 0)
+    prefix, num_s, suffix = m.group(1), m.group(2), m.group(3)
+    decimals = len(num_s.split(".")[1]) if "." in num_s else 0
+    return (prefix, float(num_s), suffix, decimals)
+
+
+def _apply_camera_2d(
+    frame: np.ndarray,
+    cam: CameraGrammar,
+    t: float,
+    u: float,
+    seed: int,
+    *,
+    is_matte: bool = False,
+) -> np.ndarray:
+    """Apply deterministic 2D cinematography camera motion (dolly, truck, dutch tilt, handheld, rack focus)."""
+    h, w = frame.shape[:2]
+    e = _ease_continuous(u)
+    ph1 = ((seed * 2654435761) & 0xFFFF) / 65535.0 * 2.0 * math.pi
+    ph2 = ((seed * 2246822519) & 0xFFFF) / 65535.0 * 2.0 * math.pi
+
+    base_scale = _SHOT_SIZE_SCALE.get(cam.shot_size, 1.04)
+    if cam.focal_mm > 35:
+        base_scale *= 1.0 + min(0.18, (cam.focal_mm - 35) * 0.0018)
+
+    zoom_mult = 1.0
+    dx = 0.0
+    dy = 0.0
+    rot_deg = 0.0
+    blur_sigma = 0.0
+    whip_blur_k = 0
+
+    if cam.trajectory == "dolly_in":
+        zoom_mult = 1.0 + 0.16 * e
+    elif cam.trajectory == "dolly_out":
+        zoom_mult = 1.16 - 0.16 * e
+    elif cam.trajectory == "truck_left":
+        zoom_mult = 1.12
+        dx = (0.5 - e) * w * 0.10
+    elif cam.trajectory == "truck_right":
+        zoom_mult = 1.12
+        dx = (e - 0.5) * w * 0.10
+    elif cam.trajectory == "orbit":
+        zoom_mult = 1.12
+        dx = math.sin(e * math.pi) * w * 0.06
+        dy = (math.cos(e * math.pi) - 1.0) * h * 0.03
+        rot_deg += math.sin(e * math.pi) * 2.2
+    elif cam.trajectory == "crane_up":
+        zoom_mult = 1.14 - 0.05 * e
+        dy = (0.5 - e) * h * 0.09
+    elif cam.trajectory == "handheld":
+        zoom_mult = 1.06
+        dx = w * (0.009 * math.sin(t * 7.3 + ph1) + 0.005 * math.cos(t * 13.1 + ph2))
+        dy = h * (0.008 * math.cos(t * 6.7 + ph2) + 0.004 * math.sin(t * 11.9 + ph1))
+        rot_deg += 0.9 * math.sin(t * 5.4 + ph1)
+    elif cam.trajectory == "rack_focus":
+        zoom_mult = 1.04 + 0.04 * e
+        # Pull smoothly from soft foreground defocus into crisp focus, scaled by focal length
+        defocus = max(0.0, 1.0 - min(1.0, u / 0.52))
+        focal_gain = max(0.7, min(1.8, cam.focal_mm / 35.0))
+        blur_sigma = min(4.8, 3.2 * defocus * focal_gain)
+    elif cam.trajectory == "whip_pan":
+        zoom_mult = 1.16
+        dx = math.tanh((u - 0.5) * 4.2) * 0.5 * w * 0.16
+        vel = 1.0 - math.tanh((u - 0.5) * 4.2) ** 2
+        if vel > 0.35:
+            whip_blur_k = max(3, int(round(vel * 11)) | 1)
+
+    if cam.angle == "dutch_tilt":
+        rot_deg += 6.5
+        zoom_mult = max(zoom_mult, 1.16)
+    elif cam.angle == "low_angle":
+        dy -= h * 0.03
+        zoom_mult = max(zoom_mult, 1.08)
+    elif cam.angle == "high_angle":
+        dy += h * 0.03
+        zoom_mult = max(zoom_mult, 1.08)
+    elif cam.angle == "top_down":
+        rot_deg += 2.0 * (e - 0.5)
+        zoom_mult = max(zoom_mult, 1.08)
+
+    total_scale = base_scale * zoom_mult
+    mat = cv2.getRotationMatrix2D((w * 0.5, h * 0.5), rot_deg, total_scale)
+    mat[0, 2] += dx
+    mat[1, 2] += dy
+    if is_matte:
+        out = cv2.warpAffine(frame, mat, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    else:
+        out = cv2.warpAffine(frame, mat, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+
+    if blur_sigma > 0.35 and not is_matte:
+        out = cv2.GaussianBlur(out, (0, 0), blur_sigma)
+    elif whip_blur_k >= 3 and not is_matte:
+        kernel = np.zeros((1, whip_blur_k), dtype=np.float32)
+        kernel[0, :] = 1.0 / whip_blur_k
+        out = cv2.filter2D(out, -1, kernel)
+
+    if not is_matte:
+        return _clamp_delta_luma(out, frame, max_delta=0.055)
+    return out
+
+
+def _build_matte_painter(
+    spec: Canvas2DSpec,
+    width: int,
+    height: int,
+    seed: int,
+    duration_s: float,
+) -> Callable[[int, int], np.ndarray]:
+    """Pure-CPU foreground alpha matte placed on the right rule-of-thirds band (cx ~ 0.785w).
+
+    Keeps the central 0.28..0.72 text corridor clear so even 1-2 character short cards
+    achieve >= 0.75 visible_p10 across 9:16, 16:9, 1:1, top/center/bottom, and camera moves.
+    """
+    unit = min(width, height)
+
+    def paint_matte(frame_idx: int, fps: int) -> np.ndarray:
+        t = (frame_idx / max(1, fps)) * spec.speed
+        u = min(1.0, (frame_idx / max(1, fps)) / max(duration_s, 1e-3))
+        mask = np.zeros((height, width), dtype=np.uint8)
+        # Right rule-of-thirds vertical subject silhouette (span ~ 0.72..0.85w, y in 30%..88%):
+        # leaves central text corridor unoccluded while preserving a non-empty foreground matte
+        # even under ECU/dolly_in/truck/dutch_tilt/whip_pan transforms.
+        sway_x = width * 0.010 * math.sin(t * 1.6 + (seed % 7))
+        bob_y = height * 0.008 * math.cos(t * 2.1)
+        cx = int(round(width * 0.785 + sway_x))
+        head_r = max(8, int(round(min(width * 0.045, unit * 0.058))))
+        head_cy = int(round(height * 0.36 + bob_y))
+        cv2.circle(mask, (cx, head_cy), head_r, 255, -1, cv2.LINE_AA)
+        half_w_top = max(8, int(round(width * 0.062)))
+        half_w_bot = max(8, int(round(width * 0.056)))
+        y_top = head_cy + int(head_r * 0.95)
+        y_bot = int(round(height * 0.88))
+        pts = np.array([
+            [cx - half_w_top, y_top + int(head_r * 0.45)],
+            [cx - int(half_w_top * 0.55), y_top],
+            [cx + int(half_w_top * 0.55), y_top],
+            [cx + half_w_top, y_top + int(head_r * 0.45)],
+            [cx + half_w_bot, y_bot],
+            [cx - half_w_bot, y_bot],
+        ], dtype=np.int32)
+        cv2.fillPoly(mask, [pts], 255, cv2.LINE_AA)
+        # Soft anti-aliased edge feathering
+        mask = cv2.GaussianBlur(mask, (3, 3), 0.7)
+        if spec.camera_spec is not None:
+            mask = _apply_camera_2d(mask, spec.camera_spec, t, u, seed, is_matte=True)
+        return mask
+
+    return paint_matte
 
 
 def _source_image_for_job(job: JobSpec) -> np.ndarray | None:
@@ -745,6 +954,7 @@ def _build_flat_infographic_painter(
     seed: int,
     duration_s: float,
     _src_img: np.ndarray | None,
+    prompt_hint: str = "",
 ) -> Callable[[int, int], np.ndarray]:
     unit = min(width, height)
     bg_hex = spec.bg or ("#18202C" if spec.variant == "storyboard_animatic" else "#141B2D")
@@ -758,10 +968,13 @@ def _build_flat_infographic_painter(
     ink_rgb = _rgb_tuple(ink_hex)
     acc_rgb = _rgb_tuple(acc_hex)
 
-    title_txt = spec.title or ("STORYBOARD ANIMATIC" if spec.variant == "storyboard_animatic" else "KEY INSIGHT")
+    title_txt = spec.title or _short_headline(
+        prompt_hint,
+        "STORYBOARD ANIMATIC" if spec.variant == "storyboard_animatic" else "KEY INSIGHT",
+    )
     sub_txt = spec.subtitle or ("35mm Anamorphic Frame Guide" if spec.variant == "storyboard_animatic" else "Deterministic CPU Motion")
     items = spec.items or ("01  Define core message", "02  Animate clean geometry", "03  Verify technical gates")
-    price_txt = spec.price or "$29"
+    price_txt = spec.price or spec.metric_value or _extract_metric_from_text(prompt_hint or spec.title or spec.subtitle, "FEATURED")
     cta_txt = spec.cta or "EXPLORE NOW"
 
     # Precompute small coordinate grids for smooth kinetic motion-graphics backdrop
@@ -779,10 +992,453 @@ def _build_flat_infographic_painter(
         small = np.clip(bg_vec * (1.0 - mix) + acc_vec * mix, 22, 245).astype(np.uint8)
         return cv2.resize(small, (width, height), interpolation=cv2.INTER_LINEAR)
 
+    # Precomputed deterministic helpers for v4.1 viral variants (6 seed-indexed cohesive palettes per style
+    # so consecutive shots in a multi-cut film stay visually distinct under visual_rhythm_gate HSV clustering).
+    slot = abs(int(seed)) % 6
+    rng = np.random.default_rng(seed)
+    noir_dust_x = rng.uniform(0.0, 1.0, 48)
+    noir_dust_y = rng.uniform(0.0, 1.0, 48)
+    noir_dust_v = rng.uniform(0.6, 1.8, 48)
+    pod_phase_a = rng.uniform(0.0, 2.0 * math.pi, 16)
+    pod_phase_b = rng.uniform(0.0, 2.0 * math.pi, 16)
+
+    def _paint_vox_documentary(frame_idx: int, fps: int, t: float, u: float, e: float) -> np.ndarray:
+        vox_palettes = (
+            ("#EFE2C4", "#DEC798", "#1B1E24", "#F4C430", "#C94A38"),  # archival ochre
+            ("#D2EAE4", "#A6D4CA", "#142623", "#F5C542", "#0F766E"),  # editorial teal-mint
+            ("#D4E2F4", "#A9C5EA", "#162133", "#FACC15", "#1D4ED8"),  # slate blueprint
+            ("#F2DCD3", "#E2B7A6", "#261815", "#F4C430", "#B91C1C"),  # terracotta dossier
+            ("#DCEBD2", "#B7D5A4", "#192416", "#EAB308", "#3F6212"),  # sage field notes
+            ("#E2DAF2", "#C1B2E4", "#211A2E", "#F59E0B", "#6D28D9"),  # lavender archive
+        )
+        pal_bg, pal_tint, pal_ink, pal_hi, pal_acc = vox_palettes[slot]
+        paper_bgr = _bgr_tuple(spec.bg or pal_bg)
+        paper_vec = np.array(paper_bgr, dtype=np.float32)
+        warm_tint = np.array(_bgr_tuple(pal_tint), dtype=np.float32)
+        vox_ink = _bgr_tuple(spec.ink or pal_ink)
+        vox_ink_rgb = _rgb_tuple(spec.ink or pal_ink)
+        hi_bgr = _bgr_tuple(pal_hi)
+        hi_rgb = _rgb_tuple(pal_hi)
+        red_hex = spec.accent if spec.accent != "#D94E41" else pal_acc
+        red_bgr = _bgr_tuple(red_hex)
+        red_rgb = _rgb_tuple(red_hex)
+        grid_bgr = tuple(max(40, int(c * 0.80)) for c in paper_bgr)
+
+        # Continuous drifting paper texture wave across entire canvas including outer 11% margin
+        wave = (0.5 + 0.5 * np.sin((ux_s * 4.4 + uy_s * 3.1 - t * 2.6 + slot * 0.7) * math.pi))[..., None]
+        base_small = np.clip(paper_vec * (1.0 - 0.42 * wave) + warm_tint * (0.42 * wave), 150, 246).astype(np.uint8)
+        base_ref = cv2.resize(base_small, (width, height), interpolation=cv2.INTER_LINEAR)
+        img = base_ref.copy()
+
+        # Continuous scrolling millimeter editorial grid across the full frame (outer 11% drifts every frame)
+        step = max(24, int(unit * 0.065))
+        ox = int(round((t * 32.0) % step))
+        oy = int(round((t * 20.0) % step))
+        for gx in range(ox, width, step):
+            cv2.line(img, (gx, 0), (gx, height), grid_bgr, 1, cv2.LINE_AA)
+        for gy in range(oy, height, step):
+            cv2.line(img, (0, gy), (width, gy), grid_bgr, 1, cv2.LINE_AA)
+
+        mx0 = int(width * 0.09)
+        mx1 = int(width * (0.83 if height > width else 0.91))
+        mw = max(80, mx1 - mx0)
+
+        # Seed-varied editorial band geometry so consecutive shots shift visual silhouette as well as tone
+        alt_layout = (slot % 2) == 1
+        hdr_y = int(height * (0.12 if not alt_layout else 0.14))
+        cv2.rectangle(img, (mx0, hdr_y), (mx0 + int(unit * 0.24), hdr_y + int(unit * 0.055)), red_bgr, -1)
+        if alt_layout:
+            cv2.rectangle(img, (mx0, int(height * 0.23)), (mx0 + max(10, unit // 45), int(height * 0.65)), red_bgr, -1)
+        cv2.line(img, (mx0, hdr_y + int(unit * 0.07)), (mx1, hdr_y + int(unit * 0.07)), vox_ink, max(2, unit // 220))
+
+        # Main editorial document cutout card with animated highlighter sweep
+        card_y0 = int(height * (0.25 if not alt_layout else 0.23))
+        card_y1 = int(height * (0.64 if not alt_layout else 0.65))
+        card_x0 = mx0 + (max(14, unit // 32) if alt_layout else 0)
+        shadow_off = max(6, unit // 85)
+        cv2.rectangle(img, (card_x0 + shadow_off, card_y0 + shadow_off), (mx1 + shadow_off, card_y1 + shadow_off), grid_bgr, -1)
+        cv2.rectangle(img, (card_x0, card_y0), (mx1, card_y1), _bgr_tuple("#FAF6EC"), -1)
+        cv2.rectangle(img, (card_x0, card_y0), (mx1, card_y1), vox_ink, max(2, unit // 220))
+
+        # Animated yellow highlighter sweep across key quote band
+        hi_y0 = card_y0 + int((card_y1 - card_y0) * 0.28)
+        hi_h = max(24, int(unit * 0.085))
+        sweep_u = _ease_continuous(min(1.0, u * 1.25))
+        card_w = max(80, mx1 - card_x0)
+        hi_x0 = card_x0 + int(card_w * 0.06)
+        hi_w = max(16, int((card_w * 0.88) * sweep_u))
+        hi_overlay = img.copy()
+        cv2.rectangle(hi_overlay, (hi_x0, hi_y0), (hi_x0 + hi_w, hi_y0 + hi_h), hi_bgr, -1)
+        img = cv2.addWeighted(hi_overlay, 0.72, img, 0.28, 0)
+        # Moving highlighter nib indicator
+        cv2.rectangle(img, (hi_x0 + hi_w - 4, hi_y0 - 3), (hi_x0 + hi_w + 4, hi_y0 + hi_h + 3), red_bgr, -1)
+
+        # Real data-card readout derived from prompt/params (zero placeholder pricing)
+        metric_val = spec.metric_value or spec.price or _extract_metric_from_text(prompt_hint or spec.title or spec.subtitle, f"{int(round(spec.progress * 100))}%")
+        metric_lbl = spec.metric_label or _short_headline(spec.subtitle or prompt_hint, "VERIFIED METRIC", 26)
+        quote_txt = spec.highlight_text or _short_headline(spec.subtitle or prompt_hint, title_txt, 32)
+        bar_y0 = hi_y0 + hi_h + int((card_y1 - card_y0) * 0.14)
+        bar_h = max(14, int(unit * 0.032))
+        bar_x1 = mx1 - int(card_w * 0.06)
+        bar_w = max(40, bar_x1 - hi_x0)
+        fill_u = max(0.12, spec.progress * _ease_continuous(u))
+        cv2.rectangle(img, (hi_x0, bar_y0), (bar_x1, bar_y0 + bar_h), _bgr_tuple("#E3DAC6"), -1)
+        cv2.rectangle(img, (hi_x0, bar_y0), (hi_x0 + int(bar_w * fill_u), bar_y0 + bar_h), red_bgr, -1)
+
+        # Bottom timeline scrubber bar with moving playhead
+        sc_y = int(height * 0.73)
+        cv2.line(img, (mx0, sc_y), (mx1, sc_y), grid_bgr, max(4, unit // 140), cv2.LINE_AA)
+        play_x = mx0 + int(mw * e)
+        cv2.line(img, (mx0, sc_y), (play_x, sc_y), red_bgr, max(5, unit // 125), cv2.LINE_AA)
+        for k in range(5):
+            tx = mx0 + int(mw * (k / 4.0))
+            cv2.line(img, (tx, sc_y - 10), (tx, sc_y + 10), vox_ink, max(2, unit // 260), cv2.LINE_AA)
+        cv2.circle(img, (play_x, sc_y), max(8, unit // 64), hi_bgr, -1, cv2.LINE_AA)
+        cv2.circle(img, (play_x, sc_y), max(8, unit // 64), vox_ink, 2, cv2.LINE_AA)
+
+        f_tag = _load_font(int(unit * 0.028))
+        f_title = _load_font(int(unit * 0.052))
+        f_quote = _load_font(int(unit * 0.040))
+        f_stat = _load_font(int(unit * 0.064))
+
+        def _draw_vox(d: ImageDraw.ImageDraw, _w: int, _h: int) -> None:
+            d.text((mx0 + 10, hdr_y + int(unit * 0.010)), "EXPLAINER", fill=(250, 248, 240), font=f_tag)
+            d.text((card_x0 + 10, card_y0 + int(unit * 0.03)), _short_headline(title_txt, "THE DATA STORY", 26), fill=vox_ink_rgb, font=f_title)
+            d.text((hi_x0 + 8, hi_y0 + int(hi_h * 0.20)), quote_txt, fill=vox_ink_rgb, font=f_quote)
+            d.text((hi_x0, bar_y0 + bar_h + int(unit * 0.025)), metric_val, fill=red_rgb, font=f_stat)
+            d.text((hi_x0 + int(card_w * 0.42), bar_y0 + bar_h + int(unit * 0.042)), metric_lbl, fill=vox_ink_rgb, font=f_tag)
+            sec = frame_idx / max(1, fps)
+            d.text((mx0, sc_y + 16), f"TIMELINE  00:{int(sec):02d} / 00:{int(math.ceil(duration_s)):02d}", fill=vox_ink_rgb, font=f_tag)
+            _ = hi_rgb
+
+        img = _draw_pil_texts(img, _draw_vox)
+        return _clamp_delta_luma(img, base_ref, max_delta=0.055)
+
+    def _paint_noir_mystery(frame_idx: int, fps: int, t: float, u: float, e: float) -> np.ndarray:
+        # 6 neo-noir investigative atmospheres with shadow floor >= 44 so even after bleach_bypass LUT
+        # every frame stays strictly >= 32 mean luma (zero black_frames) and distinct across HSV bins.
+        noir_palettes = (
+            ("#2D3B56", "#4B6390", "#E8AF42", "#D44242"),  # midnight indigo
+            ("#25454A", "#3F737B", "#F0B94D", "#E05A47"),  # petrol teal
+            ("#4C3A2C", "#785D47", "#F2C96B", "#C93B3B"),  # umber brass
+            ("#4C2E3B", "#78495E", "#F0BC56", "#E5A93C"),  # noir burgundy
+            ("#2B4736", "#467358", "#E8B84B", "#D94E41"),  # forest cipher
+            ("#3C3257", "#61518C", "#F2BE54", "#E04F5F"),  # violet shadow
+        )
+        pal_bg, pal_hi, pal_spot, pal_pin = noir_palettes[slot]
+        base_bgr = np.maximum(np.array(_bgr_tuple(spec.bg or pal_bg), dtype=np.float32), 40.0)
+        slate_hi = np.minimum(np.array(_bgr_tuple(pal_hi), dtype=np.float32), 145.0)
+        amber_bgr = _bgr_tuple(pal_spot)
+        amber_rgb = _rgb_tuple(pal_spot)
+        pin_red = _bgr_tuple(pal_pin)
+        card_parch = _bgr_tuple("#E6DEC8")
+        ink_dark = _rgb_tuple("#1A1E26")
+
+        # Continuous drifting parallax atmosphere across FULL canvas (including outer 11% margin!)
+        drift1 = 0.5 + 0.5 * np.sin((ux_s * 6.0 + uy_s * 4.5 - t * 3.4 + slot * 0.9) * math.pi)
+        drift2 = 0.5 + 0.5 * np.cos((ux_s * 4.2 - uy_s * 5.2 + t * 2.8) * math.pi)
+        bg_small = np.clip(base_bgr + (slate_hi - base_bgr) * (0.55 * drift1 + 0.45 * drift2)[..., None], 40.0, 150.0).astype(np.uint8)
+        base_ref = cv2.resize(bg_small, (width, height), interpolation=cv2.INTER_LINEAR)
+        img = base_ref.copy()
+
+        # Outer 11% margin continuous parallax blueprint lines & drifting atmospheric rain motes
+        step = max(28, int(unit * 0.085))
+        px_off = int(round((t * 36.0) % step))
+        py_off = int(round((t * 24.0) % step))
+        line_col = tuple(min(255, int(c) + 26) for c in base_bgr)
+        for gx in range(px_off, width, step):
+            cv2.line(img, (gx, 0), (gx, height), line_col, 1, cv2.LINE_AA)
+        for gy in range(py_off, height, step):
+            cv2.line(img, (0, gy), (width, gy), line_col, 1, cv2.LINE_AA)
+        for dx_m, dy_m, dv_m in zip(noir_dust_x, noir_dust_y, noir_dust_v):
+            mx = int(((dx_m + t * 0.11 * dv_m) % 1.0) * width)
+            my = int(((dy_m + t * 0.09 * dv_m) % 1.0) * height)
+            cv2.line(img, (mx, my), (mx - 6, my + 12), tuple(min(255, int(c) + 52) for c in base_bgr), 1, cv2.LINE_AA)
+
+        # Roving high-contrast spotlight vignette (kept smooth & bounded so outer border stays >= 40)
+        spot_cx = 0.50 + 0.14 * math.sin(t * 1.2 + slot * 1.1)
+        spot_cy = 0.46 + 0.08 * math.cos(t * 1.0 + slot * 0.8)
+        dist2 = ((ux_s - spot_cx) / 0.46) ** 2 + ((uy_s - spot_cy) / 0.42) ** 2
+        spot_small = np.exp(-dist2 * 1.10).astype(np.float32)
+        spot_full = cv2.resize(spot_small, (width, height), interpolation=cv2.INTER_LINEAR)[..., None]
+        warm_boost = np.array([20.0, 36.0, 50.0], dtype=np.float32) * spot_full
+        img = np.clip(img.astype(np.float32) * (0.92 + 0.22 * spot_full) + warm_boost, 40, 248).astype(np.uint8)
+
+        # Evidence pinboard: 3 parchment evidence cards with seed-varied layout connected by crimson string
+        notes = spec.evidence_notes or spec.items or (
+            _short_headline(title_txt, "CASE FILE 01", 18),
+            _short_headline(sub_txt, "KEY CLUE", 18),
+            "TIMELINE MATCH",
+        )
+        pin_layouts = (
+            ((0.28, 0.30), (0.68, 0.46), (0.34, 0.63)),
+            ((0.68, 0.29), (0.30, 0.47), (0.64, 0.63)),
+            ((0.32, 0.28), (0.52, 0.46), (0.68, 0.63)),
+            ((0.64, 0.28), (0.46, 0.47), (0.28, 0.62)),
+            ((0.30, 0.31), (0.66, 0.35), (0.48, 0.61)),
+            ((0.48, 0.28), (0.28, 0.55), (0.68, 0.58)),
+        )
+        raw_pins = pin_layouts[slot]
+        pins = [
+            (int(width * (raw_pins[0][0] + 0.02 * math.sin(t * 1.5))), int(height * raw_pins[0][1])),
+            (int(width * (raw_pins[1][0] + 0.02 * math.cos(t * 1.3))), int(height * raw_pins[1][1])),
+            (int(width * (raw_pins[2][0] + 0.02 * math.sin(t * 1.7 + 1.0))), int(height * raw_pins[2][1])),
+        ]
+        cw, ch = int(unit * 0.34), int(unit * 0.16)
+        # Progressive red connecting strings between evidence pins
+        str_p1 = min(1.0, e * 1.5)
+        p01 = (int(pins[0][0] + (pins[1][0] - pins[0][0]) * str_p1), int(pins[0][1] + (pins[1][1] - pins[0][1]) * str_p1))
+        cv2.line(img, pins[0], p01, pin_red, max(3, unit // 180), cv2.LINE_AA)
+        if e > 0.35:
+            str_p2 = min(1.0, (e - 0.35) / 0.65)
+            p12 = (int(pins[1][0] + (pins[2][0] - pins[1][0]) * str_p2), int(pins[1][1] + (pins[2][1] - pins[1][1]) * str_p2))
+            cv2.line(img, pins[1], p12, pin_red, max(3, unit // 180), cv2.LINE_AA)
+
+        card_rects: list[tuple[int, int, int, int, str]] = []
+        for idx, (px, py) in enumerate(pins):
+            x0, y0 = max(12, px - cw // 2), max(12, py)
+            x1, y1 = min(width - 12, x0 + cw), min(height - 12, y0 + ch)
+            cv2.rectangle(img, (x0 + 5, y0 + 5), (x1 + 5, y1 + 5), (38, 40, 48), -1)
+            cv2.rectangle(img, (x0, y0), (x1, y1), card_parch, -1)
+            cv2.rectangle(img, (x0, y0), (x1, y1), amber_bgr, max(2, unit // 240))
+            cv2.circle(img, (px, y0 + 8), max(6, unit // 72), pin_red, -1, cv2.LINE_AA)
+            label = notes[idx] if idx < len(notes) else f"CLUE 0{idx + 1}"
+            card_rects.append((x0, y0, x1, y1, _short_headline(label, f"CLUE 0{idx + 1}", 18)))
+
+        f_hdr = _load_font(int(unit * 0.044))
+        f_card = _load_font(int(unit * 0.030))
+
+        def _draw_noir(d: ImageDraw.ImageDraw, _w: int, _h: int) -> None:
+            d.text((int(width * 0.10), int(height * 0.14)), _short_headline(title_txt, "CASE DOSSIER", 26), fill=amber_rgb, font=f_hdr)
+            for x0, y0, _x1, _y1, txt in card_rects:
+                d.text((x0 + 12, y0 + int(ch * 0.36)), txt, fill=ink_dark, font=f_card)
+
+        img = _draw_pil_texts(img, _draw_noir)
+        return _clamp_delta_luma(img, base_ref, max_delta=0.055)
+
+    def _paint_podcast_split(frame_idx: int, fps: int, t: float, u: float, _e: float) -> np.ndarray:
+        pod_palettes = (
+            ("#233452", "#3B5788", "#38BDF8", "#F59E0B"),  # cobalt studio
+            ("#1E4244", "#357073", "#2DD4BF", "#FB7185"),  # teal broadcast
+            ("#4A3624", "#75563B", "#FBBF24", "#60A5FA"),  # amber lounge
+            ("#3D2A52", "#634585", "#C084FC", "#34D399"),  # plum night show
+            ("#224432", "#397053", "#4ADE80", "#F97316"),  # emerald desk
+            ("#4D2832", "#7A4050", "#FB7185", "#38BDF8"),  # crimson live
+        )
+        pal_bg, pal_hi, pal_a, pal_b = pod_palettes[slot]
+        studio_bgr = np.array(_bgr_tuple(spec.bg or pal_bg), dtype=np.float32)
+        studio_hi = np.minimum(np.array(_bgr_tuple(pal_hi), dtype=np.float32), 145.0)
+        col_a = _bgr_tuple(pal_a)
+        col_b = _bgr_tuple(pal_b)
+        col_a_rgb = _rgb_tuple(pal_a)
+        col_b_rgb = _rgb_tuple(pal_b)
+        spk_a = spec.speakers[0] if len(spec.speakers) >= 1 else "HOST A"
+        spk_b = spec.speakers[1] if len(spec.speakers) >= 2 else "HOST B"
+
+        # Continuous drifting studio acoustic wave across entire frame including outer 11% margin
+        sw = (0.5 + 0.5 * np.sin((ux_s * 5.0 - uy_s * 3.0 + t * 2.8 + slot * 0.8) * math.pi))[..., None]
+        bg_small = np.clip(studio_bgr + (studio_hi - studio_bgr) * sw, 34.0, 150.0).astype(np.uint8)
+        base_ref = cv2.resize(bg_small, (width, height), interpolation=cv2.INTER_LINEAR)
+        img = base_ref.copy()
+
+        # Subtle drifting acoustic panel ribs along outer borders
+        rib_step = max(20, int(unit * 0.055))
+        rib_off = int(round((t * 26.0) % rib_step))
+        rib_col = tuple(min(255, int(c) + 22) for c in studio_bgr)
+        for rx in range(rib_off, width, rib_step):
+            cv2.line(img, (rx, 0), (rx, height), rib_col, 2, cv2.LINE_AA)
+
+        # Deterministic 24fps RMS audio-reactive envelope per speaker
+        def _rms_at(idx: int) -> float:
+            if spec.rms_envelope:
+                val = float(spec.rms_envelope[idx % len(spec.rms_envelope)])
+                return max(0.05, min(1.0, val))
+            ts = idx / 24.0
+            syllable = 0.52 + 0.34 * math.sin(ts * 11.5 + (seed % 11)) + 0.14 * math.cos(ts * 19.3)
+            return max(0.08, min(1.0, syllable))
+
+        # Turn-taking envelope: Speaker A/B alternate naturally with seed phase offset
+        a_active = ((int(t // 1.6) + slot) % 2) == 0
+        env_idx = int(round((frame_idx / max(1, fps)) * 24.0))
+        rms_now = _rms_at(env_idx)
+        rms_a = rms_now if a_active else max(0.10, rms_now * 0.28)
+        rms_b = rms_now if not a_active else max(0.10, rms_now * 0.28)
+
+        vertical = height > width
+        pad = max(16, int(unit * 0.055))
+        gap = max(10, int(unit * 0.025))
+        if vertical:
+            rects = [
+                (pad, int(height * 0.13), width - pad, height // 2 - gap // 2),
+                (pad, height // 2 + gap // 2, width - pad, int(height * 0.80)),
+            ]
+        else:
+            rects = [
+                (pad, int(height * 0.14), width // 2 - gap // 2, int(height * 0.84)),
+                (width // 2 + gap // 2, int(height * 0.14), width - pad, int(height * 0.84)),
+            ]
+
+        panel_meta: list[tuple[int, int, int, int, str, tuple[int, int, int], bool]] = []
+        mirror_av = (slot % 2) == 1
+        panel_act_col = tuple(min(255, int(c) + 18) for c in studio_bgr)
+        panel_idle_col = tuple(max(28, int(c) - 6) for c in studio_bgr)
+        for idx, ((x0, y0, x1, y1), name, col, col_rgb, rms_lvl, active, phases) in enumerate(zip(
+            rects, (spk_a, spk_b), (col_a, col_b), (col_a_rgb, col_b_rgb), (rms_a, rms_b), (a_active, not a_active), (pod_phase_a, pod_phase_b),
+        )):
+            pw, ph = x1 - x0, y1 - y0
+            panel_bg = panel_act_col if active else panel_idle_col
+            cv2.rectangle(img, (x0, y0), (x1, y1), panel_bg, -1)
+            cv2.rectangle(img, (x0, y0), (x1, y1), col if active else _bgr_tuple("#475569"), max(3, unit // 160))
+
+            # Stylized studio mic/avatar emblem (alternates left/right by seed slot)
+            av_r = max(16, int(min(pw, ph) * 0.16))
+            av_cx = x0 + int(pw * (0.78 if mirror_av else 0.22))
+            av_cy = y0 + int(ph * 0.44)
+            pulse_r = av_r + int(round(rms_lvl * av_r * 0.35))
+            cv2.circle(img, (av_cx, av_cy), pulse_r, tuple(max(30, int(c * 0.45)) for c in col), max(2, unit // 240), cv2.LINE_AA)
+            cv2.circle(img, (av_cx, av_cy), av_r, col if active else _bgr_tuple("#64748B"), -1, cv2.LINE_AA)
+            cv2.circle(img, (av_cx, av_cy - av_r // 4), max(4, av_r // 3), panel_idle_col, -1, cv2.LINE_AA)
+
+            # 16 audio-reactive waveform bars driven by 24fps RMS envelope
+            n_bars = 16
+            wf_x0 = x0 + int(pw * (0.06 if mirror_av else 0.40))
+            wf_w = max(40, int(pw * 0.54))
+            wf_cy = y0 + int(ph * 0.46)
+            bar_w = max(3, int(wf_w / (n_bars * 1.7)))
+            max_bh = max(14, int(ph * 0.34))
+            for k in range(n_bars):
+                bar_rms = _rms_at(max(0, env_idx - (k % 5)))
+                if not active:
+                    bar_rms *= 0.28
+                mod = 0.45 + 0.55 * abs(math.sin(t * 7.5 + float(phases[k]) + k * 0.42))
+                bh = max(4, int(max_bh * bar_rms * mod))
+                bx = wf_x0 + int((k + 0.5) * wf_w / n_bars)
+                cv2.rectangle(img, (bx - bar_w // 2, wf_cy - bh), (bx + bar_w // 2, wf_cy + bh), col if active else _bgr_tuple("#64748B"), -1)
+
+            # Speaker badge pill
+            badge_h = max(24, int(unit * 0.055))
+            badge_w = min(pw - 24, max(100, int(unit * 0.28)))
+            bx0, by0 = x0 + 14, y1 - badge_h - 14
+            cv2.rectangle(img, (bx0, by0), (bx0 + badge_w, by0 + badge_h), _bgr_tuple("#141923"), -1)
+            cv2.rectangle(img, (bx0, by0), (bx0 + badge_w, by0 + badge_h), col, 2)
+            panel_meta.append((bx0 + 12, by0 + int(badge_h * 0.22), x0, y0, name, col_rgb, active))
+            _ = idx
+
+        f_badge = _load_font(int(unit * 0.032))
+        f_top = _load_font(int(unit * 0.036))
+
+        def _draw_pod(d: ImageDraw.ImageDraw, _w: int, _h: int) -> None:
+            d.text((pad, int(height * 0.075)), _short_headline(title_txt, "STUDIO CONVERSATION", 28), fill=(241, 245, 249), font=f_top)
+            for tx, ty, _x0, _y0, name, col_rgb, active in panel_meta:
+                prefix = "● " if active else "○ "
+                d.text((tx, ty), f"{prefix}{name}", fill=col_rgb if active else (180, 192, 208), font=f_badge)
+
+        img = _draw_pil_texts(img, _draw_pod)
+        return _clamp_delta_luma(img, base_ref, max_delta=0.055)
+
+    def _paint_kinetic_editorial(frame_idx: int, fps: int, t: float, u: float, e: float) -> np.ndarray:
+        kin_palettes = (
+            ("#222F4C", "#3A5080", "#FF4D3D", "#22D3EE"),  # navy + vermilion
+            ("#1F3E30", "#356952", "#A3E635", "#FACC15"),  # forest + acid lime
+            ("#4A2535", "#783E57", "#FBBF24", "#38BDF8"),  # burgundy + gold
+            ("#1E3E4A", "#33687A", "#FB7185", "#FDE047"),  # deep teal + coral
+            ("#342654", "#554087", "#F472B6", "#34D399"),  # indigo + magenta
+            ("#473824", "#735B3B", "#22D3EE", "#FB923C"),  # ochre slate + cyan
+        )
+        pal_bg, pal_hi, pal_acc, pal_sec = kin_palettes[slot]
+        ed_bg = np.array(_bgr_tuple(spec.bg or pal_bg), dtype=np.float32)
+        ed_hi = np.minimum(np.array(_bgr_tuple(pal_hi), dtype=np.float32), 145.0)
+        acc_hex_k = spec.accent if spec.accent != "#D94E41" else pal_acc
+        vermilion = _bgr_tuple(acc_hex_k)
+        vermilion_rgb = _rgb_tuple(acc_hex_k)
+        cyan = _bgr_tuple(pal_sec)
+        cyan_rgb = _rgb_tuple(pal_sec)
+        ivory = _bgr_tuple(spec.ink or "#F8F7F4")
+        ivory_rgb = _rgb_tuple(spec.ink or "#F8F7F4")
+
+        # Continuous kinetic diagonal stripe field across full canvas including outer 11% margin
+        stripe = (0.5 + 0.5 * np.sin((ux_s * 6.4 + uy_s * 4.2 - t * 3.6 + slot * 0.9) * math.pi))[..., None]
+        bg_small = np.clip(ed_bg + (ed_hi - ed_bg) * stripe, 34.0, 150.0).astype(np.uint8)
+        base_ref = cv2.resize(bg_small, (width, height), interpolation=cv2.INTER_LINEAR)
+        img = base_ref.copy()
+
+        # Scrolling top & bottom kinetic editorial ribbons (outer 11% margin continuously moves!)
+        rib_h = max(18, int(height * 0.045))
+        cv2.rectangle(img, (0, 0), (width, rib_h), vermilion, -1)
+        cv2.rectangle(img, (0, height - rib_h), (width, height), tuple(min(255, int(c) + 18) for c in ed_bg), -1)
+        tick_step = max(36, int(width * 0.14))
+        tick_off = int(round((t * 95.0) % tick_step))
+        for kx in range(-tick_step + tick_off, width + tick_step, tick_step):
+            cv2.rectangle(img, (kx, 4), (kx + tick_step // 3, rib_h - 4), ivory, -1)
+            cv2.rectangle(img, (width - kx, height - rib_h + 4), (width - kx + tick_step // 3, height - 4), cyan, -1)
+
+        mx0 = int(width * 0.09)
+        mx1 = int(width * (0.83 if height > width else 0.91))
+        mw = max(80, mx1 - mx0)
+
+        # Flip hero/chart vertical order on odd slots for dynamic multi-shot silhouette variety
+        flip_v = (slot % 2) == 1
+        hero_y0 = int(height * (0.48 if flip_v else 0.15))
+        hero_y1 = int(height * (0.75 if flip_v else 0.42))
+        chart_y0 = int(height * (0.14 if flip_v else 0.48))
+        panel_fill = tuple(min(255, int(c) + 16) for c in ed_bg)
+        bar_track = tuple(min(255, int(c) + 24) for c in ed_bg)
+
+        cv2.rectangle(img, (mx0, hero_y0), (mx1, hero_y1), panel_fill, -1)
+        cv2.rectangle(img, (mx0, hero_y0), (mx0 + max(8, unit // 55), hero_y1), vermilion, -1)
+
+        raw_metric = spec.metric_value or spec.price or _extract_metric_from_text(prompt_hint or spec.title, f"+{int(round(spec.progress * 100))}%")
+        pref, target_num, suff, decs = _parse_numeric_target(raw_metric, fallback=spec.progress * 100.0)
+        cur_val = target_num * _ease_continuous(u)
+        ticker_txt = f"{pref}{cur_val:.{decs}f}{suff}" if decs > 0 else f"{pref}{int(round(cur_val))}{suff}"
+
+        # Animated comparison bar chart
+        if spec.bars:
+            bar_rows = [(lbl, max(0.05, min(1.0, float(v)))) for lbl, v in spec.bars[:4]]
+        elif spec.items:
+            bar_rows = [(_short_headline(it, f"ITEM {i + 1}", 16), max(0.25, min(1.0, 0.92 - i * 0.18))) for i, it in enumerate(spec.items[:4])]
+        else:
+            bar_rows = [("BASELINE", 0.36), ("OPTIMIZED", 0.74), ("TARGET", 0.95)]
+
+        row_h = max(36, int(unit * 0.105))
+        bar_h = max(16, int(row_h * 0.46))
+        chart_meta: list[tuple[int, int, str, str]] = []
+        for idx, (lbl, frac) in enumerate(bar_rows):
+            ry = chart_y0 + idx * row_h
+            grow = _ease_continuous(min(1.0, max(0.08, (u - idx * 0.08) / 0.85)))
+            shimmer = 0.94 + 0.06 * math.sin(t * 5.0 + idx * 1.4)
+            bw_px = max(12, int(mw * frac * grow * shimmer))
+            col = vermilion if idx == len(bar_rows) - 1 else (cyan if idx % 2 == 1 else _bgr_tuple("#64748B"))
+            cv2.rectangle(img, (mx0, ry + int(row_h * 0.42)), (mx1, ry + int(row_h * 0.42) + bar_h), bar_track, -1)
+            cv2.rectangle(img, (mx0, ry + int(row_h * 0.42)), (mx0 + bw_px, ry + int(row_h * 0.42) + bar_h), col, -1)
+            chart_meta.append((mx0, ry, lbl, f"{int(round(frac * grow * 100))}%"))
+
+        f_title = _load_font(int(unit * 0.046))
+        f_ticker = _load_font(int(unit * 0.095))
+        f_lbl = _load_font(int(unit * 0.030))
+
+        def _draw_kinetic(d: ImageDraw.ImageDraw, _w: int, _h: int) -> None:
+            d.text((mx0 + 22, hero_y0 + int(unit * 0.03)), _short_headline(title_txt, "KINETIC BRIEF", 24), fill=ivory_rgb, font=f_title)
+            d.text((mx0 + 22, hero_y0 + int((hero_y1 - hero_y0) * 0.42)), ticker_txt, fill=vermilion_rgb, font=f_ticker)
+            for rx, ry, lbl, pct in chart_meta:
+                d.text((rx, ry), lbl, fill=ivory_rgb, font=f_lbl)
+                d.text((mx1 - int(unit * 0.12), ry), pct, fill=cyan_rgb, font=f_lbl)
+
+        img = _draw_pil_texts(img, _draw_kinetic)
+        return _clamp_delta_luma(img, base_ref, max_delta=0.055)
+
     def paint(frame_idx: int, fps: int) -> np.ndarray:
         t = (frame_idx / max(1, fps)) * spec.speed
         u = min(1.0, (frame_idx / max(1, fps)) / max(duration_s, 1e-3))
         e = _ease_continuous(u)
+        if spec.variant == "vox_documentary":
+            return _paint_vox_documentary(frame_idx, fps, t, u, e)
+        if spec.variant == "noir_mystery":
+            return _paint_noir_mystery(frame_idx, fps, t, u, e)
+        if spec.variant == "podcast_split":
+            return _paint_podcast_split(frame_idx, fps, t, u, e)
+        if spec.variant == "kinetic_editorial":
+            return _paint_kinetic_editorial(frame_idx, fps, t, u, e)
         img = _kinetic_bg(t, strength=0.26)
 
         if spec.variant == "storyboard_animatic":
@@ -1011,9 +1667,36 @@ def painter(
     *,
     duration_s: float = 4.0,
     src_img: np.ndarray | None = None,
+    prompt: str = "",
 ) -> Callable[[int, int], np.ndarray]:
     """Return `paint(frame_idx, fps) -> BGR uint8 frame` for any Canvas2DSpec mode."""
-    return _MODE_BUILDERS[spec.mode](spec, width, height, seed, duration_s, src_img)
+    if spec.mode == "flat_infographic":
+        base_paint = _build_flat_infographic_painter(spec, width, height, seed, duration_s, src_img, prompt_hint=prompt)
+    else:
+        base_paint = _MODE_BUILDERS[spec.mode](spec, width, height, seed, duration_s, src_img)
+    if spec.camera_spec is None:
+        return base_paint
+    cam = spec.camera_spec
+
+    def paint_with_camera(frame_idx: int, fps: int) -> np.ndarray:
+        frame = base_paint(frame_idx, fps)
+        t = (frame_idx / max(1, fps)) * spec.speed
+        u = min(1.0, (frame_idx / max(1, fps)) / max(duration_s, 1e-3))
+        return _apply_camera_2d(frame, cam, t, u, seed, is_matte=False)
+
+    return paint_with_camera
+
+
+def matte_painter(
+    spec: Canvas2DSpec,
+    width: int,
+    height: int,
+    seed: int,
+    *,
+    duration_s: float = 4.0,
+) -> Callable[[int, int], np.ndarray]:
+    """Return `paint_matte(frame_idx, fps) -> uint8 grayscale alpha mask` matching Canvas2DSpec framing."""
+    return _build_matte_painter(spec, width, height, seed, duration_s)
 
 
 class Canvas2DBackend(RenderBackend):
@@ -1043,19 +1726,49 @@ class Canvas2DBackend(RenderBackend):
         meta: dict[str, Any] = {"spec": spec.model_dump(mode="json"), "mode": spec.mode, "workflow": self.workflow(job)}
         if spec.mode == "ken_burns_25d":
             meta["motion_evidence"] = "synthetic"
+        if spec.emit_matte:
+            meta["emit_matte"] = True
         return RenderResult(job_id=job.id, backend=self.name, status="planned", metadata=meta)
 
     def submit(self, job: JobSpec) -> RenderResult:
-        meta = self.plan(job).metadata
+        meta = dict(self.plan(job).metadata)
         spec = Canvas2DSpec(**job.params)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         out = self.out_dir / f"{job.id}.mp4"
         src_img = _source_image_for_job(job)
         duration_s = max(job.num_frames / max(1, job.fps), 1.0 / max(1, job.fps))
-        paint = painter(spec, job.width, job.height, job.seed, duration_s=duration_s, src_img=src_img)
+        paint = painter(spec, job.width, job.height, job.seed, duration_s=duration_s, src_img=src_img, prompt=job.prompt)
         with Encoder(out, job.width, job.height, job.fps) as enc:
             for i in range(job.num_frames):
                 enc.write(paint(i, job.fps).tobytes())
         if (got := probe(out)["frames"]) != job.num_frames:
             raise BackendError(f"{job.id}: encoded {got} frames, expected {job.num_frames}")
-        return RenderResult(job_id=job.id, backend=self.name, status="succeeded", outputs=(out,), metadata=meta)
+
+        outputs: tuple[Path, ...] = (out,)
+        if spec.emit_matte:
+            matte_out = self.out_dir / f"{job.id}.matte.mp4"
+            sidecar_out = self.out_dir / f"{job.id}.matte.json"
+            paint_m = matte_painter(spec, job.width, job.height, job.seed, duration_s=duration_s)
+            with Encoder(matte_out, job.width, job.height, job.fps) as menc:
+                for i in range(job.num_frames):
+                    m_bgr = cv2.cvtColor(paint_m(i, job.fps), cv2.COLOR_GRAY2BGR)
+                    menc.write(m_bgr.tobytes())
+            if (mgot := probe(matte_out)["frames"]) != job.num_frames:
+                raise BackendError(f"{job.id}: encoded {mgot} matte frames, expected {job.num_frames}")
+            matte_sha = sha256_file(matte_out)
+            atomic_write_json(sidecar_out, {
+                "provider": "canvas2d",
+                "sha256": matte_sha,
+                "rights": {
+                    "tier": "L1",
+                    "commercial_use": "allowed",
+                    "license_id": "MIT",
+                    "caveat": "Deterministic pure-CPU canvas2d foreground alpha matte",
+                },
+                "status": "HOLD",
+            })
+            meta["matte_sha256"] = matte_sha
+            meta["matte_sidecar"] = sidecar_out.name
+            outputs = (out, matte_out)
+
+        return RenderResult(job_id=job.id, backend=self.name, status="succeeded", outputs=outputs, metadata=meta)

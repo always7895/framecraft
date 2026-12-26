@@ -26,12 +26,15 @@ LINE_UNITS = 16     # one Chinese character is 1 unit, one Latin letter 0.5
 UNIT_S = 0.22       # speaking time of one unit of weight(), a rough average
 
 
-class Word(Strict):
+class Word(Quiet):
     word: str = Field(pattern=r"\S")
     start_s: float = Field(ge=0, allow_inf_nan=False)
     end_s: float = Field(allow_inf_nan=False)
     segment_id: str = Field(pattern=SAFE_ID)
     line_idx: int = Field(default=0, ge=0)
+    speaker: str = ""
+    emphasis: bool = False
+    NEW: ClassVar[frozenset[str]] = frozenset({"speaker", "emphasis"})
 
     @model_validator(mode="after")
     def _span(self):
@@ -125,6 +128,31 @@ def tokenize(line: str) -> list[str]:
 def spoken(text: str) -> str:
     """What two spellings of the same speech have in common: letters and digits, without case or width."""
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def match_keywords(words: Sequence[Word], keywords: Sequence[str] = ()) -> tuple[bool, ...]:
+    """Mark words with Word.emphasis=True or matching any keyword/phrase in keywords (case/width/punctuation insensitive)."""
+    flags = [bool(w.emphasis) for w in words]
+    if not keywords or not words:
+        return tuple(flags)
+    norms = [spoken(w.word) for w in words]
+    kw_norms = [k for kw in keywords if isinstance(kw, str) and (k := spoken(kw))]
+    for kw in kw_norms:
+        for i in range(len(words)):
+            if not norms[i] or not kw.startswith(norms[i]):
+                continue
+            acc = ""
+            for j in range(i, len(words)):
+                if not norms[j]:
+                    continue
+                acc += norms[j]
+                if acc == kw:
+                    for idx in range(i, j + 1):
+                        flags[idx] = True
+                    break
+                if not kw.startswith(acc):
+                    break
+    return tuple(flags)
 
 
 def _units(token: str) -> float:

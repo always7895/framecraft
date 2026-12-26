@@ -16,14 +16,14 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import Field, model_validator
 
 from reelforge import requirement
 from reelforge.media import Encoder, contrast, luminance, probe, sha256_file, sha256_json
 
-from .base import SHA256, BackendError, JobSpec, RenderBackend, RenderResult, Strict
+from .base import SHA256, BackendError, JobSpec, Quiet, RenderBackend, RenderResult, Strict
 
 WEB = Path(__file__).parent / "web_renderer"
 SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)}
@@ -85,11 +85,15 @@ class Palette(Strict):
     accent: str = Field(default="#8FD3FF", pattern=HEX)
 
 
-class Camera(Strict):
+class Camera(Quiet):
     orbit_deg: float = Field(default=36, ge=-360, le=360)
     spin_deg: float = Field(default=40, ge=-1080, le=1080)
     dolly: float = Field(default=0.12, ge=-0.5, le=0.5)
     height: float = Field(default=0.9, ge=0, le=4)
+    fov_deg: float = Field(default=32.0, ge=10.0, le=95.0)
+    tilt_deg: float = Field(default=0.0, ge=-60.0, le=60.0)
+    roll_deg: float = Field(default=0.0, ge=-45.0, le=45.0)
+    NEW: ClassVar[frozenset[str]] = frozenset({"fov_deg", "tilt_deg", "roll_deg"})
 
 
 class Effects(Strict):

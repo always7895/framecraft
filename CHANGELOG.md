@@ -2,6 +2,13 @@
 
 ## 繁體中文
 
+### v4.1.0
+
+- **攝影機語言與跨鏡連戲（`reelforge/cinema.py`, `canvas2d.py`, `threejs_fx.py`, `comfy_remote.py`）**：新增 `CameraGrammar`（9 種景別、5 種機位、10 種運鏡軌跡與 14..135mm 焦段），實際編譯至 2D 推拉微震景深、Three.js 攝影機與 ComfyUI 提示詞；新增 `BriefShot.continuity_from_prev` 於 CPM DAG 循序擷取上鏡切點尾幀鎖定 SHA-256 連戲並納入 `provenance.json`。
+- **12 套視覺風格與純 CPU 原生前景遮罩（`styles.py`, `canvas2d.py`）**：新增 `vox_documentary`、`noir_mystery`、`podcast_split` 與 `kinetic_editorial`（每套具備 6 組 `seed` 副色盤與版型變化通過 `visual_rhythm_gate`），並支援 `emit_matte=True` 離線原生輸出 L1 前景遮罩直通 `behind_subject` 雙硬閘。
+- **多講者分色、關鍵字動態字幕與 J/L-Cut 音訊工程（`words.py`, `voiceover.py`, `timing.py`, `master_assembler.py`, `structure_gate.py`, `subtitles.py`, `sfx_synth.py`, `audio_master.py`）**：新增 J/L-Cut 跨切點語音預疊、`speaker_colors`/`keywords`/`spring_pop`/`pill_sweep`/`slam`/`stagger`、`_draw_stack()` 多卡保護、3 種幀數守恆 `Cut.enter`（`impact_shake`/`whip_zoom`/`spotlight_focus`）、`hook_grab`/`riser_hit` 與 `ShotFoley.align="end_at_cut"`。
+- **劇本引擎、品味設定檔、全管線閉環與單指令成片（`taste.py`, `script2video.py`, `ideation.py`, `viral_blueprint.py`, `enforced_rules.py`, `autopilot.py`, `cli.py`, `api.py`, `studio/server.py`）**：新增 `TasteProfile`、`Script2Video`（雙欄 Markdown/對話/JSON 拆鏡、`Speaker:` 與 `**keyword**` 拆解、動態節奏曲線 `CV >= 0.18`、>=12s 中段 Re-Hook）、5 大中英鉤子原型與 AI 廢話規則；打通 `Brief.music`/`auto_beatsync`/Stage 3.5 `enhance`/`matte`/`lipsync`/`broll_dir`（真實 SHA-256 與 B-Roll 商用溯源閉包），並推出 `reelforge create`、離線 `Studio.make()`/`from_script()` 與沙盒保護之 `/api/styles` + `/api/create`。
+
 ### v4.0.0
 
 - **主體後方文字三明治合成與雙重硬閘（`reelforge/post/master_assembler.py`, `qa/structure_gate.py`）**：支援 `Card.layer="behind_subject"` 與 `Cut.matte` 逐幀三明治合成（`F_final = alpha_fg * F_graded + (1 - alpha_fg) * _over(F_graded, card)`），於組裝求解與成片結構閘門同步強制執行雙重硬閘：未遮蔽字形面積 `p10 >= 60%` 且逐行 `>= 50%`（攔截 90% 遮擋與多行腰斬），以及純背景未遮蔽字芯（`alpha_fg < 0.10`）WCAG 對比度 `>= 4.5`；卡拉 OK 字幕鎖死 `layer="top"`。
@@ -263,6 +270,13 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v4.1.0
+
+- **Camera Grammar & Cross-Shot Continuity (`reelforge/cinema.py`, `canvas2d.py`, `threejs_fx.py`, `comfy_remote.py`)**: Added `CameraGrammar` (9 shot sizes, 5 camera angles, 10 motion trajectories, 14..135mm focal lengths) compiled into real 2D camera transforms, Three.js camera params, and ComfyUI prompts; added `BriefShot.continuity_from_prev` locking the exact cut-point tail frame SHA-256 into the following shot via CPM DAG dependencies and provenance.
+- **12 StylePacks & Native CPU Foreground Matte (`styles.py`, `canvas2d.py`)**: Added `vox_documentary`, `noir_mystery`, `podcast_split`, and `kinetic_editorial` (6 seed-varied palettes/layouts each passing `visual_rhythm_gate`), plus `emit_matte=True` producing L1 CPU alpha mattes offline for `behind_subject` compositing.
+- **Multi-Speaker & Keyword Kinetic Typography + J/L-Cut Audio (`words.py`, `voiceover.py`, `timing.py`, `master_assembler.py`, `structure_gate.py`, `subtitles.py`, `sfx_synth.py`, `audio_master.py`)**: Added non-overlapping J/L-Cut pre-lap/tail-over, `speaker_colors`/`keywords`/`spring_pop`/`pill_sweep`/`slam`/`stagger`, layered `_draw_stack()` contrast protection, 3 frame-conserving `Cut.enter` moves (`impact_shake`/`whip_zoom`/`spotlight_focus`), `hook_grab`/`riser_hit`, and `ShotFoley.align="end_at_cut"`.
+- **Script Engine, Creator Taste Profiles, Full Pipeline Wiring & `reelforge create` (`taste.py`, `script2video.py`, `ideation.py`, `viral_blueprint.py`, `enforced_rules.py`, `autopilot.py`, `cli.py`, `api.py`, `studio/server.py`)**: Added `TasteProfile`, `Script2Video` (2-column Markdown/dialogue/JSON parsing with `Speaker:` & `**keyword**` extraction, `CV >= 0.18` pacing curves, >=12s Re-Hook), 5 bilingual hook archetypes, and AI-cliche lint; wired `Brief.music`, `auto_beatsync`, Stage 3.5 `enhance` (real output SHA-256), `matte`, `lipsync`, and `broll_dir` (commercial provenance closure); added `reelforge create`, offline `Studio.make()`/`from_script()`, and sandboxed Studio `/api/styles` + `/api/create`.
 
 ### v4.0.0
 

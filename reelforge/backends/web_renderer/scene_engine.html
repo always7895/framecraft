@@ -127,7 +127,7 @@ function build(p) {
     scene.add(m);
   }
 
-  const camera = new THREE.PerspectiveCamera(32, p.width / p.height, 0.1, 60);
+  const camera = new THREE.PerspectiveCamera(p.camera.fov_deg ?? 32, p.width / p.height, 0.1, 60);
   const overlay = new THREE.Scene();
   const canvas = Object.assign(document.createElement("canvas"), { width: p.width, height: p.height });
   const texture = new THREE.CanvasTexture(canvas);
@@ -219,8 +219,12 @@ window.renderFrame = (frameIdx, totalFrames, params) => {
   const a = THREE.MathUtils.degToRad(c.orbit_deg) * (t.eased - 0.5);
   const fit = p.width < p.height ? 1 : 0.72; // portrait needs more distance for the same subject width
   const d = 8.2 * fit * (1 - c.dolly * t.eased);
+  const fov = c.fov_deg ?? 32;
+  if (w.camera.fov !== fov) { w.camera.fov = fov; w.camera.updateProjectionMatrix(); }
   w.camera.position.set(Math.sin(a) * d, c.height, Math.cos(a) * d);
   w.camera.lookAt(0, 0, 0);
+  if (c.tilt_deg) w.camera.rotateX(THREE.MathUtils.degToRad(c.tilt_deg));
+  if (c.roll_deg) w.camera.rotateZ(THREE.MathUtils.degToRad(c.roll_deg));
   const captions = drawCaptions(w, p, frameIdx);
   renderer.clear();
   renderer.render(w.scene, w.camera);

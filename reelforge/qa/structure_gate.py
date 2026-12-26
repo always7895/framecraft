@@ -272,11 +272,21 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
 
     for card, words in (x for c in tl.cards for x in captions(c, tl.fps)):
         layer = CardLayer(card, tl, font, words)
-        lows = {"text": np.inf, "highlight": np.inf, "pop": np.inf}
+        lows = {"text": np.inf, "highlight": np.inf, "pop": np.inf, "keyword": np.inf}
         rim = layer.rim
         is_behind = card.layer == "behind_subject"
         matte_iter = _matte_frames(tl, card.settled, card.last) if is_behind else None
         measured_any_behind_frame = not is_behind
+        has_custom_groups = any(g != "text" for g in layer.word_groups)
+        group_masks_full: dict[str, np.ndarray] | None = None
+        if has_custom_groups:
+            group_masks_full = {}
+            for k_idx, grp in enumerate(layer.word_groups):
+                if grp not in group_masks_full:
+                    group_masks_full[grp] = np.zeros(layer.text.shape, bool)
+                group_masks_full[grp][layer.spots[k_idx]] = True
+        k3 = np.ones((3, 3), np.uint8)
+        k5 = np.ones((5, 5), np.uint8)
         for i, f in enumerate(decode(video, tl.width, tl.height, start=card.settled, count=card.last - card.settled + 1), card.settled):
             vis_all = None
             if matte_iter is not None:
@@ -298,7 +308,55 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
                 here = lit[y0:y1, x0:x1]
                 if is_behind and not core.any():
                     continue
-                inks = {k: np.median(lum[on]) for k, on in (("text", core & ~here), ("highlight", core & here)) if on.any()} or {"text": 0.5}
+                use_pill = layer.pill_sweep and m.lit is not None
+                if group_masks_full is not None:
+                    plain_inks: dict[str, float] = {}
+                    covered = np.zeros(core.shape, bool)
+                    for grp, full_mask in group_masks_full.items():
+                        on_g = core & ~here & full_mask[y0:y1, x0:x1]
+                        if on_g.any():
+                            plain_inks[grp] = float(np.median(lum[on_g]))
+                            covered |= on_g
+                    rem = core & ~here & ~covered
+                    if rem.any():
+                        plain_inks["text"] = float(np.median(lum[rem])) if "text" not in plain_inks else min(plain_inks["text"], float(np.median(lum[rem])))
+                else:
+                    plain_inks = {"text": float(np.median(lum[core & ~here]))} if (core & ~here).any() else {}
+                hi_ink = float(np.median(lum[core & here])) if (core & here).any() else None
+
+                if use_pill:
+                    pill_line = layer.pill_in(m.lit, (slice(y0, y1), slice(x0, x1)))
+                    pill_solid = pill_line > 0.99
+                    pill_inner = cv2.erode(pill_solid.astype(np.uint8), k3) > 0
+                    back_pill = back & (pill_inner if (back & pill_inner).any() else (pill_line > 0.95))
+                    if not back_pill.any():
+                        back_pill = back & (pill_line > 0.5)
+                    pill_outer = cv2.dilate((pill_line > 0.01).astype(np.uint8), k5) > 0
+                    back_plain = back & ~pill_outer
+                    for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
+                        if plain_inks:
+                            part_p = lum[:, x:x + window][back_plain[:, x:x + window]]
+                            if part_p.size:
+                                ground_p = np.percentile(part_p, 95 if layer.under == 0 else 5)
+                                for grp, ink_val in plain_inks.items():
+                                    val = float(contrast(ink_val, ground_p))
+                                    if grp == "keyword":
+                                        lows["keyword"] = min(lows["keyword"], val)
+                                    lows["text"] = min(lows["text"], val)
+                        if hi_ink is not None and here[:, x:x + window].any():
+                            part_hi = lum[:, x:x + window][back_pill[:, x:x + window]]
+                            if not part_hi.size and back_pill.any():
+                                part_hi = lum[back_pill]
+                            if part_hi.size:
+                                ground_hi = np.percentile(part_hi, 95 if layer.pill_under == 0 else 5)
+                                lows["highlight"] = min(lows["highlight"], float(contrast(hi_ink, ground_hi)))
+                    continue
+
+                inks: dict[str, float] = dict(plain_inks)
+                if hi_ink is not None:
+                    inks["highlight"] = hi_ink
+                if not inks:
+                    inks = {"text": 0.5}
                 line_measured = False
                 for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
                     if is_behind and not core[:, x:x + window].any():
@@ -311,12 +369,19 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
                         measured_any_behind_frame = True
                         ground = np.percentile(part, 95 if layer.under == 0 else 5)
                         for k, ink in inks.items():
-                            win_inks = (
-                                {k: float(np.median(lum[:, x:x + window][core[:, x:x + window]]))}
+                            win_ink = (
+                                float(np.median(lum[:, x:x + window][core[:, x:x + window]]))
                                 if (is_behind and k == "text" and core[:, x:x + window].any())
-                                else {k: ink}
+                                else ink
                             )
-                            lows[k] = min(lows[k], value := float(contrast(win_inks[k], ground)))
+                            value = float(contrast(win_ink, ground))
+                            if k == "highlight":
+                                lows["highlight"] = min(lows["highlight"], value)
+                            elif k == "keyword":
+                                lows["keyword"] = min(lows["keyword"], value)
+                                lows["text"] = min(lows["text"], value)
+                            else:
+                                lows["text"] = min(lows["text"], value)
                             lows["pop"] = min(lows["pop"], value) if m.popped else lows["pop"]
                 if is_behind and not line_measured:
                     lows["text"] = 0.0

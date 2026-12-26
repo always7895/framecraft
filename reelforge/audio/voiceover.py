@@ -35,7 +35,9 @@ class Segment(Quiet):
     audio_path: SourceRef | None = None
     second_line: str = ""  # the same in a second language, shown under the captions while the segment lasts. It is not spoken and not timed by word
     speaker: str = ""  # optional Character.id for multi-speaker dialogue; falls back to Character.voice when segment.voice is empty
-    NEW: ClassVar[frozenset[str]] = frozenset({"second_line", "speaker"})
+    pre_lap_s: float = Field(default=0.0, ge=0.0, le=0.5, allow_inf_nan=False)   # J-Cut: audio pre-lap before visual cut
+    tail_over_s: float = Field(default=0.0, ge=0.0, le=0.5, allow_inf_nan=False)  # L-Cut: audio tail-over after visual cut
+    NEW: ClassVar[frozenset[str]] = frozenset({"second_line", "speaker", "pre_lap_s", "tail_over_s"})
 
     @model_validator(mode="after")
     def _check(self):
@@ -78,8 +80,11 @@ class Captions(Quiet):
     color: str = Field(default="#FFFFFF", pattern=HEX)
     highlight_color: str = Field(default="#FFC83D", pattern=HEX)  # the word that is spoken
     backing: Backing = "edge_band"
-    word_motion: Literal["none", "pop"] = "none"  # pop: the spoken word is larger for a moment
-    NEW: ClassVar[frozenset[str]] = frozenset({"word_motion"})
+    word_motion: Literal["none", "pop", "spring_pop", "pill_sweep"] = "none"  # pop/spring_pop: spoken word jumps; pill_sweep: rounded highlight pill
+    speaker_colors: dict[str, str] | None = None  # optional speaker_id -> #RRGGBB map for multi-speaker captions
+    keywords: tuple[str, ...] = ()                # optional power-words highlighted with keyword_color (or highlight_color)
+    keyword_color: str | None = Field(default=None, pattern=HEX)
+    NEW: ClassVar[frozenset[str]] = frozenset({"word_motion", "speaker_colors", "keywords", "keyword_color"})
 
     _preset = model_validator(mode="before")(preset)
 

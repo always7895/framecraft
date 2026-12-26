@@ -31,6 +31,8 @@ SfxKind = Literal[
     "anime_impact",
     "cinematic_riser",
     "ui_pop",
+    "hook_grab",
+    "riser_hit",
 ]
 
 KIND_MATERIAL: dict[SfxKind, str] = {
@@ -43,6 +45,8 @@ KIND_MATERIAL: dict[SfxKind, str] = {
     "anime_impact": "impact",
     "cinematic_riser": "ambience",
     "ui_pop": "crisp_contact",
+    "hook_grab": "crisp_contact",
+    "riser_hit": "ambience",
 }
 
 
@@ -170,6 +174,37 @@ def synthesize_sfx(kind: SfxKind, seconds: float = 0.6, *, seed: int = 42, targe
         air = _bandpass(rng.standard_normal(n).astype(np.float32), RATE, 260.0, 2600.0)
         sig = _bandpass((tone + 0.45 * air) * rise, RATE, 85.0, 3800.0) * _edge_taper(n)
         return _scale_active_rms(sig, -27.0 if target_dbfs is None else target_dbfs, peak_cap)
+    if kind == "hook_grab":
+        # 0.25s crisp opening transient: tight upward harmonic snap + clean air burst, 80Hz HPF & <4.8kHz, <= -26 dBFS default
+        u = np.linspace(0.0, 1.0, n, dtype=np.float32)
+        freq = 210.0 + 620.0 * (1.0 - np.exp(-t * 42.0))
+        phase = 2.0 * np.pi * np.cumsum(freq) / RATE
+        transient = np.minimum(1.0, t * 380.0) * np.exp(-t * 22.0)
+        tone = (0.72 * np.sin(phase) + 0.28 * np.sin(2.0 * phase)).astype(np.float32) * transient
+        air = _bandpass(rng.standard_normal(n).astype(np.float32), RATE, 360.0, 3400.0) * np.exp(-t * 28.0) * (1.0 - 0.35 * u)
+        sig = _bandpass(tone + 0.45 * air, RATE, 110.0, 4600.0) * _edge_taper(n, ms=2.5)
+        eff_peak = min(peak_cap, -19.0) if target_dbfs is None else peak_cap
+        return _scale_active_rms(sig, -27.5 if target_dbfs is None else target_dbfs, eff_peak)
+    if kind == "riser_hit":
+        # Smooth tension riser (first 82%) culminating in a clean cut-point hit (last 18%), clean 80Hz HPF & <4.5kHz
+        u = np.linspace(0.0, 1.0, n, dtype=np.float32)
+        split = 0.82
+        riser_env = np.where(u <= split, (u / split) ** 2.1, np.exp(-(u - split) * 24.0)).astype(np.float32)
+        freq = 105.0 + 310.0 * (np.minimum(u / split, 1.0) ** 1.7)
+        phase = 2.0 * np.pi * np.cumsum(freq) / RATE
+        riser_tone = (0.65 * np.sin(phase) + 0.28 * np.sin(2.0 * phase)).astype(np.float32) * riser_env
+        riser_air = _bandpass(rng.standard_normal(n).astype(np.float32), RATE, 280.0, 3000.0) * riser_env
+        t_hit = split * seconds
+        dt = np.maximum(0.0, t - t_hit)
+        hit_mask = (t >= t_hit).astype(np.float32)
+        hit_freq = 98.0 + 115.0 * np.exp(-dt * 32.0)
+        hit_phase = 2.0 * np.pi * np.cumsum(hit_freq * hit_mask) / RATE
+        hit_env = hit_mask * np.minimum(1.0, dt * 420.0) * np.exp(-dt * 26.0)
+        hit_body = np.sin(hit_phase).astype(np.float32) * hit_env
+        hit_snap = _bandpass(rng.standard_normal(n).astype(np.float32) * hit_env, RATE, 650.0, 3600.0)
+        sig = _bandpass(0.75 * riser_tone + 0.35 * riser_air + 1.15 * hit_body + 0.55 * hit_snap, RATE, 92.0, 4400.0) * _edge_taper(n, ms=3.0)
+        eff_peak = min(peak_cap, -19.0) if target_dbfs is None else peak_cap
+        return _scale_active_rms(sig, -27.5 if target_dbfs is None else target_dbfs, eff_peak)
     # ui_pop: clean short harmonic pop for motion_2d
     freq = 360.0 + 520.0 * (1.0 - np.exp(-t * 36.0))
     phase = 2.0 * np.pi * np.cumsum(freq) / RATE

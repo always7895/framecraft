@@ -11,6 +11,7 @@
   reelforge subtitles words.json --out DIR         .srt and .ass files
   reelforge autopilot BRIEF.json --out DIR         brief to publishing package, all gates; --demo runs offline
   reelforge autopilot --topic "SUBJECT" --out DIR  the same from a subject, planned by the language model you set up
+  reelforge create --topic "T" | --script S --out DIR  one-command HOLD film from topic or script (offline or cloud)
   reelforge publish --video FILM.mp4 --platforms A,B --meta META.json   checks and package; sends only with --approve-publish
   reelforge hooks BRIEF.json --axes AXES.json --out DIR   one brief per hook variant, each against the same control
   reelforge hook-gate FILM.mp4 --timeline T.json   what the first 3 seconds show and say
@@ -162,6 +163,22 @@ def _dispatch(argv: list[str]) -> int:
         p.add_argument("job", type=Path)
         p.add_argument("--out", type=Path, default=Path("out"))
         fal_video.add_options(p)
+    p = sub.add_parser("create", help="create a full HOLD film from a topic or script in one command")
+    src_group = p.add_mutually_exclusive_group(required=True)
+    src_group.add_argument("--topic", help="topic string to ideate and render offline or via configured LLM")
+    src_group.add_argument("--script", help="Markdown/dialogue/JSON script text or path to a script file")
+    p.add_argument("--title", default="", help="optional film title override (with --script)")
+    p.add_argument("--style", default="vox_documentary", help="StylePack id or alias (default: vox_documentary)")
+    p.add_argument("--aspect", choices=("9:16", "16:9", "1:1"), default="9:16", help="output aspect ratio")
+    p.add_argument("--pacing", choices=("steady", "accelerating", "wave_pulse"), default="accelerating", help="shot pacing curve (with --script)")
+    p.add_argument("--taste", type=Path, default=None, help="optional YAML/JSON TasteProfile path")
+    p.add_argument("--voice", default="", help="optional voice provider (e.g. silent, kokoro, auto) or voice id")
+    p.add_argument("--seconds", type=float, default=24.0, help="target runtime in seconds (with --topic)")
+    p.add_argument("--out", type=Path, default=Path("out/create"), help="output folder")
+    p.add_argument("--ab", action="store_true", help="render both A and B hook variants")
+    p.add_argument("--submit", action="store_true", help="allow configured cloud or GPU engines")
+    p.add_argument("--draft", action="store_true", help="render fast 540p draft without QA gates")
+    p.add_argument("--no-local-gpu", action="store_true", help="disable all local GPU lanes")
     p = sub.add_parser("assemble")
     p.add_argument("timeline", type=Path)
     p.add_argument("--out", type=Path, required=True)
@@ -183,6 +200,41 @@ def _dispatch(argv: list[str]) -> int:
             }
         elif a.cmd == "lock":
             r = StartEndFrameSpec.lock(a.start, a.end).model_dump(mode="json")
+        elif a.cmd == "create":
+            from reelforge.api import Studio as StudioSDK
+            studio_sdk = StudioSDK(a.out.parent, hw={"effective_local_tier": "cpu"})
+            if a.script is not None:
+                cand_script = Path(a.script)
+                script_in: str | Path = cand_script if ("\n" not in a.script and cand_script.is_file()) else a.script
+                r = studio_sdk.from_script(
+                    script_in,
+                    out=a.out,
+                    title=a.title,
+                    style=a.style,
+                    aspect=a.aspect,
+                    pacing=a.pacing,
+                    taste=a.taste,
+                    voice=a.voice,
+                    ab=a.ab,
+                    submit=a.submit,
+                    draft=a.draft,
+                )
+            else:
+                r = studio_sdk.make(
+                    a.topic,
+                    out=a.out,
+                    style=a.style,
+                    aspect=a.aspect,
+                    taste=a.taste,
+                    voice=a.voice,
+                    seconds=a.seconds,
+                    ab=a.ab,
+                    submit=a.submit,
+                    draft=a.draft,
+                )
+            print(json.dumps(r, ensure_ascii=False, indent=1))
+            status = r.get("status", "")
+            return 0 if status in ("PASS", "HOLD") else 2 if status == "WAITING" else 1
         elif a.cmd == "assemble":
             from reelforge.post.master_assembler import Timeline, assemble, narrated
             memory.use(a.memory_profile)

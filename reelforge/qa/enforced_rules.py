@@ -11,8 +11,12 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from reelforge.planner.taste import TasteProfile
 
 # Quality-filler words that add noise without physical cause (from image-keyframe-craft)
 BANNED_PROMPT_WORDS = (
@@ -23,8 +27,49 @@ HYPE_CLAIMS = (
     "guaranteed viral", "100m views", "million views guaranteed", "guaranteed views",
     "破億保證", "保證爆款", "必破億",
 )
+AI_CLICHE_PATTERNS = (
+    "在這個快節奏的時代",
+    "在这个快节奏的时代",
+    "你有沒有想過",
+    "你有没有想过",
+    "今天我要跟大家分享",
+    "今天我想和大家分享",
+    "今天我們來聊聊",
+    "今天我们来聊聊",
+    "眾所周知",
+    "众所周知",
+    "隨著科技的發展",
+    "随着科技的发展",
+    "隨著時代的進步",
+    "随着时代的进步",
+    "歡迎回到我的頻道",
+    "欢迎回到我的频道",
+    "大家好，歡迎來到",
+    "大家好，欢迎来到",
+    "總而言之",
+    "总而言之",
+    "不容錯過",
+    "不容错过",
+    "let's dive in",
+    "lets dive in",
+    "dive right in",
+    "in a world where",
+    "without further ado",
+    "in today's fast-paced world",
+    "in this fast-paced world",
+    "have you ever wondered",
+    "welcome back to my channel",
+    "hey guys welcome back",
+    "game changer",
+    "game-changer",
+    "unlock the secret",
+    "unlock your potential",
+    "buckle up",
+    "stay tuned until the end",
+)
 _BANNED_RX = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in BANNED_PROMPT_WORDS) + r")\b", re.I)
 _HYPE_RX = re.compile("|".join(re.escape(w) for w in HYPE_CLAIMS), re.I)
+_AI_CLICHE_RX = re.compile("|".join(re.escape(w) for w in AI_CLICHE_PATTERNS), re.I)
 _MULTI_MOTION_RX = re.compile(r"\bthen\b.+\bthen\b", re.I)
 
 # Non-deterministic JS/React APIs banned in CPU-deterministic web_renderer (from threejs-shader-motion)
@@ -37,8 +82,16 @@ _NONDET_JS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _JS_COMMENT_RX = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")
 
 
-def lint_prompt(prompt: str, *, cause: str = "") -> dict[str, Any]:
-    """Check a shot prompt for banned quality-word filler, unverified view hype, and multi-motion clutter."""
+def find_ai_cliches(text: str) -> list[str]:
+    """Return sorted unique AI-cliche opening/filler phrases matched in text."""
+    if not text:
+        return []
+    norm = unicodedata.normalize("NFKC", text)
+    return sorted({m.group(0).lower() for m in _AI_CLICHE_RX.finditer(norm)})
+
+
+def lint_prompt(prompt: str, *, cause: str | None = "") -> dict[str, Any]:
+    """Check a shot prompt for banned quality-word filler, unverified view hype, AI cliches, and multi-motion clutter."""
     fails: list[str] = []
     warnings: list[str] = []
     text = prompt.strip()
@@ -48,11 +101,42 @@ def lint_prompt(prompt: str, *, cause: str = "") -> dict[str, Any]:
         fails.append(f"PROMPT_FILLER_WORDS: remove non-physical quality filler {hits}")
     if hype := sorted({m.group(0).lower() for m in _HYPE_RX.finditer(text)}):
         fails.append(f"UNVERIFIED_VIEW_CLAIM: remove hype/view guarantee {hype}")
+    if cliches := find_ai_cliches(text):
+        warnings.append(f"AI_CLICHE_PHRASE: replace generic AI opening/filler {cliches}")
     if _MULTI_MOTION_RX.search(text):
         warnings.append("MULTI_MOTION_CHAIN: prompt chains multiple 'then' actions; keep one motion per shot")
     if cause is not None and not cause.strip() and len(text.split()) >= 4:
         warnings.append("MISSING_PHYSICAL_CAUSE: name the physical force causing motion (wind, gravity, hand, pour)")
     return {"verdict": "FAIL" if fails else "PASS", "fails": fails, "warnings": warnings}
+
+
+def lint_with_taste(text: str, taste: TasteProfile | None = None) -> dict[str, Any]:
+    """Lint text for standard prompt rules, AI cliches (WARN), and TasteProfile.banned_phrases (FAIL)."""
+    base = lint_prompt(text, cause=None)
+    fails = list(base["fails"])
+    warnings = list(base["warnings"])
+    cliche_hits = find_ai_cliches(text)
+    banned_hits: list[str] = []
+    if taste is not None and taste.banned_phrases:
+        norm_text = unicodedata.normalize("NFKC", text)
+        low_text = norm_text.lower()
+        for phrase in taste.banned_phrases:
+            p_norm = unicodedata.normalize("NFKC", phrase).strip()
+            if not p_norm:
+                continue
+            matched = (p_norm.lower() in low_text) if p_norm.isascii() else (p_norm in norm_text)
+            if matched and p_norm not in banned_hits:
+                banned_hits.append(p_norm)
+    if banned_hits:
+        fails.append(f"TASTE_BANNED_PHRASE: remove taste-banned phrase(s) {banned_hits}")
+    return {
+        "verdict": "FAIL" if fails else "PASS",
+        "fails": fails,
+        "warnings": warnings,
+        "banned_hits": banned_hits,
+        "cliche_hits": cliche_hits,
+        "taste": taste.name if taste is not None else "",
+    }
 
 
 def lint_web_renderer(root: Path | None = None) -> dict[str, Any]:
@@ -91,6 +175,12 @@ def lint_brief(brief_path: Path) -> dict[str, Any]:
         r = lint_prompt(s.picture, cause=s.cause)
         fails += [f"{label}: {f}" for f in r["fails"]]
         warnings += [f"{label}: {w}" for w in r["warnings"]]
+        if s.card and (card_cliches := find_ai_cliches(s.card)):
+            warnings.append(f"{label}.card: AI_CLICHE_PHRASE: replace generic AI opening/filler {card_cliches}")
+    if brief.voiceover:
+        for seg in brief.voiceover.segments:
+            if vo_cliches := find_ai_cliches(seg.text):
+                warnings.append(f"voiceover[{seg.id}]: AI_CLICHE_PHRASE: replace generic AI opening/filler {vo_cliches}")
     return {"verdict": "FAIL" if fails else "PASS", "fails": fails, "warnings": warnings}
 
 
