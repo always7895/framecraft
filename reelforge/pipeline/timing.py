@@ -59,17 +59,21 @@ def _voice(brief: Brief, variant: str, shots: list[ShotTime]) -> tuple[VoiceTime
 
     Multiple segments sharing one shot_id are allowed in declared order and partitioned proportionally
     by speech_seconds(s.text, s.speed) with gap = max(0.12, 2 / fps) between adjacent lines.
+    Supports J-Cut (pre_lap_s) and L-Cut (tail_over_s) audio offsets across cut boundaries while strictly
+    clamping adjacent VoiceTime spans to never overlap and stay inside [0, total_s].
     """
-    out: list[VoiceTime] = []
+    entries: list[tuple[str, float, float, float, float]] = []  # (id, base_a, base_b, pre_lap_s, tail_over_s)
     spans = {s.id: (s.first / brief.fps, (s.last + 1) / brief.fps) for s in shots}
     end = (shots[-1].last + 1) / brief.fps
     by_shot: dict[str, list] = {}
     for s in brief.voiceover.segments if brief.voiceover else ():
+        pre = float(getattr(s, "pre_lap_s", 0.0) or 0.0)
+        tail = float(getattr(s, "tail_over_s", 0.0) or 0.0)
         if s.shot_id is None:
             a, b = s.start_s, s.end_s
             if b > end + 1e-6:
                 raise ValueError(f"narration {s.id} ends at {b:g} s, film {variant} at {end:g} s")
-            out.append(VoiceTime(id=s.id, start_s=a, end_s=b))
+            entries.append((s.id, a, b, pre, tail))
         elif s.shot_id in spans:
             by_shot.setdefault(s.shot_id, []).append(s)
 
@@ -79,7 +83,8 @@ def _voice(brief: Brief, variant: str, shots: list[ShotTime]) -> tuple[VoiceTime
         if shot_b > end + 1e-6:
             raise ValueError(f"narration {group[-1].id} ends at {shot_b:g} s, film {variant} at {end:g} s")
         if len(group) == 1:
-            out.append(VoiceTime(id=group[0].id, start_s=shot_a, end_s=shot_b))
+            seg = group[0]
+            entries.append((seg.id, shot_a, shot_b, float(getattr(seg, "pre_lap_s", 0.0) or 0.0), float(getattr(seg, "tail_over_s", 0.0) or 0.0)))
             continue
         k = len(group)
         shot_dur = shot_b - shot_a
@@ -94,10 +99,43 @@ def _voice(brief: Brief, variant: str, shots: list[ShotTime]) -> tuple[VoiceTime
         cur = shot_a
         for i, (seg, w) in enumerate(zip(group, weights)):
             seg_end = shot_b if i == k - 1 else cur + avail * (w / total_w)
-            out.append(VoiceTime(id=seg.id, start_s=cur, end_s=seg_end))
+            entries.append((seg.id, cur, seg_end, float(getattr(seg, "pre_lap_s", 0.0) or 0.0), float(getattr(seg, "tail_over_s", 0.0) or 0.0)))
             cur = seg_end + gap
 
-    out.sort(key=lambda x: x.start_s)
+    entries.sort(key=lambda x: (x[1], x[2]))
+    for a, b in zip(entries, entries[1:]):
+        if b[1] < a[2] - 1e-6:
+            raise ValueError(f"narration {a[0]} and {b[0]} overlap in film {variant}")
+
+    if not any(pre > 0.0 or tail > 0.0 for _, _, _, pre, tail in entries):
+        return tuple(VoiceTime(id=sid, start_s=a, end_s=b) for sid, a, b, _, _ in entries)
+
+    starts = [max(0.0, a - pre) for _, a, _, pre, _ in entries]
+    ends = [min(end, b + tail) for _, _, b, _, tail in entries]
+    min_durs = [max(1e-3, min(0.1, (b - a) * 0.5)) for _, a, b, _, _ in entries]
+    for i in range(1, len(entries)):
+        prev_tail = entries[i - 1][4]
+        cur_pre = entries[i][3]
+        if ends[i - 1] > starts[i]:
+            lo = starts[i - 1] + min_durs[i - 1]
+            hi = ends[i] - min_durs[i]
+            if lo > hi:
+                cut = (starts[i - 1] + ends[i]) * 0.5
+            else:
+                if cur_pre > 0.0 and prev_tail == 0.0:
+                    target = starts[i]
+                elif prev_tail > 0.0 and cur_pre == 0.0:
+                    target = ends[i - 1]
+                else:
+                    target = (ends[i - 1] + starts[i]) * 0.5
+                cut = min(hi, max(lo, target))
+            ends[i - 1] = cut
+            starts[i] = cut
+
+    out = [
+        VoiceTime(id=sid, start_s=max(0.0, min(a, end)), end_s=max(0.0, min(b, end)))
+        for (sid, _, _, _, _), a, b in zip(entries, starts, ends)
+    ]
     for a, b in zip(out, out[1:]):
         if b.start_s < a.end_s - 1e-6:
             raise ValueError(f"narration {a.id} and {b.id} overlap in film {variant}")

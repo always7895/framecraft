@@ -138,30 +138,117 @@ class Studio:
         *,
         out: Path | str | None = None,
         style: str = "",
+        aspect: Literal["9:16", "16:9", "1:1"] = "9:16",
+        taste: Any = None,
+        voice: str = "",
+        seconds: float = 24.0,
         ab: bool = False,
         submit: bool = False,
         draft: bool = False,
         max_usd: Decimal | float | int = 0,
     ) -> dict[str, Any]:
-        """Run ReelForge Autopilot from a brief.json path or topic string. Always stops on HOLD (never publishes)."""
+        """Run ReelForge Autopilot from a brief.json path or topic string (LLM when configured, else offline StylePack). Always stops on HOLD."""
+        import inspect
+
+        from reelforge.crew.ideation import ideate as run_ideate
         from reelforge.pipeline.autopilot import Autopilot, Brief
-        from reelforge.planner.topic import plan_topic
+        from reelforge.pipeline.report import ErrorCode
+        from reelforge.planner.taste import TasteProfile, load_taste
+        from reelforge.planner.topic import TopicError, plan_topic
         from reelforge.styles import get_style
 
         target_out = Path(out).resolve() if out else (self.root / "film")
         target_out.mkdir(parents=True, exist_ok=True)
         paid = {"max_usd": fal_video.usd(max_usd), "accept_usd": None, "force_resend": ()}
-        pack = get_style(style) if style.strip() else None
+        taste_obj = load_taste(taste) if isinstance(taste, (str, Path)) else (taste if isinstance(taste, TasteProfile) else None)
+        eff_style_name = style.strip() or (taste_obj.default_style if taste_obj and taste_obj.default_style else "")
+        pack = get_style(eff_style_name) if eff_style_name else None
         cand = Path(brief_or_topic)
         if cand.is_file():
             brief = Brief.model_validate_json(cand.read_bytes())
+            if pack is not None:
+                brief = brief.model_copy(update={"style": pack.id})
         else:
             brief_path = target_out / "brief.json"
             if brief_path.is_file():
                 raise FileExistsError(f"{brief_path} already exists; pass that file path or a fresh out folder")
-            brief, _ = plan_topic(str(brief_or_topic))
-        if pack is not None:
-            brief = brief.model_copy(update={"style": pack.id})
+            try:
+                brief, _ = plan_topic(str(brief_or_topic))
+                if pack is not None:
+                    brief = brief.model_copy(update={"style": pack.id})
+            except TopicError as e:
+                if e.code != ErrorCode.LLM_NOT_CONFIGURED:
+                    raise
+                offline_style = pack.id if pack is not None else "vox_documentary"
+                eff_aspect = aspect if (aspect != "9:16" or not taste_obj) else taste_obj.default_aspect
+                ideate_kw: dict[str, Any] = {"style": offline_style, "aspect": eff_aspect, "seconds": float(seconds)}
+                sig_params = inspect.signature(run_ideate).parameters
+                eff_taste = taste_obj
+                if v := voice.strip():
+                    from reelforge.audio.tts import PROVIDERS
+                    known_provs = {"auto", "prerecorded", "breezy", "kokoro-fastapi", "f5", *PROVIDERS}
+                    if v.lower() in known_provs:
+                        if "voice_provider" in sig_params:
+                            ideate_kw["voice_provider"] = v.lower()
+                    else:
+                        eff_taste = (eff_taste or TasteProfile()).model_copy(update={"voice_id": v})
+                        if "voice_provider" in sig_params:
+                            ideate_kw["voice_provider"] = "auto"
+                if "taste" in sig_params and eff_taste is not None:
+                    ideate_kw["taste"] = eff_taste
+                planned = run_ideate(str(brief_or_topic), **ideate_kw)
+                brief = Brief.model_validate(planned["brief"])
+        return Autopilot(brief, target_out, ab=ab, submit=submit, draft=draft, approve_publish=False, paid=paid).run()
+
+    def from_script(
+        self,
+        script: str | Path,
+        *,
+        out: Path | str,
+        title: str = "",
+        style: str = "vox_documentary",
+        aspect: Literal["9:16", "16:9", "1:1"] = "9:16",
+        pacing: Literal["steady", "accelerating", "wave_pulse"] = "accelerating",
+        taste: Any = None,
+        voice: str = "",
+        ab: bool = False,
+        submit: bool = False,
+        draft: bool = False,
+        max_usd: Decimal | float | int = 0,
+        run: bool = True,
+    ) -> dict[str, Any]:
+        """Compile a Markdown/dialogue/JSON script into a Brief via script2video and optionally run Autopilot (always HOLD, submit=False default)."""
+        from reelforge.audio.tts import PROVIDERS
+        from reelforge.media import atomic_write_json
+        from reelforge.pipeline.autopilot import Autopilot
+        from reelforge.planner.script2video import script_to_brief
+        from reelforge.planner.taste import TasteProfile, load_taste
+
+        target_out = Path(out).resolve()
+        target_out.mkdir(parents=True, exist_ok=True)
+        taste_obj = load_taste(taste) if isinstance(taste, (str, Path)) else (taste if isinstance(taste, TasteProfile) else None)
+        voice_prov = ""
+        if v := voice.strip():
+            known_provs = {"auto", "prerecorded", "breezy", "kokoro-fastapi", "f5", *PROVIDERS}
+            if v.lower() in known_provs:
+                voice_prov = v.lower()
+            else:
+                voice_prov = "auto"
+                taste_obj = (taste_obj or TasteProfile()).model_copy(update={"voice_id": v})
+        brief = script_to_brief(
+            script,
+            title=title,
+            style=style,
+            aspect=aspect,
+            pacing=pacing,
+            taste=taste_obj,
+            voice_provider=voice_prov,
+        )
+        if not run:
+            brief_path = target_out / "brief.json"
+            atomic_write_json(brief_path, brief.model_dump(mode="json"))
+            return {"status": "HOLD", "out": str(target_out), "brief_path": str(brief_path), "brief": brief.model_dump(mode="json")}
+        paid = {"max_usd": fal_video.usd(max_usd), "accept_usd": None, "force_resend": ()}
         return Autopilot(brief, target_out, ab=ab, submit=submit, draft=draft, approve_publish=False, paid=paid).run()
 
     def autocut(

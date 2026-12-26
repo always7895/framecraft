@@ -29,7 +29,7 @@ from PIL import Image, ImageDraw, ImageFont
 from pydantic import Field, model_validator
 
 from reelforge import hardware
-from reelforge.audio.words import Word, Words, glue, join
+from reelforge.audio.words import Word, Words, glue, join, match_keywords
 from reelforge.backends.base import SHA256, Quiet, Versioned
 from reelforge.backends.threejs_fx import HEX, SafeArea, rgb
 from reelforge.media import DRAFT, EncodeError, Encoder, contrast, decode, is_media, luminance, probe, sha256_file, software
@@ -50,8 +50,10 @@ CJK = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\
 
 # One step per 1/24 s from the moment a word is spoken, then size 1. Few steps, so every size is a real font size and nothing is scaled as a picture.
 POP = (1.08, 1.16, 1.16, 1.08)
+SPRING_POP = (1.06, 1.22, 1.18, 1.09, 1.03, 1.01)
 THIN = 2  # an outline with fewer solid pixels than this around the letters does not hold after encoding, so the picture behind it is measured too
 Backing = Literal["box", "edge_band", "clean_shadow", "outline"]
+WordMotion = Literal["none", "pop", "spring_pop", "pill_sweep"]
 PRESETS = {
     "bold_pop": {"backing": "outline", "word_motion": "pop", "size": 0.085},
     "cinema_minimal": {"color": "#F5F5F0", "highlight_color": "#E6C97A", "backing": "edge_band", "size": 0.055},
@@ -59,12 +61,16 @@ PRESETS = {
     "handwritten_note": {"color": "#F5F7F2", "highlight_color": "#FFE066", "backing": "clean_shadow", "size": 0.07},
     "anime_outline": {"color": "#FFFFFF", "highlight_color": "#FFE03D", "backing": "outline", "word_motion": "pop", "size": 0.082},
     "ad_packshot": {"color": "#1F2421", "highlight_color": "#0F5C4D", "backing": "box", "size": 0.072},
+    "vox_highlight": {"color": "#FFFFFF", "highlight_color": "#FFE03D", "keyword_color": "#7DF9FF", "backing": "box", "word_motion": "pill_sweep", "size": 0.072},
+    "podcast_dual": {"color": "#F5F7FA", "highlight_color": "#FFD166", "backing": "edge_band", "word_motion": "spring_pop", "size": 0.074},
+    "noir_type": {"color": "#F4F1EA", "highlight_color": "#E8B949", "backing": "clean_shadow", "word_motion": "none", "size": 0.064},
+    "kinetic_bold": {"color": "#FFFFFF", "highlight_color": "#FFE03D", "keyword_color": "#FF9F43", "backing": "outline", "word_motion": "spring_pop", "size": 0.086},
 }
 _HEX_RE = re.compile(HEX)
 
 
 def preset(cls, d):
-    """Fields of a named caption style plus karaoke polarity safety. What stands next to the name wins."""
+    """Fields of a named caption style plus karaoke polarity safety and empty-field normalization. What stands next to the name wins."""
     if not isinstance(d, dict):
         return d
     out = dict(d)
@@ -72,21 +78,66 @@ def preset(cls, d):
         if name not in PRESETS:
             raise ValueError(f"unknown preset {name!r}, choose {', '.join(PRESETS)}")
         out = PRESETS[name] | out
+    if "speaker_colors" in out:
+        sc = out["speaker_colors"]
+        if sc is None or (isinstance(sc, dict) and len(sc) == 0):
+            out["speaker_colors"] = None
+        elif isinstance(sc, dict):
+            cleaned: dict[str, str] = {}
+            for spk, col in sc.items():
+                if not isinstance(spk, str) or not spk.strip():
+                    raise ValueError("speaker_colors keys must be non-empty speaker ids")
+                if not isinstance(col, str) or not _HEX_RE.match(col):
+                    raise ValueError(f"speaker_colors[{spk!r}] {col!r} is not a #RRGGBB hex color")
+                cleaned[spk.strip()] = col
+            out["speaker_colors"] = cleaned or None
+    if "keyword_color" in out:
+        kc = out["keyword_color"]
+        if kc is None or (isinstance(kc, str) and not kc.strip()):
+            out["keyword_color"] = None
+        elif isinstance(kc, str) and not _HEX_RE.match(kc):
+            raise ValueError(f"keyword_color {kc!r} is not a #RRGGBB hex color")
+    if "keywords" in out and isinstance(out["keywords"], (list, tuple, set)):
+        out["keywords"] = tuple(dict.fromkeys(k.strip() for k in out["keywords"] if isinstance(k, str) and k.strip()))
     is_karaoke = cls.__name__ == "Captions" or out.get("mode") == "karaoke"
     if not is_karaoke:
         return out
     has_color = "color" in out and isinstance(out["color"], str) and bool(_HEX_RE.match(out["color"]))
     has_hi = "highlight_color" in out and isinstance(out["highlight_color"], str) and bool(_HEX_RE.match(out["highlight_color"]))
+    eff_color = out["color"] if has_color else "#FFFFFF"
+    l_color = float(luminance(rgb(eff_color)))
+    dark_ink = l_color <= 0.18
     if has_color:
-        l_color = float(luminance(rgb(out["color"])))
         if not has_hi:
-            if l_color <= 0.18:
+            if dark_ink:
                 out["highlight_color"] = "#A61C3C"
         else:
             l_hi = float(luminance(rgb(out["highlight_color"])))
-            if (l_color <= 0.18) != (l_hi <= 0.18):
+            if dark_ink != (l_hi <= 0.18):
                 raise ValueError(
-                    f"color {out['color']} (L={l_color:.3f}) and highlight_color {out['highlight_color']} (L={l_hi:.3f}) "
+                    f"color {eff_color} (L={l_color:.3f}) and highlight_color {out['highlight_color']} (L={l_hi:.3f}) "
+                    "cross the 0.18 luminance polarity boundary and cannot share one backing"
+                )
+    elif has_hi:
+        l_hi = float(luminance(rgb(out["highlight_color"])))
+        if dark_ink != (l_hi <= 0.18):
+            raise ValueError(
+                f"color {eff_color} (L={l_color:.3f}) and highlight_color {out['highlight_color']} (L={l_hi:.3f}) "
+                "cross the 0.18 luminance polarity boundary and cannot share one backing"
+            )
+    if (kc := out.get("keyword_color")) is not None and isinstance(kc, str) and _HEX_RE.match(kc):
+        l_kc = float(luminance(rgb(kc)))
+        if dark_ink != (l_kc <= 0.18):
+            raise ValueError(
+                f"color {eff_color} (L={l_color:.3f}) and keyword_color {kc} (L={l_kc:.3f}) "
+                "cross the 0.18 luminance polarity boundary and cannot share one backing"
+            )
+    if isinstance(sc := out.get("speaker_colors"), dict):
+        for spk, col in sc.items():
+            l_spk = float(luminance(rgb(col)))
+            if dark_ink != (l_spk <= 0.18):
+                raise ValueError(
+                    f"color {eff_color} (L={l_color:.3f}) and speaker_colors[{spk!r}] {col} (L={l_spk:.3f}) "
                     "cross the 0.18 luminance polarity boundary and cannot share one backing"
                 )
     return out
@@ -99,7 +150,7 @@ class Cut(Quiet):
     source: Path
     trim: int = Field(default=0, ge=0)  # first source frame used
     sha256: str | None = Field(default=None, pattern=SHA256)
-    enter: Literal["cut", "punch", "dip"] = "cut"  # punch: settles from a 10% push-in. dip: rises from 45% exposure. Both use own frames only
+    enter: Literal["cut", "punch", "dip", "impact_shake", "whip_zoom", "spotlight_focus"] = "cut"  # all use own frames only
     transition: Transition | None = None  # instead of enter; see transitions.py
     camera: Literal["locked", "moving", "2d_plate"] = "moving"  # locked: tripod/slide; 2d_plate: 2D foreground over static painted plate
     cadence: Literal[1, 2, 3] = 1  # 1: on-ones, 2: anime on-twos, 3: on-threes
@@ -128,15 +179,21 @@ class Card(Quiet):
     size: float = Field(default=0.06, ge=0.03, le=0.2)  # share of the short side
     color: str = Field(default="#FFFFFF", pattern=HEX)
     backing: Backing = "box"
-    motion: Literal["none", "rise"] = "none"  # rise: moves up and fades in over the first motion_frames, then stands still
+    motion: Literal["none", "rise", "slam", "stagger"] = "none"  # entry motion over the first motion_frames, then stands still
     motion_frames: int = Field(default=8, ge=2, le=48)
     mode: Literal["text", "karaoke"] = "text"
     words: Path | None = None  # karaoke: words.json; the captions whose middle lies between first and last are shown
     highlight_color: str = Field(default="#FFC83D", pattern=HEX)  # karaoke: the word that is spoken; all others have color
-    word_motion: Literal["none", "pop"] = "none"  # karaoke: pop makes the word that is spoken larger for a moment
+    word_motion: WordMotion = "none"  # karaoke: pop/spring_pop enlarge spoken word; pill_sweep adds high-contrast backing pill
     second_line: str = ""  # karaoke: a second language under the captions. It stands still, because nobody timed its words
     layer: Literal["top", "behind_subject"] = "top"  # behind_subject: decorative display title behind foreground matte; karaoke is always top
-    NEW: ClassVar[frozenset[str]] = frozenset({"mode", "words", "highlight_color", "word_motion", "second_line", "layer"})
+    speaker_colors: dict[str, str] | None = None  # karaoke: optional speaker_id -> #RRGGBB map
+    keywords: tuple[str, ...] = ()                # karaoke: optional power words highlighted with keyword_color (or highlight_color)
+    keyword_color: str | None = Field(default=None, pattern=HEX)
+    NEW: ClassVar[frozenset[str]] = frozenset({
+        "mode", "words", "highlight_color", "word_motion", "second_line", "layer",
+        "speaker_colors", "keywords", "keyword_color",
+    })
 
     _preset = model_validator(mode="before")(preset)
 
@@ -149,14 +206,14 @@ class Card(Quiet):
                 raise ValueError("karaoke accessibility captions must stay on layer='top' and cannot use behind_subject")
         elif not self.text or self.words:
             raise ValueError("a card needs text; words is for mode karaoke")
-        elif self.word_motion != "none" or self.second_line:
-            raise ValueError("word_motion and second_line are for mode karaoke")
+        elif self.word_motion != "none" or self.second_line or self.speaker_colors is not None or self.keywords or self.keyword_color is not None:
+            raise ValueError("word_motion, second_line, speaker_colors, keywords and keyword_color are for mode karaoke")
         return self
 
     @property
     def settled(self) -> int:
         """First frame at full opacity. Contrast on the finished film is measured from here to the last frame."""
-        return self.first + (self.motion_frames if self.motion == "rise" else 0)
+        return self.first + (self.motion_frames if self.motion in ("rise", "slam", "stagger") else 0)
 
 
 class Chapter(Quiet):
@@ -363,7 +420,11 @@ class CardLayer:
     def __init__(self, card: Card, tl: Timeline, font_path: str | None = None, words: tuple[Word, ...] = ()):
         if (card.mode == "karaoke") != bool(words):
             raise ValueError("a karaoke card is drawn caption by caption, see captions()")
-        self.words, self.fps, self.pop = words, tl.fps, card.word_motion == "pop"
+        self.words, self.fps = words, tl.fps
+        self._pop_curve = POP if card.word_motion == "pop" else SPRING_POP if card.word_motion == "spring_pop" else ()
+        self.pop = bool(words) and bool(self._pop_curve)
+        self.pill_sweep = bool(words) and card.word_motion == "pill_sweep"
+        self._slotted = self.pop or self.pill_sweep
         shown = join(w.word for w in words) if words else card.text
         w, h, sa = tl.width, tl.height, tl.safe_area
         x0, x1 = round(sa.left * w), round((1 - sa.right) * w)
@@ -379,10 +440,15 @@ class CardLayer:
         def _measure(frac: float):
             sz = round(frac * min(w, h))
             fnt = load_font(shown + card.second_line, sz, font_path)
-            p_pad, l_h = round(sz * 0.4), round(sz * 1.6)
-            self._fonts = {s: load_font(shown, round(sz * s), font_path) for s in (1.0, *POP)} if self.pop else {1.0: fnt}
+            p_pad = round(sz * 0.4)
+            rim_est = max(1, min(sz // 7, max(1, p_pad // 2)))
+            near_est = max(1, sz // 20)
+            self._pill_pad_x = max(6, near_est + rim_est + 3, round(sz * 0.22)) if self.pill_sweep else 0
+            self._pill_pad_y = max(5, near_est + rim_est + 2, round(sz * 0.16)) if self.pill_sweep else 0
+            l_h = max(round(sz * 1.6), sz + 2 * self._pill_pad_y + 4) if self.pill_sweep else round(sz * 1.6)
+            self._fonts = {s: load_font(shown, round(sz * s), font_path) for s in (1.0, *self._pop_curve)} if self.pop else {1.0: fnt}
             if words:
-                rws, wd = self._slots(tokens, x1 - x0 - 2 * p_pad) if self.pop else (wrap_words(tokens, fnt, x1 - x0 - 2 * p_pad), 0)
+                rws, wd = self._slots(tokens, x1 - x0 - 2 * p_pad) if self._slotted else (wrap_words(tokens, fnt, x1 - x0 - 2 * p_pad), 0)
                 lns = ["".join(tokens[i] for i in row).strip() for row in rws]
             else:
                 rws, lns, wd = [], wrap(card.text, fnt, x1 - x0 - 2 * p_pad), 0
@@ -401,7 +467,48 @@ class CardLayer:
             raise ValueError(f"card {shown!r} does not fit the safe area")
         top = y0 if card.position == "top" else (y0 + y1 - tall) // 2 if card.position == "center" else y1 - tall
         self.card, self.shown, self.color = card, shown, np.array(rgb(card.color), np.float64)
-        self.colors = [self.color, *([np.array(rgb(card.highlight_color), np.float64)] if words else [])]
+        self._hi_rgb = np.array(rgb(card.highlight_color), np.float64)
+        self._hi_bgr = self._hi_rgb[::-1]
+        kw_flags = match_keywords(words, card.keywords) if words else ()
+        self._word_hex: list[str] = []
+        self.word_groups: list[str] = []
+        for k, wd_obj in enumerate(words):
+            if kw_flags[k]:
+                self._word_hex.append(card.keyword_color or card.highlight_color)
+                self.word_groups.append("keyword")
+            elif card.speaker_colors and wd_obj.speaker in card.speaker_colors:
+                self._word_hex.append(card.speaker_colors[wd_obj.speaker])
+                self.word_groups.append(f"speaker:{wd_obj.speaker}")
+            else:
+                self._word_hex.append(card.color)
+                self.word_groups.append("text")
+        self._custom_word_bgr: list[tuple[int, np.ndarray]] = [
+            (k, np.array(rgb(hx), np.float64)[::-1]) for k, hx in enumerate(self._word_hex) if hx != card.color
+        ]
+        # Distinct ink colors rendered on the regular card backing (solved to TARGET_CONTRAST)
+        seen_hex: list[str] = [card.color]
+        if words and not self.pill_sweep and card.highlight_color not in seen_hex:
+            seen_hex.append(card.highlight_color)
+        for hx in self._word_hex:
+            if hx not in seen_hex:
+                seen_hex.append(hx)
+        self.colors = [np.array(rgb(hx), np.float64) for hx in seen_hex]
+        # High-contrast pill fill & ink for word_motion="pill_sweep"
+        self.pill_fill_rgb = self._hi_rgb
+        self.pill_fill_bgr = self._hi_bgr
+        if self.pill_sweep:
+            l_pill = float(luminance(self.pill_fill_rgb))
+            dark_ink = np.array([17.0, 17.0, 17.0], np.float64)
+            light_ink = np.array([255.0, 255.0, 255.0], np.float64)
+            c_dark = float(contrast(float(luminance(dark_ink)), l_pill))
+            c_light = float(contrast(float(luminance(light_ink)), l_pill))
+            self.pill_ink = dark_ink if c_dark >= c_light else light_ink
+            self.pill_under = 0.0 if float(luminance(self.pill_ink)) > 0.18 else 255.0
+            self._pill_contrast = max(c_dark, c_light)
+        else:
+            self.pill_ink = self._hi_rgb
+            self.pill_under = 0.0
+            self._pill_contrast = np.inf
         self.spots: list[tuple[slice, slice]] = [(slice(0), slice(0))] * len(words)  # where each word stands
         self.under = 0.0 if luminance(self.color) > 0.18 else 255.0
         self.box = (x0, y0, x1, y1)
@@ -410,7 +517,8 @@ class CardLayer:
         back = np.zeros((h, w), np.float32)
         self.lines: list[tuple[int, int, int, int]] = []
         self.windows: list[int] = []  # about one character of each line
-        self._at: list[tuple[int, int]] = [(0, 0)] * len(words)  # pop: anchor of each word in whole pixels
+        self._at: list[tuple[int, int]] = [(0, 0)] * len(words)  # pop/pill_sweep: anchor of each word in whole pixels
+        self._pills: list[tuple[tuple[int, int, int, int], np.ndarray]] = []
         cx = (x0 + x1) / 2
 
         def line_box(l, t, r, b, window):
@@ -420,8 +528,11 @@ class CardLayer:
 
         for i, line in enumerate(lines):
             cy = top + pad // 2 + (i + 0.5) * lh
-            if self.pop:
+            if self._slotted:
                 line_box(*self._place(rows[i], x0 + x1, int(top) + pad // 2 + i * lh + lh // 2, lh), size)
+                if self.pill_sweep:
+                    for k in rows[i]:
+                        d.text(self._at[k], self._tokens[k], font=font, fill=255, anchor="mm")
                 continue
             d.text((cx, cy), line, font=font, fill=255, anchor="mm")
             line_box(*(round(v) for v in d.textbbox((cx, cy), line, font=font, anchor="mm")), size)
@@ -434,6 +545,16 @@ class CardLayer:
             cy = top + pad // 2 + len(lines) * lh + (i + 0.5) * round(small * 1.6)
             d.text((cx, cy), line, font=under, fill=255, anchor="mm")
             line_box(*(round(v) for v in d.textbbox((cx, cy), line, font=under, anchor="mm")), small)
+        if self.pill_sweep:
+            radius = max(3, min(self._pill_pad_x, self._pill_pad_y, round(size * 0.22)))
+            for k in range(len(words)):
+                ax, ay = self._at[k]
+                bl, bt, br, bb = self._extent(self._tokens[k], 1.0)
+                px0, py0 = max(0, ax + bl - self._pill_pad_x), max(0, ay + bt - self._pill_pad_y)
+                px1, py1 = min(w, ax + br + self._pill_pad_x), min(h, ay + bb + self._pill_pad_y)
+                pim = Image.new("L", (max(1, px1 - px0), max(1, py1 - py0)), 0)
+                ImageDraw.Draw(pim).rounded_rectangle((0, 0, pim.width - 1, pim.height - 1), radius=radius, fill=255)
+                self._pills.append(((px0, py0, px1, py1), np.asarray(pim, np.float32) / 255.0))
         self.rim = max(1, min(size // 7, max(1, pad // 2)))  # solid backing around the glyphs that is measured too
         self.near = max(1, size // 20)  # the blurred glyph edge belongs to neither text nor background
         self.stroke = max(2, round(size * 0.12))
@@ -451,41 +572,55 @@ class CardLayer:
         elif card.backing == "clean_shadow":
             most = letters.copy()  # of a pop card at every size, so the glow stands still
             for k in range(len(words) if self.pop else 0):
-                for s in set(POP):
+                for s in set(self._pop_curve):
                     self._paste(most, whole, k, s)
             wide_, soft = _grown(most, self.rim + 2), _grown(most, 2 * self.rim)
             self.backing = np.maximum(wide_, np.clip(cv2.GaussianBlur(soft, (0, 0), size * 0.3) * 1.15, 0, 1))
         else:
             self.backing = _outline(letters, self.stroke)
         self.zone = self._zone(letters)
-        self.shift = round(size * 0.6) if card.motion == "rise" else 0
+        self.shift = round(size * 0.6) if card.motion in ("rise", "stagger") else 0
+        slam_pad = round(size * 0.35) if card.motion == "slam" else 0
         ys, xs = np.nonzero((self.backing > 0.004) | (self.text > 0))
-        area = [ys.min(), min(h, ys.max() + 1 + self.shift), xs.min(), xs.max() + 1]
+        area = [
+            max(0, int(ys.min()) - slam_pad),
+            min(h, int(ys.max()) + 1 + self.shift + slam_pad),
+            max(0, int(xs.min()) - slam_pad),
+            min(w, int(xs.max()) + 1 + slam_pad),
+        ]
         self._tiles = [self._tile(k) for k in range(len(words))] if self.pop else []  # what changes while a word pops, at any size
         for y, x in self._tiles:
             area = [min(area[0], y.start), max(area[1], y.stop), min(area[2], x.start), max(area[3], x.stop)]
+        for (px0, py0, px1, py1), _ in self._pills:
+            area = [min(area[0], py0), max(area[1], py1), min(area[2], px0), max(area[3], px1)]
         self.crop = (slice(*area[:2]), slice(*area[2:]))
         self.alpha = 0.0
         self._still: tuple[np.ndarray, np.ndarray] | None = None
+        self._still_bg: tuple[np.ndarray, np.ndarray] | None = None
+        self._still_fg: tuple[np.ndarray, np.ndarray] | None = None
         self._lit: int | None = None  # the word that _still highlights
+        self._lit_fg: int | None = None
         self._popped: tuple[int, float] | None = None  # the word and size that the maps show now
         self._kept: tuple[np.ndarray, ...] = ()  # what they showed there before
         self._mixed: dict = {}  # pop: tiles of the current word, by size
 
-    # ---------- letters of a pop card ----------
+    # ---------- letters of a pop / pill_sweep card ----------
     def _extent(self, word: str, scale: float) -> tuple[int, int, int, int]:
         l, t, r, b = self._fonts[scale].getbbox(word, anchor="mm")
         return math.floor(l) - 1, math.floor(t) - 1, math.ceil(r) + 1, math.ceil(b) + 1
 
     def _slots(self, tokens: list[str], width: int) -> tuple[list[list[int]], int]:
-        """Lines of words, each with the room of its largest size, so a word that pops never touches its neighbours."""
+        """Lines of words, each with the room of its largest size or pill padding, so words never touch neighbours."""
         self._tokens = [t.strip() for t in tokens]
         self._sprites: dict[tuple[int, float], tuple[np.ndarray, int, int]] = {}
         font = self._fonts[1.0]
         self._room = []  # (left of the anchor, right of it, gap after the word)
         for t, token in zip(self._tokens, tokens):
             boxes, half = [self._extent(t, s) for s in self._fonts], math.ceil(font.getlength(t) / 2)
-            self._room.append((max(half, *(-b[0] for b in boxes)), max(half, *(b[2] for b in boxes)), round(font.getlength(" ")) if token[-1].isspace() else 0))
+            l_ext = max(half, *(-b[0] for b in boxes)) + self._pill_pad_x
+            r_ext = max(half, *(b[2] for b in boxes)) + self._pill_pad_x
+            gap = round(font.getlength(" ")) if token[-1].isspace() else (2 if self.pill_sweep else 0)
+            self._room.append((l_ext, r_ext, gap))
         rows, at, widest = [[]], 0, 0
         for i, (l, r, gap) in enumerate(self._room):
             if rows[-1] and at + l + r > width:
@@ -505,7 +640,22 @@ class CardLayer:
             self.spots[k] = (slice(max(cy - lh // 2, 0), cy + lh - lh // 2), slice(max(x, 0), x + l + r))
             x += l + r + gap
         boxes = [self._extent(self._tokens[k], s) for k in row for s in self._fonts]
-        return left, cy + min(b[1] for b in boxes), x - gap, cy + max(b[3] for b in boxes)
+        return left, cy + min(b[1] for b in boxes) - self._pill_pad_y, x - gap, cy + max(b[3] for b in boxes) + self._pill_pad_y
+
+    def pill_in(self, lit: int | None, area: tuple[slice, slice]) -> np.ndarray:
+        """0..1 rounded backing pill mask for word `lit` cropped to `area`."""
+        h_a = max(0, area[0].stop - area[0].start)
+        w_a = max(0, area[1].stop - area[1].start)
+        out = np.zeros((h_a, w_a), np.float32)
+        if not self.pill_sweep or lit is None or lit >= len(self._pills):
+            return out
+        (px0, py0, px1, py1), tile = self._pills[lit]
+        oy0, ox0 = area[0].start, area[1].start
+        a0, a1 = max(py0, oy0), min(py1, area[0].stop)
+        b0, b1 = max(px0, ox0), min(px1, area[1].stop)
+        if a0 < a1 and b0 < b1:
+            out[a0 - oy0:a1 - oy0, b0 - ox0:b1 - ox0] = tile[a0 - py0:a1 - py0, b0 - px0:b1 - px0]
+        return out
 
     def _sprite(self, k: int, scale: float) -> tuple[np.ndarray, int, int]:
         """The letters of a word, drawn at this very font size, and where its corner lies from the anchor."""
@@ -552,7 +702,7 @@ class CardLayer:
         if self.pop and lit is not None:
             begin = math.ceil(self.words[lit].start_s * self.fps - 0.5)  # the first frame for which spoken() names it
             step = max(0, (index - begin) * 24 // self.fps)
-            scale = POP[step] if step < len(POP) else 1.0
+            scale = self._pop_curve[step] if step < len(self._pop_curve) else 1.0
         now = (lit, scale) if scale != 1.0 else None
         if now != self._popped:
             if self._popped:
@@ -665,6 +815,8 @@ class CardLayer:
                     low = min(low, *(float(contrast(t, ground)) for t in texts))
         if not seen:
             return None if alpha_fg is not None else 0.0
+        if self.pill_sweep:
+            low = min(low, self._pill_contrast)
         return low
 
     def solve(self, frames) -> float:
@@ -680,7 +832,7 @@ class CardLayer:
                     also = f" and highlight {self.card.highlight_color}" if self.words else ""
                     raise ValueError(f"card {self.shown!r} cannot reach contrast {TARGET_CONTRAST} with color {self.card.color}{also}"
                                      + ("; the outline is too thin to stand alone, use a larger size or another backing" if self.card.backing == "outline" and self.thin else ""))
-        self.alpha, self._still = step * 0.05, None
+        self.alpha, self._still, self._still_bg, self._still_fg = step * 0.05, None, None, None
         self._mixed.clear()
         return min(self.worst(f, self.alpha, i) for i, f in enumerate(again(), self.card.first))
 
@@ -693,7 +845,8 @@ class CardLayer:
             self._still = self._still or self._mix(1.0, self.crop, lit)
             now = self._still
         else:
-            now = self._mix(1 - (1 - (index - self.card.first + 1) / (self.card.motion_frames + 1)) ** 3, self.crop, lit)
+            u = (index - self.card.first + 1) / (self.card.motion_frames + 1)
+            now = self._mix(1 - (1 - u) ** 3, self.crop, lit, progress=u)
         fg_src = (orig_fg if orig_fg is not None else frame)[self.crop]
         bg_card = _over(frame[self.crop], now)
         fg = np.clip(alpha_fg[self.crop], 0.0, 1.0)[..., None]
@@ -710,7 +863,8 @@ class CardLayer:
             self._still = self._still or self._mix(1.0, self.crop, lit)
             now = self._still
         else:
-            now = self._mix(1 - (1 - (index - self.card.first + 1) / (self.card.motion_frames + 1)) ** 3, self.crop, lit)
+            u = (index - self.card.first + 1) / (self.card.motion_frames + 1)
+            now = self._mix(1 - (1 - u) ** 3, self.crop, lit, progress=u)
         frame[self.crop] = _over(frame[self.crop], now)
 
     def _draw_pop(self, frame: np.ndarray, index: int | None) -> None:
@@ -731,20 +885,159 @@ class CardLayer:
         if m.lit is not None:
             frame[tile] = word
 
-    def _mix(self, ease: float, area: tuple[slice, slice], lit: int | None) -> tuple[np.ndarray, np.ndarray]:
-        """Backing and text of an area as one picture * keep + add. ease: 0 before the entry motion, 1 when settled."""
+    def _entry_state(self, ease: float, area: tuple[slice, slice], *, progress: float | None = None) -> tuple[np.ndarray, float]:
+        """Compute animated text coverage and backing ease inside `area` for entry motion."""
         t = self.text[area]
+        back_ease = ease
         if ease < 1:
-            down = round(self.shift * (1 - ease))
-            t = np.pad(t, ((down, 0), (0, 0)))[:len(t)] * ease
-        a = (self.backing[area] * self.alpha * ease)[..., None]
-        t = t[..., None]
-        keep = np.repeat((1 - a) * (1 - t), 3, axis=2).astype(np.float32)
+            u = ease if progress is None else progress
+            if self.card.motion == "slam":
+                scale = 1.0 + 0.35 * ((1.0 - u) ** 2) - 0.04 * math.sin(math.pi * u) * (1.0 - u)
+                back_ease = min(1.0, u * 2.0)
+                th, tw = t.shape[:2]
+                mat = cv2.getRotationMatrix2D((tw / 2.0, th / 2.0), 0.0, scale)
+                t = cv2.warpAffine(t, mat, (tw, th), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0) * back_ease
+            elif self.card.motion == "stagger":
+                out_t = np.zeros_like(t)
+                oy0, ox0 = area[0].start, area[1].start
+                if len(self.lines) > 1:
+                    n_parts = len(self.lines)
+                    for li, (lx0, ly0, lx1, ly1) in enumerate(self.lines):
+                        t0 = (li / n_parts) * 0.5
+                        lu = min(1.0, max(0.0, (u - t0) / 0.5))
+                        if lu <= 0.0:
+                            continue
+                        le = 1.0 - (1.0 - lu) ** 3
+                        sy0, sy1 = max(0, ly0 - oy0), min(t.shape[0], ly1 - oy0)
+                        sx0, sx1 = max(0, lx0 - ox0), min(t.shape[1], lx1 - ox0)
+                        if sy0 < sy1 and sx0 < sx1:
+                            down = round(self.shift * (1.0 - le))
+                            dst0 = min(t.shape[0], sy0 + down)
+                            dst1 = min(t.shape[0], sy1 + down)
+                            take = dst1 - dst0
+                            if take > 0:
+                                np.maximum(out_t[dst0:dst1, sx0:sx1], t[sy0:sy0 + take, sx0:sx1] * le, out=out_t[dst0:dst1, sx0:sx1])
+                else:
+                    lx0, ly0, lx1, ly1 = self.lines[0]
+                    sx0, sx1 = max(0, lx0 - ox0), min(t.shape[1], lx1 - ox0)
+                    sy0, sy1 = max(0, ly0 - oy0), min(t.shape[0], ly1 - oy0)
+                    n_chunks = 3
+                    span_w = max(1, sx1 - sx0)
+                    for ci in range(n_chunks):
+                        t0 = (ci / n_chunks) * 0.45
+                        lu = min(1.0, max(0.0, (u - t0) / 0.55))
+                        if lu <= 0.0:
+                            continue
+                        le = 1.0 - (1.0 - lu) ** 3
+                        cx0 = sx0 + (ci * span_w) // n_chunks
+                        cx1 = sx0 + ((ci + 1) * span_w) // n_chunks
+                        if cx0 < cx1 and sy0 < sy1:
+                            down = round(self.shift * (1.0 - le))
+                            dst0 = min(t.shape[0], sy0 + down)
+                            dst1 = min(t.shape[0], sy1 + down)
+                            take = dst1 - dst0
+                            if take > 0:
+                                np.maximum(out_t[dst0:dst1, cx0:cx1], t[sy0:sy0 + take, cx0:cx1] * le, out=out_t[dst0:dst1, cx0:cx1])
+                t = out_t
+            else:
+                down = round(self.shift * (1 - ease))
+                t = np.pad(t, ((down, 0), (0, 0)))[:len(t)] * ease
+        return t, back_ease
+
+    def _ink_map(self, area: tuple[slice, slice], shape_hw: tuple[int, int], lit: int | None) -> np.ndarray:
+        """Per-pixel BGR ink array for `area` with speaker/keyword/spoken word colors."""
         ink = self.color[::-1]
-        if lit is not None:
-            ink = np.broadcast_to(ink, (*t.shape[:2], 3)).copy()
-            y, x = (slice(max(s.start - o.start, 0), max(s.stop - o.start, 0)) for s, o in zip(self.spots[lit], area))
-            ink[y, x] = self.colors[1][::-1]
+        if self._custom_word_bgr or lit is not None:
+            ink = np.broadcast_to(ink, (*shape_hw, 3)).copy()
+            for k, bgr in self._custom_word_bgr:
+                y, x = (slice(max(s.start - o.start, 0), max(s.stop - o.start, 0)) for s, o in zip(self.spots[k], area))
+                if y.start < y.stop and x.start < x.stop:
+                    ink[y, x] = bgr
+            if lit is not None:
+                y, x = (slice(max(s.start - o.start, 0), max(s.stop - o.start, 0)) for s, o in zip(self.spots[lit], area))
+                if y.start < y.stop and x.start < x.stop:
+                    ink[y, x] = self.pill_ink[::-1] if self.pill_sweep else self._hi_bgr
+        return ink
+
+    def draw_backing(self, frame: np.ndarray, index: int | None = None, *, protect: np.ndarray | None = None) -> None:
+        """Composite only the card backing (used in multi-card frames so no backing dims another card's glyphs)."""
+        self.mask_at(index)
+        settled = index is None or index >= self.card.settled
+        if settled and protect is None and not (self.pop and self.card.backing == "outline"):
+            if self._still_bg is None:
+                a = (self.backing[self.crop] * self.alpha)[..., None]
+                self._still_bg = (
+                    np.repeat(1.0 - a, 3, axis=2).astype(np.float32),
+                    np.repeat(self.under * a, 3, axis=2).astype(np.float32),
+                )
+            frame[self.crop] = _over(frame[self.crop], self._still_bg)
+            return
+        if settled:
+            back_ease = 1.0
+        else:
+            u = (index - self.card.first + 1) / (self.card.motion_frames + 1)
+            back_ease = min(1.0, u * 2.0) if self.card.motion == "slam" else 1.0 - (1.0 - u) ** 3
+        a_2d = self.backing[self.crop] * self.alpha * back_ease
+        if protect is not None:
+            a_2d = a_2d * (1.0 - protect)
+        a = a_2d[..., None]
+        keep = np.repeat(1.0 - a, 3, axis=2).astype(np.float32)
+        add = np.repeat(self.under * a, 3, axis=2).astype(np.float32)
+        frame[self.crop] = _over(frame[self.crop], (keep, add))
+
+    def draw_foreground(self, frame: np.ndarray, index: int | None = None) -> None:
+        """Composite only the card's pill (if pill_sweep) and text glyphs over already-composited backings."""
+        m = self.mask_at(index)
+        lit = m.lit
+        settled = index is None or index >= self.card.settled
+        if settled and not self.pop:
+            if lit != self._lit_fg:
+                self._lit_fg, self._still_fg = lit, None
+            if self._still_fg is None:
+                t = self.text[self.crop]
+                ink = self._ink_map(self.crop, t.shape[:2], lit)
+                t3 = t[..., None]
+                if self.pill_sweep and lit is not None:
+                    p = self.pill_in(lit, self.crop)[..., None]
+                    self._still_fg = (
+                        np.repeat((1.0 - p) * (1.0 - t3), 3, axis=2).astype(np.float32),
+                        (self.pill_fill_bgr * p * (1.0 - t3) + ink * t3).astype(np.float32),
+                    )
+                else:
+                    self._still_fg = (
+                        np.repeat(1.0 - t3, 3, axis=2).astype(np.float32),
+                        (ink * t3).astype(np.float32),
+                    )
+            frame[self.crop] = _over(frame[self.crop], self._still_fg)
+            return
+        if settled:
+            t, back_ease = self.text[self.crop], 1.0
+        else:
+            u = (index - self.card.first + 1) / (self.card.motion_frames + 1)
+            t, back_ease = self._entry_state(1.0 - (1.0 - u) ** 3, self.crop, progress=u)
+        ink = self._ink_map(self.crop, t.shape[:2], lit)
+        t3 = t[..., None]
+        if self.pill_sweep and lit is not None:
+            p = (self.pill_in(lit, self.crop) * back_ease)[..., None]
+            keep = np.repeat((1.0 - p) * (1.0 - t3), 3, axis=2).astype(np.float32)
+            add = (self.pill_fill_bgr * p * (1.0 - t3) + ink * t3).astype(np.float32)
+        else:
+            keep = np.repeat(1.0 - t3, 3, axis=2).astype(np.float32)
+            add = (ink * t3).astype(np.float32)
+        frame[self.crop] = _over(frame[self.crop], (keep, add))
+
+    def _mix(self, ease: float, area: tuple[slice, slice], lit: int | None, *, progress: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Backing and text of an area as one picture * keep + add. ease: 0 before the entry motion, 1 when settled."""
+        t, back_ease = self._entry_state(ease, area, progress=progress)
+        a = (self.backing[area] * self.alpha * back_ease)[..., None]
+        ink = self._ink_map(area, t.shape[:2], lit)
+        t = t[..., None]
+        if self.pill_sweep and lit is not None:
+            p = (self.pill_in(lit, area) * back_ease)[..., None]
+            keep = np.repeat((1 - a) * (1 - p) * (1 - t), 3, axis=2).astype(np.float32)
+            add = ((self.under * a * (1 - p) + self.pill_fill_bgr * p) * (1 - t) + ink * t).astype(np.float32)
+            return keep, add
+        keep = np.repeat((1 - a) * (1 - t), 3, axis=2).astype(np.float32)
         return keep, (self.under * a * (1 - t) + ink * t).astype(np.float32)
 
 
@@ -762,15 +1055,64 @@ def _outline(letters: np.ndarray, r: int) -> np.ndarray:
     return np.maximum(_grown(letters, r - 1), cv2.dilate(letters, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1,) * 2)).astype(np.float32) / 255)
 
 
+def _enter_matrix(kind: str, n: int, w: int, h: int) -> np.ndarray | None:
+    """Spatial affine warp matrix for Cut.enter on frame n, or None when identity."""
+    if kind == "punch":
+        left = max(0.0, 1 - n / 7) ** 2
+        return cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1 + 0.1 * left) if left else None
+    if kind == "impact_shake":
+        decay = max(0.0, 1 - n / 7) ** 1.8
+        if not decay:
+            return None
+        mat = cv2.getRotationMatrix2D((w / 2, h / 2), math.sin(n * 2.1) * 1.2 * decay, 1.0 + 0.04 * decay)
+        mat[0, 2] += math.sin(n * 2.4) * (w * 0.018) * decay
+        mat[1, 2] += math.cos(n * 3.1) * (h * 0.014) * decay
+        return mat
+    if kind == "whip_zoom":
+        left = max(0.0, 1 - n / 7) ** 2
+        if not left:
+            return None
+        mat = cv2.getRotationMatrix2D((w / 2, h / 2), 0.0, 1.0 + 0.24 * left)
+        mat[0, 2] += (w * 0.06) * left
+        return mat
+    if kind == "spotlight_focus":
+        left = max(0.0, 1 - n / 9) ** 2
+        return cv2.getRotationMatrix2D((w / 2, h / 2), 0.0, 1.0 + 0.06 * left) if left else None
+    return None
+
+
 def _enter(frame: np.ndarray, kind: str, n: int) -> np.ndarray:
     """Transition for frame n of a shot. It changes the shot's own frames only, so frame conservation still holds."""
-    left = max(0.0, 1 - n / 7) ** 2
-    if kind == "cut" or not left:
+    if kind == "cut":
         return frame
     if kind == "dip":
-        return np.rint(frame * (1 - 0.55 * left)).astype(np.uint8)
+        left = max(0.0, 1 - n / 7) ** 2
+        return np.rint(frame * (1 - 0.55 * left)).astype(np.uint8) if left else frame
     h, w = frame.shape[:2]
-    return cv2.warpAffine(frame, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1 + 0.1 * left), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    mat = _enter_matrix(kind, n, w, h)
+    if mat is None:
+        return frame
+    warped = cv2.warpAffine(frame, mat, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    if kind == "whip_zoom" and n < 4:
+        left = max(0.0, 1 - n / 7) ** 2
+        k = 5 if n < 2 else 3
+        kernel = np.ones((1, k), np.float32) / float(k)
+        blurred = cv2.filter2D(warped, -1, kernel, borderType=cv2.BORDER_REFLECT)
+        mix = float(min(0.65, 0.75 * left))
+        return np.rint(warped.astype(np.float32) * (1.0 - mix) + blurred.astype(np.float32) * mix).astype(np.uint8)
+    if kind == "spotlight_focus":
+        left = max(0.0, 1 - n / 9) ** 2
+        yy = np.linspace(-1.0, 1.0, h, dtype=np.float32)[:, None]
+        xx = np.linspace(-1.0, 1.0, w, dtype=np.float32)[None, :]
+        edge = np.clip((xx * xx + yy * yy - 0.25) / 1.25, 0.0, 1.0)
+        sigma = max(0.6, 2.5 * left)
+        soft = cv2.GaussianBlur(warped, (0, 0), sigma)
+        blend = (edge * min(0.75, 0.85 * left))[..., None]
+        # Keep peripheral darkening <= 3% so linear luma delta stays < 0.072 (< 0.08 flash_gate lock)
+        gain = (1.0 - 0.03 * edge * left)[..., None]
+        focused = warped.astype(np.float32) * (1.0 - blend) + soft.astype(np.float32) * blend
+        return np.rint(np.clip(focused * gain, 0.0, 255.0)).astype(np.uint8)
+    return warped
 
 
 def _joined(tl: Timeline, first: int, last: int):
@@ -832,10 +1174,8 @@ def _matte_frames(tl: Timeline, first: int = 0, last: int | None = None):
                     m = cross_matte(before, g, t, at, video_frame=vf)
                 else:
                     m = own_matte(g, t, at)
-            elif c.enter == "punch" and at < 7:
-                left = max(0.0, 1 - at / 7) ** 2
-                h, w = g.shape[:2]
-                m = cv2.warpAffine(g, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1 + 0.1 * left), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+            elif (emat := _enter_matrix(c.enter, at, g.shape[1], g.shape[0])) is not None:
+                m = cv2.warpAffine(g, emat, (g.shape[1], g.shape[0]), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
             else:
                 m = g
             yield a + n, (m.astype(np.float32) / 255.0)
@@ -1111,6 +1451,34 @@ def assemble(tl: Timeline, out, font: str | None = None, *, encoder: str = hardw
     return {"frames": tl.total_frames, "cards": report, "sha256": sha256_file(out), "encoder_used": codec.name, "fallback_reason": why}
 
 
+def _draw_stack(frame: np.ndarray, active_layers: list[CardLayer], index: int) -> None:
+    """Draw one or more co-active CardLayers cleanly: all backings first (edge_band lowest), then all pills & glyphs on top."""
+    if len(active_layers) == 1:
+        active_layers[0].draw(frame, index)
+        return
+    h, w = frame.shape[:2]
+    for lr in sorted(active_layers, key=lambda x: 0 if x.card.backing == "edge_band" else 1):
+        protect: np.ndarray | None = None
+        if lr.card.backing == "edge_band":
+            opp = [other for other in active_layers if other is not lr and other.under != lr.under]
+            if opp:
+                oy0, oy1 = lr.crop[0].start, lr.crop[0].stop
+                ox0, ox1 = lr.crop[1].start, lr.crop[1].stop
+                mask = np.zeros((oy1 - oy0, ox1 - ox0), np.float32)
+                for other in opp:
+                    pad_r = other.rim + 2
+                    for lx0, ly0, lx1, ly1 in other.lines:
+                        a0, a1 = max(0, ly0 - pad_r - oy0), min(mask.shape[0], ly1 + pad_r - oy0)
+                        b0, b1 = max(0, lx0 - pad_r - ox0), min(mask.shape[1], lx1 + pad_r - ox0)
+                        if a0 < a1 and b0 < b1:
+                            mask[a0:a1, b0:b1] = 1.0
+                if mask.any():
+                    protect = np.clip(cv2.GaussianBlur(mask, (0, 0), max(2.0, min(w, h) * 0.01)), 0.0, 1.0)
+        lr.draw_backing(frame, index, protect=protect)
+    for lr in active_layers:
+        lr.draw_foreground(frame, index)
+
+
 def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
     layers: dict[int, CardLayer] = {}  # only those on screen: every layer holds maps of the whole picture
     out = Path(out)
@@ -1150,12 +1518,11 @@ def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
                         # (avoids double-blending translucent foreground pixels when two behind_subject crops overlap)
                         base_graded = f.copy()
                         bg_layer = f.copy()
-                        for k in behind_ks:
-                            layers[k].draw(bg_layer, i)
+                        _draw_stack(bg_layer, [layers[k] for k in behind_ks], i)
                         fg = np.clip(mf, 0.0, 1.0)[..., None]
                         f = np.rint(fg * base_graded.astype(np.float32) + (1.0 - fg) * bg_layer.astype(np.float32)).astype(np.uint8)
-                    for k in top_ks:
-                        layers[k].draw(f, i)
+                    if top_ks:
+                        _draw_stack(f, [layers[k] for k in top_ks], i)
                 enc.write(f.tobytes())
         try:
             got = probe(part)["frames"]

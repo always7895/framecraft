@@ -112,6 +112,28 @@ class AutocutArgs(Strict):
     layout: Literal["single", "auto", "split"] = "auto"
 
 
+class CreateArgs(Strict):
+    project: str = Field(pattern=SAFE_ID)
+    topic: str | None = Field(default=None, min_length=1, max_length=500)
+    script: str | None = Field(default=None, min_length=1, max_length=20000)
+    title: str = Field(default="", max_length=120)
+    style: str = "vox_documentary"
+    aspect: Literal["9:16", "16:9", "1:1"] = "9:16"
+    pacing: Literal["steady", "accelerating", "wave_pulse"] = "accelerating"
+    voice: str = Field(default="", max_length=80)
+    seconds: float = Field(default=24.0, ge=8.0, le=180.0)
+    run: bool = False
+    draft: bool = False
+
+    @model_validator(mode="after")
+    def _check(self):
+        from reelforge.styles import get_style
+        if bool(self.topic) == bool(self.script):
+            raise ValueError("give either topic or script, not both")
+        get_style(self.style)
+        return self
+
+
 class Job:
     def __init__(self, number: int, project: str, action: str, command: list[str]):
         self.number, self.project, self.action, self.command = number, project, action, command
@@ -444,6 +466,69 @@ class Studio:
         res = viral_benchmark.evaluate_alignment(film, tl_path, track=a.track, words_path=words_path)
         return finite(res)
 
+    def styles(self) -> list[dict[str, Any]]:
+        """Return all declarative StylePacks with runtime availability."""
+        from reelforge.styles import list_styles
+        return [pack.to_dict() for pack in list_styles()]
+
+    def create(self, a: CreateArgs) -> dict[str, Any]:
+        """Create a sandboxed project brief from topic or script and optionally queue an offline CPU run (always HOLD)."""
+        from reelforge.audio.tts import PROVIDERS
+        from reelforge.crew.ideation import ideate as run_ideate
+        from reelforge.pipeline.autopilot import Brief
+        from reelforge.planner.script2video import script_to_brief
+        from reelforge.planner.taste import TasteProfile
+
+        folder = self.work.path(a.project)
+        if (folder / "brief.json").exists():
+            raise Refused(HTTPStatus.CONFLICT, f"project {a.project} already exists")
+        voice_prov = ""
+        taste_obj: TasteProfile | None = None
+        if v := a.voice.strip():
+            known_provs = {"auto", "prerecorded", "breezy", "kokoro-fastapi", "f5", *PROVIDERS}
+            if v.lower() in known_provs:
+                voice_prov = v.lower()
+            else:
+                voice_prov = "auto"
+                taste_obj = TasteProfile(voice_id=v)
+        if a.script is not None:
+            brief = script_to_brief(
+                a.script,
+                title=a.title,
+                style=a.style,
+                aspect=a.aspect,
+                pacing=a.pacing,
+                taste=taste_obj,
+                voice_provider=voice_prov,
+                allow_path_str=False,
+            )
+        else:
+            assert a.topic is not None
+            pack = run_ideate(a.topic, style=a.style, aspect=a.aspect, seconds=a.seconds, voice_provider=voice_prov, taste=taste_obj)
+            brief = Brief.model_validate(pack["brief"])
+        dumped = brief.model_dump(mode="json")
+        self.work._inside(brief.model_dump())
+        folder.mkdir(parents=True, exist_ok=True)
+        brief_path = folder / "brief.json"
+        atomic_write_json(brief_path, dumped)
+        job_row = None
+        if a.run:
+            python = [sys.executable, "-P", "-m", "reelforge"]
+            cmd = [
+                *python, "autopilot", str(self.work.file(f"{a.project}/brief.json")), "--out", str(folder),
+                *(["--ab"] if len(brief.hooks) == 2 else []),
+                *(["--draft"] if a.draft else []),
+            ]
+            job_row = self.runner.add(a.project, "draft" if a.draft else "film", cmd)
+        return {
+            "status": "HOLD",
+            "project": a.project,
+            "style": brief.style,
+            "aspect": a.aspect,
+            "brief_path": f"{a.project}/brief.json",
+            "job": job_row,
+        }
+
 
 ACTIONS: dict[str, tuple[type[Strict], Callable[[Studio, Any], dict]]] = {
     "/api/save": (SaveArgs, Studio.save), "/api/run": (RunArgs, Studio.run), "/api/cancel": (CancelArgs, Studio.cancel)}
@@ -451,6 +536,7 @@ STUDIO_ACTIONS: dict[str, tuple[type[Strict], Callable[[Studio, Any], dict]]] = 
     "/api/reroll-shot": (RerollShotArgs, Studio.reroll_shot),
     "/api/benchmark": (BenchmarkArgs, Studio.benchmark),
     "/api/autocut": (AutocutArgs, Studio.autocut),
+    "/api/create": (CreateArgs, Studio.create),
 }
 
 
@@ -537,7 +623,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/media":  # a video element sends no headers of ours, so these addresses carry a token of their own that can only read
             self.need(q.get("token"), studio.media_token)
             return self.stream(*studio.file(q.get("project", ""), q.get("file", "")))
-        if u.path not in ("/api/projects", "/api/project", "/api/jobs", "/api/benchmark", "/api/vram", "/api/workflows"):
+        if u.path not in ("/api/projects", "/api/project", "/api/jobs", "/api/benchmark", "/api/vram", "/api/workflows", "/api/styles"):
             raise Refused(HTTPStatus.NOT_FOUND, "no such address")
         self.need(self.headers.get("X-ReelForge-Token") or self.headers.get("X-FrameCraft-Token"), studio.token)
         if u.path == "/api/projects":
@@ -546,6 +632,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer({"jobs": studio.runner.rows()})
         elif u.path == "/api/vram":
             self.answer(studio.vram_status())
+        elif u.path == "/api/styles":
+            self.answer({"styles": studio.styles()})
         elif u.path == "/api/workflows":
             self.answer({"workflows": studio.workflows(q.get("name", ""))})
         elif u.path == "/api/benchmark":

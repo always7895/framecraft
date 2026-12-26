@@ -61,6 +61,7 @@ class ComfyParams(Strict):
     steps: int | None = Field(default=None, ge=2, le=200)
     cfg: float | None = Field(default=None, ge=0, le=30)
     files: dict[str, str] = {}
+    camera_prompt: str = ""
 
     @field_validator("engine")
     @classmethod
@@ -113,10 +114,22 @@ def n(cls: str, **inputs) -> dict:
     return {"class_type": cls, "inputs": inputs}
 
 
+def _positive_prompt(job: JobSpec, p: ComfyParams) -> str:
+    """Append optional camera_prompt cleanly; when absent/blank, return job.prompt bit-identically."""
+    cam = p.camera_prompt.strip()
+    if not cam:
+        return job.prompt
+    base = job.prompt.rstrip()
+    if not base:
+        return cam
+    sep = " " if base.endswith((",", ".", ";")) else ", "
+    return f"{base}{sep}{cam}"
+
+
 def _flux(job: JobSpec, p: ComfyParams) -> dict:
     return {
         "ckpt": n("CheckpointLoaderSimple", ckpt_name=IMAGE_MODELS[0]["path"]),
-        "pos": n("CLIPTextEncode", clip=["ckpt", 1], text=job.prompt),
+        "pos": n("CLIPTextEncode", clip=["ckpt", 1], text=_positive_prompt(job, p)),
         "neg": n("CLIPTextEncode", clip=["ckpt", 1], text=""),
         "latent": n("EmptySD3LatentImage", width=job.width, height=job.height, batch_size=1),
         "sample": n("KSampler", model=["ckpt", 0], positive=["pos", 0], negative=["neg", 0], latent_image=["latent", 0], seed=job.seed,
@@ -137,7 +150,7 @@ def _wan(job: JobSpec, p: ComfyParams) -> dict:
         "vae": n("VAELoader", vae_name=files[3]),
         "high_s": n("ModelSamplingSD3", model=["high", 0], shift=shift),
         "low_s": n("ModelSamplingSD3", model=["low", 0], shift=shift),
-        "pos": n("CLIPTextEncode", clip=["clip", 0], text=job.prompt),
+        "pos": n("CLIPTextEncode", clip=["clip", 0], text=_positive_prompt(job, p)),
         "neg": n("CLIPTextEncode", clip=["clip", 0], text=job.negative_prompt),
         "start": n("LoadImage", image=input_name(job, "start")),
         "flf": n("WanFirstLastFrameToVideo", positive=["pos", 0], negative=["neg", 0], vae=["vae", 0], width=job.width, height=job.height,
@@ -163,7 +176,7 @@ def _ltx(job: JobSpec, p: ComfyParams) -> dict:
     g = {
         "ckpt": n("CheckpointLoaderSimple", ckpt_name="ltx-video-2b-v0.9.5.safetensors"),
         "clip": n("CLIPLoader", clip_name="t5xxl_fp16.safetensors", type="ltxv"),
-        "pos": n("CLIPTextEncode", clip=["clip", 0], text=job.prompt),
+        "pos": n("CLIPTextEncode", clip=["clip", 0], text=_positive_prompt(job, p)),
         "neg": n("CLIPTextEncode", clip=["clip", 0], text=job.negative_prompt),
         "latent": n("EmptyLTXVLatentVideo", width=job.width, height=job.height, length=job.num_frames, batch_size=1),
         "start": n("LoadImage", image=input_name(job, "start")),
@@ -195,7 +208,7 @@ def _cogvideox(job: JobSpec, p: ComfyParams) -> dict:
     g = {
         "model": n("DownloadAndLoadCogVideoModel", model=model, precision="bf16"),
         "clip": n("CLIPLoader", clip_name="t5xxl_fp16.safetensors", type="sd3"),
-        "pos": n("CogVideoTextEncode", clip=["clip", 0], prompt=job.prompt),
+        "pos": n("CogVideoTextEncode", clip=["clip", 0], prompt=_positive_prompt(job, p)),
         "neg": n("CogVideoTextEncode", clip=["clip", 0], prompt=job.negative_prompt),
         "start": n("LoadImage", image=input_name(job, "start")),
         "start_s": scale("start"),

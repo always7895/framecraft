@@ -1,4 +1,4 @@
-"""Declarative visual & audio StylePack registry (7+1 styles + 4 track aliases) and aspect-aware safe areas.
+"""Declarative visual & audio StylePack registry (12 styles + 4 track aliases) and aspect-aware safe areas.
 
   reelforge styles [--json] [--style NAME]
 
@@ -226,18 +226,128 @@ STYLE_PACKS: dict[str, StylePack] = {
         suite="general_creative",
         gpu_upgrade_note="Provide illustrated plates via start/refs for 2.5D depth parallax on CPU, or connect cloud I2V for animated storybook scenes.",
     ),
+    "vox_documentary": StylePack(
+        id="vox_documentary",
+        title="Vox Documentary",
+        title_zh="Vox 紀實解說",
+        honesty_tier="native_cpu",
+        lut="warm_film",
+        grain=0.4,
+        letterbox="none",
+        caption_preset="cinema_minimal",
+        audio_mood="airy_acoustic",
+        default_sfx="ui_pop",
+        default_engine="canvas2d",
+        canvas2d_mode="flat_infographic",
+        canvas2d_params={"mode": "flat_infographic", "variant": "vox_documentary"},
+        camera="moving",
+        cadence=1,
+        prompt_style_prefix="Editorial documentary collage, warm archival paper grid, animated highlighter sweep, clean data evidence cards",
+        transitions=("luma_wipe", "slide_cover", "dissolve"),
+        suite="documentary",
+        gpu_upgrade_note="Native deterministic CPU editorial documentary motion graphics via canvas2d; optionally mix archival stills via start/refs.",
+        ai_upgrade="never",
+    ),
+    "noir_mystery": StylePack(
+        id="noir_mystery",
+        title="Noir Mystery",
+        title_zh="黑金懸疑",
+        honesty_tier="native_cpu",
+        lut="bleach_bypass",
+        grain=0.9,
+        letterbox="none",
+        caption_preset="cinema_minimal",
+        audio_mood="epic_brass_pad",
+        default_sfx="cinematic_riser",
+        default_engine="canvas2d",
+        canvas2d_mode="flat_infographic",
+        canvas2d_params={"mode": "flat_infographic", "variant": "noir_mystery"},
+        camera="moving",
+        cadence=1,
+        prompt_style_prefix="High-contrast neo-noir investigative frame, directional warm spotlight vignette, evidence pinboard with crimson string",
+        transitions=("luma_wipe", "dissolve", "slide_cover"),
+        suite="short_drama",
+        gpu_upgrade_note="Native CPU neo-noir evidence board and spotlight graphics via canvas2d; connect cloud ComfyUI for live-action noir plates.",
+    ),
+    "podcast_split": StylePack(
+        id="podcast_split",
+        title="Podcast Split-Screen",
+        title_zh="雙人播客分屏",
+        honesty_tier="native_cpu",
+        lut="commercial_clean",
+        grain=0.2,
+        letterbox="none",
+        caption_preset="bold_pop",
+        audio_mood="neutral",
+        default_sfx="ui_pop",
+        default_engine="canvas2d",
+        canvas2d_mode="flat_infographic",
+        canvas2d_params={"mode": "flat_infographic", "variant": "podcast_split"},
+        camera="moving",
+        cadence=1,
+        prompt_style_prefix="Dual-host podcast studio split frame, acoustic panel backdrop, reactive audio waveform bars, crisp speaker badges",
+        transitions=("slide", "slide_cover", "dissolve"),
+        suite="general_creative",
+        gpu_upgrade_note="Native deterministic CPU dual-speaker split frame with audio-reactive waveforms; supply host clips via source/refs for real footage.",
+        ai_upgrade="never",
+    ),
+    "kinetic_editorial": StylePack(
+        id="kinetic_editorial",
+        title="Kinetic Editorial",
+        title_zh="極致動感排版",
+        honesty_tier="native_cpu",
+        lut="cool_tech",
+        grain=0.1,
+        letterbox="none",
+        caption_preset="bold_pop",
+        audio_mood="upbeat_pulse",
+        default_sfx="ui_pop",
+        default_engine="canvas2d",
+        canvas2d_mode="flat_infographic",
+        canvas2d_params={"mode": "flat_infographic", "variant": "kinetic_editorial"},
+        camera="moving",
+        cadence=1,
+        prompt_style_prefix="Bold Swiss editorial kinetic framing, high-contrast typography layout, animated number ticker and comparison bar chart",
+        transitions=("whip", "slide_cover", "match_zoom"),
+        suite="tech_explainer",
+        gpu_upgrade_note="Native deterministic CPU kinetic editorial graphics and comparison charts via canvas2d; no GPU required.",
+        ai_upgrade="never",
+    ),
 }
 
 STYLE_ALIASES: dict[str, str] = {
     "short_drama": "blockbuster",
-    "documentary": "storybook_25d",
+    "documentary": "vox_documentary",
     "tech_explainer": "motion_2d",
-    "podcast_clip": "motion_2d",
+    "podcast_clip": "podcast_split",
+}
+
+_PREFERRED_CAPTION_PRESETS: dict[str, str] = {
+    "vox_documentary": "vox_highlight",
+    "noir_mystery": "noir_type",
+    "podcast_split": "podcast_dual",
+    "kinetic_editorial": "kinetic_bold",
 }
 
 
+def _resolve_caption_preset(pack: StylePack) -> str:
+    """Use upgraded v4.1 caption preset when available in master_assembler.PRESETS, else safe fallback."""
+    preferred = _PREFERRED_CAPTION_PRESETS.get(pack.id)
+    if preferred:
+        try:
+            from reelforge.post.master_assembler import PRESETS as CAPTION_PRESETS
+            if preferred in CAPTION_PRESETS:
+                return preferred
+        except ImportError:
+            pass
+    return pack.caption_preset
+
+
 def _resolve_pack(pack: StylePack) -> StylePack:
-    """Resolve runtime engine availability for cgi_3d (downgrading Three.js to canvas2d on low-memory Tier 0)."""
+    """Resolve runtime engine availability for cgi_3d and upgraded caption presets."""
+    caption_preset = _resolve_caption_preset(pack)
+    if caption_preset != pack.caption_preset:
+        pack = replace(pack, caption_preset=caption_preset)
     if pack.id != "cgi_3d":
         return pack
     if not memory.low() and ready("threejs") is True:
@@ -258,7 +368,7 @@ def get_style(name: str) -> StylePack:
 
 
 def list_styles() -> list[StylePack]:
-    """Return all 8 canonical StylePacks with runtime-resolved availability."""
+    """Return all 12 canonical StylePacks with runtime-resolved availability."""
     return [_resolve_pack(p) for p in STYLE_PACKS.values()]
 
 

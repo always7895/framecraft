@@ -8,10 +8,12 @@ keeps it, while the burned captions highlight only the word that is spoken.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from reelforge.audio.words import Cue, Words, glue
+from reelforge.audio.words import Cue, Words, glue, match_keywords
 from reelforge.backends.threejs_fx import SafeArea, rgb
 from reelforge.media import luminance
 
@@ -27,24 +29,46 @@ def srt(words: Words) -> str:
 
 
 def ass(words: Words, width: int = 1080, height: int = 1920, *, color: str = "#FFFFFF", highlight_color: str = "#FFC83D", size: float = 0.06,
-        position: str = "bottom", font: str = "Noto Sans CJK TC", safe_area: SafeArea | dict | None = None) -> str:
+        position: str = "bottom", font: str = "Noto Sans CJK TC", safe_area: SafeArea | dict | None = None,
+        speaker_colors: Mapping[str, str] | None = None, keywords: Sequence[str] = (),
+        keyword_color: str | None = None) -> str:
     def paint(c: str) -> str:
         return f"&H00{c[5:7]}{c[3:5]}{c[1:3]}".upper()
+
+    def tag_paint(c: str) -> str:
+        return f"&H{c[5:7]}{c[3:5]}{c[1:3]}&".upper()
 
     def clock(cs: int) -> str:
         return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
 
     def safe(text: str) -> str:  # a backslash starts a command unless something invisible stands behind it
-        return text.replace("\\", "\\\u2060").replace("{", "\\{").replace("}", "\\}")
+        cleaned = re.sub(r"[\r\n\x00-\x1f]+", " ", text)
+        return cleaned.replace("\\", "\\\u2060").replace("{", "\\{").replace("}", "\\}")
+
+    eff_speaker_colors = {k: v for k, v in speaker_colors.items() if k and v} if speaker_colors else {}
+    eff_kw_color = keyword_color or highlight_color
 
     def event(c: Cue) -> str:
         begin, out = round(c.start_s * 100), ""
         at = begin
-        for w, text in zip(c.words, glue(w.word for w in c.words)):
+        kw_flags = match_keywords(c.words, keywords)
+        cur_2c = color
+        speakers = {re.sub(r"[\r\n,\x00-\x1f]+", " ", w.speaker).strip() for w in c.words if w.speaker}
+        speakers.discard("")
+        actor = next(iter(speakers)) if len(speakers) == 1 else ""
+        for idx, (w, text) in enumerate(zip(c.words, glue(w.word for w in c.words))):
             a, b = round(w.start_s * 100), round(w.end_s * 100)  # rounded on the clock of the film, so errors do not add up
-            out += (f"{{\\k{a - at}}}" if a > at else "") + f"{{\\k{b - a}}}{safe(text)}"
+            if kw_flags[idx]:
+                want_2c = eff_kw_color
+            elif eff_speaker_colors and w.speaker in eff_speaker_colors:
+                want_2c = eff_speaker_colors[w.speaker]
+            else:
+                want_2c = color
+            color_tag = f"\\2c{tag_paint(want_2c)}" if want_2c != cur_2c else ""
+            cur_2c = want_2c
+            out += (f"{{\\k{a - at}}}" if a > at else "") + f"{{{color_tag}\\k{b - a}}}{safe(text)}"
             at = b
-        return f"Dialogue: 0,{clock(begin)},{clock(max(round(c.end_s * 100), begin + 1))},Karaoke,,0,0,0,,{out.rstrip()}"
+        return f"Dialogue: 0,{clock(begin)},{clock(max(round(c.end_s * 100), begin + 1))},Karaoke,{actor},0,0,0,,{out.rstrip()}"
 
     if safe_area is None:
         margin_l = margin_r = round(width * 0.1)

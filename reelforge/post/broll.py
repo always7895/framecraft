@@ -204,6 +204,8 @@ def insert_broll(
         report.append({
             "cut_id": c.id,
             "broll": orig_p.name,
+            "source_path": str(orig_p),
+            "source_sha256": sha256_file(orig_p),
             "first": c_broll.first,
             "last": c_broll.last,
             "frames": max_broll,

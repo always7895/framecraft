@@ -381,7 +381,9 @@ def test_carbon_m3_red_team_regressions(tmp_path, monkeypatch):
     m_wh = dict(_matte_frames(tl_wh, 0, 0))[0]
     assert m_wh is not None and float(m_wh[:, 80:].max()) > 0.5, "whip frame 0 must shift matte rightward"
 
-    # MUST-FIX #4: Autopilot.provenance() locks L3 MatAnyone matte sidecar as forbidden AND records Brief.enhance
+    # MUST-FIX #4: Autopilot.provenance() locks L3 MatAnyone matte sidecar as forbidden, returns honest WAITING
+    # when Brief.enhance has no worker/receipt, and records REAL file SHA-256 once .enhance.json receipts exist
+    from reelforge.pipeline.report import ErrorCode, Status
     base_b = Brief.model_validate_json(DEMO.read_bytes())
     b_l3 = base_b.model_copy(update={
         "intended_use": "commercial",
@@ -400,14 +402,37 @@ def test_carbon_m3_red_team_regressions(tmp_path, monkeypatch):
         json.dumps({"provider": "matanyone", "sha256": sha256_file(matte_dest), "rights": {"commercial_use": "forbidden", "license_id": "S-Lab-1.0"}}),
         encoding="utf-8",
     )
-    ap = Autopilot(b_l3, out_ap)
-    ap.run()
+    # Unconfigured enhance without --submit or pre-delivered receipts MUST return honest Status.WAITING
+    rep_wait = Autopilot(b_l3, out_ap).run()
+    assert rep_wait["status"] == Status.WAITING and rep_wait["error_code"] == ErrorCode.CLIP_MISSING
+    assert not (out_ap / "provenance.json").is_file()
+
+    # Deliver real Stage 3.5 enhanced clips + SHA-256 verified .enhance.json receipts (copying base clips rendered above)
+    for sid in (b_l3.hooks[0].id, *(s.id for s in b_l3.shots)):
+        base_clip = clips_dir / f"{sid}.mp4"
+        enh_clip = clips_dir / f"{sid}.enhance.mp4"
+        enh_clip.write_bytes(base_clip.read_bytes())
+        (clips_dir / f"{sid}.enhance.json").write_text(
+            json.dumps({
+                "shot_id": sid,
+                "source_sha256": sha256_file(base_clip),
+                "sha256": sha256_file(enh_clip),
+                "upscale_provider": "cloud",
+                "target_scale": 2,
+                "vfi_provider": "practical_rife",
+                "target_fps": 24,
+                "status": "HOLD",
+            }),
+            encoding="utf-8",
+        )
+    Autopilot(b_l3, out_ap).run()
     prov = json.loads((out_ap / "provenance.json").read_text(encoding="utf-8"))
     by_id = {a["asset_id"]: a for a in prov["assets"]}
     assert f"{sh0.id}-matte" in by_id and by_id[f"{sh0.id}-matte"]["commercial_use"] == "forbidden"
     assert by_id["film-A"]["commercial_use"] == "forbidden"
     assert "enhance-upscale" in by_id and by_id["enhance-upscale"]["commercial_use"] == "unknown"
     assert "enhance-vfi" in by_id and by_id["enhance-vfi"]["commercial_use"] == "allowed"
+    assert f"{sh0.id}-enhance" in by_id and by_id[f"{sh0.id}-enhance"]["sha256"] == sha256_file(clips_dir / f"{sh0.id}.enhance.mp4")
 
     # MUST-FIX #5: api_key_env whitelist, TOCTOU --no-local-gpu, scale<=0 guard
     with pytest.raises(BackendError, match="invalid api_key_env"):
