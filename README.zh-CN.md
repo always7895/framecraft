@@ -22,17 +22,17 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 直接从 GitHub 标签版本安装 `reelforge`（需要 Python 3.11+ 与 `git`）：
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.2.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.2.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
 
-ReelForge v3.1.0（原名 FrameCraft）使用全新的 `reelforge` 包名与命令行入口，首次运行会自动保留并迁移 `~/.framecraft` 历史收据与账本，并继续兼容旧版 `FRAMECRAFT_*` 环境变量。所有成片默认停在 `HOLD`（人工复核后才通过 `--approve-publish` 发布），且不承诺播放量（预测字段一律标记 `UNVERIFIED`）。
+ReelForge v3.2.0（原名 FrameCraft）使用全新的 `reelforge` 包名与命令行入口，首次运行会自动保留并迁移 `~/.framecraft` 历史收据与账本，并继续兼容旧版 `FRAMECRAFT_*` 环境变量。所有成片默认停在 `HOLD`（人工复核后才通过 `--approve-publish` 发布），且不承诺播放量（预测字段一律标记 `UNVERIFIED`）。
 
 ![从企划到发布包的八个阶段与多引擎架构](docs/demos/demo_pipeline_architecture.png)
 
-## v3.1.0 多风格制作与纯 CPU 2D 动画升级
+## v3.2.0 多风格制作与纯 CPU 2D 动画升级
 
 ![七大 ReelForge 核心风格包纯 CPU 确定性渲染展示](docs/assets/styles_showcase.png)
 

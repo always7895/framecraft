@@ -22,17 +22,17 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 Instala `reelforge` directamente desde su etiqueta oficial en GitHub (requiere Python 3.11+ y `git`):
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.2.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.2.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
 
-ReelForge v3.1.0 (antes FrameCraft) utiliza un nombre limpio de paquete y CLI (`reelforge`), migra automáticamente los recibos y registros históricos de `~/.framecraft` y mantiene compatibilidad con las variables `FRAMECRAFT_*`. Toda salida permanece en estado `HOLD` hasta que apruebes explícitamente con `--approve-publish`. No garantiza visualizaciones (todos los pronósticos figuran como `UNVERIFIED`).
+ReelForge v3.2.0 (antes FrameCraft) utiliza un nombre limpio de paquete y CLI (`reelforge`), migra automáticamente los recibos y registros históricos de `~/.framecraft` y mantiene compatibilidad con las variables `FRAMECRAFT_*`. Toda salida permanece en estado `HOLD` hasta que apruebes explícitamente con `--approve-publish`. No garantiza visualizaciones (todos los pronósticos figuran como `UNVERIFIED`).
 
 ![Ocho etapas del pipeline desde el brief hasta el paquete de publicación](docs/demos/demo_pipeline_architecture.png)
 
-## Novedades de v3.1.0: Estilos múltiples, `canvas2d` en CPU y QA consciente del estilo
+## Novedades de v3.2.0: Estilos múltiples, `canvas2d` en CPU y QA consciente del estilo
 
 ![Muestra determinista en CPU de los 7 StylePacks principales con niveles honestos de render_fidelity](docs/assets/styles_showcase.png)
 
