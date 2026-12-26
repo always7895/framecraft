@@ -27,7 +27,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from reelforge.media import sha256_file, sha256_json
+from reelforge.media import is_media, read_image, sha256_file, sha256_json
 from reelforge.net_guard import SSRFError, build_safe_opener, is_local, is_local_host, validate_ip
 from reelforge.providers import API_KEY_ENV_RX, KNOWN_CLOUD_PLATFORMS
 
@@ -370,6 +370,13 @@ class HttpJobBackend(RenderBackend):
         part = out.with_name(f"{out.stem}.part{out.suffix}")
         try:
             part.write_bytes(raw)
+            if job.kind == "image":
+                try:
+                    read_image(part)
+                except (ValueError, OSError) as e:
+                    raise BackendError(f"http_job: downloaded image for {job.id} is invalid: {e}") from None
+            elif not is_media(part):
+                raise BackendError(f"http_job: downloaded video for {job.id} is not a valid media container")
             os.replace(part, out)
         finally:
             part.unlink(missing_ok=True)
@@ -381,6 +388,26 @@ class HttpJobBackend(RenderBackend):
         is_dry = self.dry_run if dry_run is None else bool(dry_run)
         if is_dry:
             return RenderResult(job_id=job.id, backend=self.name, status="planned", metadata=self.estimate_report(job))
+
+        wf = self.workflow(job)
+        req_hash = sha256_json(wf)
+
+        # Free local-only resume of an already-paid succeeded job BEFORE --max-usd lock (zero network traffic)
+        prev = self.ledger.find(job_id=job.id, project=job.project, request_sha256=req_hash)
+        if prev is not None and not self.force_resend:
+            out_existing = self._out_path(job)
+            if prev.get("status") == "succeeded" and out_existing.is_file() and prev.get("output_sha256") == sha256_file(out_existing):
+                return RenderResult(
+                    job_id=job.id,
+                    backend=self.name,
+                    status="succeeded",
+                    outputs=(out_existing,),
+                    metadata={
+                        "remote_id": prev.get("remote_id", ""),
+                        "resumed": True,
+                        "worker_instance_id": self.worker_instance_id or prev.get("worker_instance_id", ""),
+                    },
+                )
 
         # Hard positive --max-usd budget lock BEFORE any network traffic
         if self.max_usd <= 0 or est > self.max_usd:
@@ -396,14 +423,10 @@ class HttpJobBackend(RenderBackend):
             if not self._same_origin(self.submit_url, probe_s):
                 raise BackendError("http_job: status_url_template must share the exact scheme and host of submit_url")
 
-        wf = self.workflow(job)
-        req_hash = sha256_json(wf)
         origin = self._origin()
         cur_host = urllib.parse.urlsplit(origin).netloc
         auth_h = self._auth_headers()
 
-        # Check local ledger BEFORE hitting /reelforge/health (avoids sending non-standard paths to official SaaS APIs)
-        prev = self.ledger.find(job_id=job.id, project=job.project, request_sha256=req_hash)
         url_rotated = bool(prev and prev.get("endpoint_host") and prev.get("endpoint_host") != cur_host)
         worker_id = self.worker_instance_id
         if not worker_id and (self.worker_protocol or url_rotated):

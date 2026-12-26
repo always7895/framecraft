@@ -154,7 +154,7 @@ def test_cloud_ledger_url_rotation_resume_and_platform_factory(tmp_path, monkeyp
     worker_id = "worker-pro-instance-999"
     receipts: dict[str, dict] = {}
     post_count = [0]
-    mp4_bytes = b"fake-completed-mp4-payload-from-worker"
+    mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 16
 
     def make_handler(drop_after_submit: bool):
         class Handler(http.server.BaseHTTPRequestHandler):

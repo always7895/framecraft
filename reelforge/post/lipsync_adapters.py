@@ -13,56 +13,30 @@ Hard Safety & Licensing Contract:
 from __future__ import annotations
 
 import base64
-import http.client
-import json
 import os
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any, Literal
 
+from reelforge.backends._http_media import atomic_write_verified_media, post_media_json, validate_service_url
 from reelforge.backends.base import BackendError
-from reelforge.backends.registry import liveportrait_license, local_gpu_disabled, model_license
-from reelforge.media import is_media, sha256_file
-from reelforge.net_guard import safe_opener
-from reelforge.providers import _validate_safe_url
+from reelforge.backends.registry import liveportrait_license, model_license
+from reelforge.media import sha256_file
 from reelforge.qa import lip_sync_gate
 
 MAX_VIDEO_BYTES = 512 * 1024 * 1024  # 512 MB cap
-_open = safe_opener().open
 DetectorKind = Literal["yunet", "mediapipe", "insightface"]
 
 
 def _safe_lipsync_url(base_url: str, path: str, *, allow_local_gpu: bool = False) -> str:
-    try:
-        clean_base, loopback = _validate_safe_url(base_url, "lipsync base_url")
-    except ValueError as e:
-        raise BackendError(f"lipsync adapter: {e}") from None
-    if loopback and local_gpu_disabled() and not allow_local_gpu:
-        raise BackendError(
-            f"blocked local loopback lipsync endpoint {clean_base} while local GPU is disabled "
-            "(--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
-        )
-    return clean_base + "/" + path.lstrip("/")
+    url, _ = validate_service_url(base_url, path, label="lipsync adapter", allow_local_gpu=allow_local_gpu)
+    return url
 
 
 def _post_video(url: str, payload: dict[str, Any], *, token_env: str = "", timeout: float = 600.0) -> bytes:
-    headers = {"Content-Type": "application/json", "Accept": "video/mp4, application/octet-stream"}
-    if token_env and url.startswith("https://") and (tok := os.environ.get(token_env, "").strip()):
-        headers["Authorization"] = f"Bearer {tok}"
-    req = urllib.request.Request(url, json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers, method="POST")
-    try:
-        with _open(req, timeout=timeout) as r:
-            raw = r.read(MAX_VIDEO_BYTES + 1)
-    except urllib.error.HTTPError as e:
-        raise BackendError(f"lipsync service HTTP {e.code}") from None
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-        raise BackendError(f"lipsync service unreachable: {e}") from None
-    if len(raw) > MAX_VIDEO_BYTES:
-        raise BackendError("lipsync response exceeded 512 MB safety cap")
-    if not raw:
-        raise BackendError("lipsync service returned empty bytes")
-    return raw
+    return post_media_json(
+        url, payload, label="lipsync service", accept="video/mp4, application/octet-stream",
+        token_env=token_env, timeout=timeout, max_bytes=MAX_VIDEO_BYTES,
+    )
 
 
 class _BaseLipSyncAdapter:
@@ -124,22 +98,13 @@ class _BaseLipSyncAdapter:
             },
             token_env=self.env_key,
         )
-        out = Path(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        part = out.with_name(f"{out.stem}.part{out.suffix or '.mp4'}")
-        try:
-            part.write_bytes(raw)
-            if not is_media(part):
-                raise BackendError(f"{self.name}: service returned non-media bytes (not a valid video container)")
-            os.replace(part, out)
-        finally:
-            part.unlink(missing_ok=True)
-        qa = lip_sync_gate.run_gate(out, max_lag_ms=max_lag_ms) if run_qa else {"verdict": "SKIPPED"}
+        dest, _ = atomic_write_verified_media(raw, Path(out), label=self.name, max_bytes=MAX_VIDEO_BYTES, default_suffix=".mp4")
+        qa = lip_sync_gate.run_gate(dest, max_lag_ms=max_lag_ms) if run_qa else {"verdict": "SKIPPED"}
         return {
             "provider": self.name,
             "detector": detector,
-            "path": str(out),
-            "sha256": sha256_file(out),
+            "path": str(dest),
+            "sha256": sha256_file(dest),
             "consent_recorded": True,
             "rights": self._rights(detector),
             "lip_sync_gate": qa,

@@ -10,18 +10,15 @@ Zero added runtime dependencies (stdlib urllib + wave). Enforces:
 from __future__ import annotations
 
 import base64
-import json
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from reelforge.backends._http_media import atomic_write_verified_media, post_media_json, validate_service_url
 from reelforge.backends.base import BackendError
-from reelforge.backends.registry import local_gpu_disabled
+from reelforge.backends.registry import model_license
 from reelforge.media import sha256_file
-from reelforge.net_guard import is_local, is_local_host, safe_opener
+from reelforge.net_guard import safe_opener
 from reelforge.qa.audio_realism_gate import check_foley
 
 from .tts import PROVIDERS, TTSProvider
@@ -31,43 +28,15 @@ _open = safe_opener().open
 
 
 def _safe_url(base_url: str, path: str, *, allow_local_gpu: bool = False) -> str:
-    url = base_url.rstrip("/") + "/" + path.lstrip("/")
-    u = urllib.parse.urlsplit(url)
-    host = (u.hostname or "").lower()
-    local = is_local(url) or is_local_host(host)
-    if local:
-        if u.scheme not in ("http", "https"):
-            raise BackendError(f"refused unsupported scheme {u.scheme}://{u.netloc}; use https:// or localhost")
-        if local_gpu_disabled() and not allow_local_gpu:
-            raise BackendError(
-                f"blocked local loopback audio endpoint {u.scheme}://{u.netloc} while local GPU is disabled "
-                "(--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
-            )
-        if u.scheme == "http" and not is_local_host(host):
-            raise BackendError(f"refused insecure non-local endpoint {u.scheme}://{u.netloc}; use https:// or localhost")
-        return url
-    if u.scheme == "https":
-        return url
-    raise BackendError(f"refused insecure non-local endpoint {u.scheme}://{u.netloc}; use https:// or localhost")
+    url, _ = validate_service_url(base_url, path, label="audio service", allow_local_gpu=allow_local_gpu)
+    return url
 
 
 def _post_audio(url: str, payload: dict[str, Any], *, token_env: str = "", timeout: float = 120.0) -> bytes:
-    headers = {"Content-Type": "application/json", "Accept": "audio/wav, application/octet-stream"}
-    if token_env and url.startswith("https://") and (tok := os.environ.get(token_env, "").strip()):
-        headers["Authorization"] = f"Bearer {tok}"
-    req = urllib.request.Request(url, json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers, method="POST")
-    try:
-        with _open(req, timeout=timeout) as r:
-            data = r.read(MAX_AUDIO_BYTES + 1)
-    except urllib.error.HTTPError as e:
-        raise BackendError(f"audio service HTTP {e.code}") from None
-    except urllib.error.URLError as e:
-        raise BackendError(f"audio service unreachable: {e.reason}") from None
-    if len(data) > MAX_AUDIO_BYTES:
-        raise BackendError("audio response exceeded 128 MB safety cap")
-    if not data:
-        raise BackendError("audio service returned empty bytes")
-    return data
+    return post_media_json(
+        url, payload, label="audio service", accept="audio/wav, application/octet-stream",
+        token_env=token_env, timeout=timeout, max_bytes=MAX_AUDIO_BYTES, opener=_open,
+    )
 
 
 class KokoroFastAPIProvider:
@@ -91,10 +60,8 @@ class KokoroFastAPIProvider:
             "speed": float(speed),
             "response_format": "wav",
         }, token_env="REELFORGE_KOKORO_API_KEY")
-        out = Path(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(raw)
-        return {"provider": self.name, "path": str(out), "sha256": sha256_file(out), "rights": dict(self.rights)}
+        dest, _ = atomic_write_verified_media(raw, Path(out), label=self.name, max_bytes=MAX_AUDIO_BYTES, default_suffix=".wav")
+        return {"provider": self.name, "path": str(dest), "sha256": sha256_file(dest), "rights": dict(self.rights)}
 
 
 class ChatterboxTTSProvider:
@@ -117,10 +84,8 @@ class ChatterboxTTSProvider:
             payload["ref_audio_b64"] = base64.b64encode(Path(ref_audio).read_bytes()).decode("ascii")
         url = _safe_url(self.base_url, "/v1/tts", allow_local_gpu=self.allow_local_gpu)
         raw = _post_audio(url, payload, token_env="REELFORGE_CHATTERBOX_KEY")
-        out = Path(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(raw)
-        return {"provider": self.name, "path": str(out), "sha256": sha256_file(out), "rights": dict(self.rights)}
+        dest, _ = atomic_write_verified_media(raw, Path(out), label=self.name, max_bytes=MAX_AUDIO_BYTES, default_suffix=".wav")
+        return {"provider": self.name, "path": str(dest), "sha256": sha256_file(dest), "rights": dict(self.rights)}
 
 
 class F5TTSProvider:
@@ -150,10 +115,8 @@ class F5TTSProvider:
             "ref_audio_b64": base64.b64encode(Path(ref_audio).read_bytes()).decode("ascii"),
             "speed": float(speed),
         }, token_env="REELFORGE_F5TTS_KEY")
-        out = Path(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(raw)
-        return {"provider": self.name, "path": str(out), "sha256": sha256_file(out), "rights": dict(self.rights)}
+        dest, _ = atomic_write_verified_media(raw, Path(out), label=self.name, max_bytes=MAX_AUDIO_BYTES, default_suffix=".wav")
+        return {"provider": self.name, "path": str(dest), "sha256": sha256_file(dest), "rights": dict(self.rights)}
 
 
 class KokoroFastAPITTSAdapter(TTSProvider):
@@ -326,14 +289,132 @@ class MMAudioFoleyAdapter:
             "negative_prompt": negative_prompt,
             "material": material,
         }, token_env="REELFORGE_MMAUDIO_KEY")
-        out = Path(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(raw)
-        realism = check_foley(material, stem=out, source_name=prompt, bgm_rms_dbfs=bgm_rms_dbfs)
+        dest, _ = atomic_write_verified_media(raw, Path(out), label="mmaudio", max_bytes=MAX_AUDIO_BYTES, default_suffix=".wav")
+        realism = check_foley(material, stem=dest, source_name=prompt, bgm_rms_dbfs=bgm_rms_dbfs)
         return {
             "provider": self.name,
-            "path": str(out),
-            "sha256": sha256_file(out),
+            "path": str(dest),
+            "sha256": sha256_file(dest),
+            "rights": dict(self.rights),
+            "realism_gate": realism,
+        }
+
+
+class Qwen3TTSAdapter(TTSProvider):
+    """Qwen3-TTS commercial-safe Apache-2.0 HTTP adapter (v5.0 L1 replacement for CC BY-NC F5-TTS).
+
+    Supports:
+      - `mode="voice_design"`: text-described synthetic voice persona -> L1 `commercial_use="allowed"` with zero real-person voiceprint risk.
+      - `mode="clone"`: zero-shot reference cloning -> requires explicit `consent_recorded=True`.
+    """
+    name = "qwen3_tts"
+    rights = {
+        "commercial_use": model_license("qwen3_tts").commercial_use,
+        "license_id": model_license("qwen3_tts").license_id,
+        "caveat": "Qwen3-TTS Apache-2.0; voice_design is L1 commercial-safe, clone requires consent_recorded=True",
+    }
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        *,
+        mode: Literal["voice_design", "clone"] = "voice_design",
+        voice_instruction: str = "clear warm studio narrator, steady documentary pacing",
+        ref_audio: Path | str | None = None,
+        consent_recorded: bool = False,
+        allow_local_gpu: bool = False,
+    ):
+        self.base_url = (base_url or os.environ.get("REELFORGE_QWEN3_TTS_URL", "")).strip()
+        self.mode = mode
+        self.voice_instruction = voice_instruction.strip()
+        self.ref_audio = Path(ref_audio) if ref_audio is not None else None
+        self.consent_recorded = bool(consent_recorded)
+        self.allow_local_gpu = bool(allow_local_gpu)
+        self.rights = dict(type(self).rights)
+        if self.mode == "clone":
+            self.rights["caveat"] = "Qwen3-TTS Apache-2.0 clone; likeness_and_voice_consent_recorded"
+
+    def key(self) -> object:
+        return {
+            "base_url": self.base_url,
+            "mode": self.mode,
+            "voice_instruction": self.voice_instruction,
+            "ref_audio": sha256_file(self.ref_audio) if self.ref_audio and self.ref_audio.is_file() else "",
+        }
+
+    def errors(self, voice: str = "", speed: float = 1.0) -> list[str]:
+        out: list[str] = []
+        if self.mode not in ("voice_design", "clone"):
+            out.append(f"Qwen3-TTS invalid mode {self.mode!r}; choose 'voice_design' or 'clone'")
+        if not self.base_url:
+            out.append("set REELFORGE_QWEN3_TTS_URL for qwen3_tts")
+        else:
+            try:
+                _safe_url(self.base_url, "/v1/qwen3_tts", allow_local_gpu=self.allow_local_gpu)
+            except BackendError as e:
+                out.append(str(e))
+        if self.mode == "clone" or self.ref_audio is not None:
+            if not self.consent_recorded:
+                out.append("Qwen3-TTS voice cloning / ref_audio requires explicit consent_recorded=True")
+            if self.ref_audio is None or not self.ref_audio.is_file():
+                out.append("Qwen3-TTS mode='clone' requires an existing ref_audio file")
+        return out
+
+    def _make(self, text: str, out: Path, voice: str, speed: float) -> Path | None:
+        url = _safe_url(self.base_url, "/v1/qwen3_tts", allow_local_gpu=self.allow_local_gpu)
+        payload: dict[str, Any] = {
+            "text": text,
+            "mode": self.mode,
+            "voice": voice,
+            "voice_instruction": self.voice_instruction,
+            "speed": float(speed),
+        }
+        if self.mode == "clone" and self.ref_audio is not None:
+            payload["ref_audio_b64"] = base64.b64encode(self.ref_audio.read_bytes()).decode("ascii")
+        raw = _post_audio(url, payload, token_env="REELFORGE_QWEN3_TTS_KEY")
+        dest, _ = atomic_write_verified_media(raw, Path(out), label="qwen3_tts", max_bytes=MAX_AUDIO_BYTES, default_suffix=".wav")
+        return dest
+
+
+class TalkerT2AVAdapter:
+    """Talker-T2AV commercial-safe Apache-2.0 video-to-Foley HTTP adapter (v5.0 L1 replacement for CC BY-NC MMAudio)."""
+    name = "talker_t2av"
+    rights = {
+        "commercial_use": model_license("talker_t2av").commercial_use,
+        "license_id": model_license("talker_t2av").license_id,
+        "caveat": "Talker-T2AV Apache-2.0 commercial-safe video-aligned Foley/SFX",
+    }
+
+    def __init__(self, base_url: str | None = None, *, allow_local_gpu: bool = False):
+        self.base_url = (base_url or os.environ.get("REELFORGE_TALKER_T2AV_URL", "")).strip()
+        self.allow_local_gpu = bool(allow_local_gpu)
+
+    def synthesize_foley(
+        self,
+        video: Path,
+        prompt: str,
+        material: str,
+        out: Path,
+        *,
+        negative_prompt: str = "speech, music, clipping distortion",
+        bgm_rms_dbfs: float | None = None,
+    ) -> dict[str, Any]:
+        if not self.base_url:
+            raise BackendError("set REELFORGE_TALKER_T2AV_URL for talker_t2av")
+        url = _safe_url(self.base_url, "/v1/t2av/foley", allow_local_gpu=self.allow_local_gpu)
+        raw = _post_audio(url, {
+            "video_name": Path(video).name,
+            "video_sha256": sha256_file(video),
+            "prompt": prompt,
+            "negative_prompt": negative_prompt,
+            "material": material,
+        }, token_env="REELFORGE_TALKER_T2AV_KEY")
+        dest, _ = atomic_write_verified_media(raw, Path(out), label="talker_t2av", max_bytes=MAX_AUDIO_BYTES, default_suffix=".wav")
+        realism = check_foley(material, stem=dest, source_name=prompt, bgm_rms_dbfs=bgm_rms_dbfs)
+        return {
+            "provider": self.name,
+            "path": str(dest),
+            "sha256": sha256_file(dest),
             "rights": dict(self.rights),
             "realism_gate": realism,
         }
@@ -343,4 +424,5 @@ PROVIDERS.update({
     KokoroFastAPITTSAdapter.name: KokoroFastAPITTSAdapter,
     ChatterboxTTSAdapter.name: ChatterboxTTSAdapter,
     F5TTSAdapter.name: F5TTSAdapter,
+    Qwen3TTSAdapter.name: Qwen3TTSAdapter,
 })

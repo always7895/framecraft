@@ -2,6 +2,13 @@
 
 ## 繁體中文
 
+### v5.0.0
+
+- **2026 前沿開源商用閉環**：新增 L1 商用安全 `Qwen3TTSAdapter`（`voice_design` L1 免真人聲紋、`clone` 強制 `consent_recorded=True`）與 `TalkerT2AVAdapter`（Apache-2.0 商用 V2A），硬鎖 `omni2sound` L3 禁商用與 `ltx_2`/`moss_tts_builtin` L2；新增 `RetakeSpec`、`keep_native_audio=True` 原生音軌混入成片、VACE／FramePack／Wan-Animate-S2V ComfyUI 範本與 `comfy_custom` 嚴格授權繼承＋生物特徵同意檢查；新增 `reelforge novel2series` 多集 `SeriesBible` 編譯器、幀數守恆 `Cut.speed_ramp`（同步遮罩）與 O(1)-RAM `Timeline.split_stream`。
+- **Bit-Exact 熱路徑提速與共用安全傳輸**：`structure_gate.text_contrast` 單遍串流提速 **18.8x**（`5,946 ms -> 316 ms`），`tools/privacy_scan.py` 字面預篩＋`.git` 快取提速，`vqa_gate` 單遍 `asplit` 立體聲／單聲道量測，`master_assembler` 字型 LRU＋ROI 形態學運算，`audio_master` 純音訊 `.m4a` 驗證（`render_regression` 位元級一致）；整併 5 支媒體適配器至 `reelforge/backends/_http_media.py`。
+- **8 項反例修復、正式不變量與 28 組縮減屬性測試**：全面修復 CE-1..CE-8 並擴充 `tests/test_bug_properties.py` 至 28 組零依賴屬性測試家族。
+- **散文審計、CI 規則化與 3x3 預註冊盲測**：將 `SKILL.md` 精簡並納入 `lint_docs_and_skills()` CI 檢查；以 `ablation_harness` 完成 9 組零外洩盲測＋Carbon High 獨立盲評，實證 `B_lean_skills`（4,461 B，29.0/30）勝出 `A_full_docs`（26,312 B，28.0/30）與 `C_zero_skill`（215 B，21.0/30），詳見 `docs/PROSE_AUDIT_AND_ABLATION.md`。
+
 ### v4.1.0
 
 - **攝影機語言與跨鏡連戲（`reelforge/cinema.py`, `canvas2d.py`, `threejs_fx.py`, `comfy_remote.py`）**：新增 `CameraGrammar`（9 種景別、5 種機位、10 種運鏡軌跡與 14..135mm 焦段），實際編譯至 2D 推拉微震景深、Three.js 攝影機與 ComfyUI 提示詞；新增 `BriefShot.continuity_from_prev` 於 CPM DAG 循序擷取上鏡切點尾幀鎖定 SHA-256 連戲並納入 `provenance.json`。

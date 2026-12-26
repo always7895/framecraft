@@ -40,6 +40,9 @@ class WorkflowRights(Strict):
     license_id: str = ""
     license_url: str = ""
     nc_restricted: bool | None = None  # true: non-commercial licence, never in a commercial film. false: commercial use is allowed. null: unknown
+    framework_model: str = ""   # e.g. "vace" or "framepack" (combined with base_weight_model via strictness lattice)
+    base_weight_model: str = "" # e.g. "wan_2_2" or "flux_dev" (L3 base weights cannot be masked by L1 framework)
+    consent_recorded: bool = False  # mandatory for biometric face/voice driving workflows (wan_animate, wan_s2v)
 
 
 class CustomParams(Strict):
@@ -138,7 +141,28 @@ def build(job: JobSpec, p: CustomParams) -> tuple[dict[str, dict], list[str]]:
             out.append(f"bind has {key}, but the job has no reference image")
     if job.kind == "video" and p.frame_step > 1 and job.num_frames % p.frame_step != 1:
         out.append(f"num_frames {job.num_frames} must be {p.frame_step}n+1")
+    if _uses_biometric_workflow(p.rights, graph) and not p.rights.consent_recorded:
+        out.append("biometric face/voice workflow (wan_animate / wan_s2v) requires explicit rights.consent_recorded=True")
     return graph, out
+
+
+_BIOMETRIC_MODELS = frozenset({"wan_animate", "wan_s2v"})
+
+
+def _norm_model_key(name: str) -> str:
+    return name.strip().lower().replace("-", "_").replace(".", "_")
+
+
+def _uses_biometric_workflow(r: WorkflowRights, graph: dict[str, dict] | None = None) -> bool:
+    if any(_norm_model_key(m) in _BIOMETRIC_MODELS for m in (r.framework_model, r.base_weight_model, r.model)):
+        return True
+    if graph:
+        for node in graph.values():
+            ct = str(node.get("class_type", ""))
+            ct_norm = _norm_model_key(ct)
+            if ct == "WanAnimateS2VSampler" or "wan_animate" in ct_norm or "wan_s2v" in ct_norm or "wananimates2v" in ct.lower():
+                return True
+    return False
 
 
 class ComfyCustomBackend(ComfyRemoteBackend):
@@ -166,9 +190,30 @@ class ComfyCustomBackend(ComfyRemoteBackend):
         return {"cache_version": CACHE_VERSION, "workflow_sha256": sha256_file(p.workflow), "bind": p.bind}
 
     def rights(self, job: JobSpec) -> dict[str, str]:
-        r = CustomParams(**job.params).rights
-        return {"model": r.model, "license_id": r.license_id, "license_url": r.license_url,
-                "commercial_use": {None: "unknown", True: "forbidden", False: "allowed"}[r.nc_restricted]}
+        from .registry import model_license
+
+        p = CustomParams(**job.params)
+        r = p.rights
+        declared = {None: "unknown", True: "forbidden", False: "allowed"}[r.nc_restricted]
+        rank = {"allowed": 0, "unknown": 1, "forbidden": 2}
+        uses = [declared]
+        lic_ids = [r.license_id] if r.license_id else []
+        for mk in (r.framework_model, r.base_weight_model):
+            if mk.strip():
+                ml = model_license(mk)
+                uses.append(ml.commercial_use)
+                if ml.license_id and ml.license_id not in lic_ids:
+                    lic_ids.append(ml.license_id)
+        graph = load_workflow(p.workflow) if p.workflow.is_file() else None
+        if _uses_biometric_workflow(r, graph) and not r.consent_recorded:
+            raise BackendError("biometric face/voice workflow (wan_animate / wan_s2v) requires explicit rights.consent_recorded=True")
+        eff_use = max(uses, key=lambda u: rank[u])
+        return {
+            "model": r.model or "+".join(x for x in (r.framework_model, r.base_weight_model) if x),
+            "license_id": " + ".join(lic_ids),
+            "license_url": r.license_url,
+            "commercial_use": eff_use,
+        }
 
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)

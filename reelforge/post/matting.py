@@ -15,57 +15,24 @@ matting outputs atomically via `.part` + `is_media()` + `verify_matte()` before 
 from __future__ import annotations
 
 import base64
-import binascii
-import ipaddress
-import json
-import os
-import urllib.parse
-import urllib.request
-import uuid
 from pathlib import Path
 from typing import Any
 
-from reelforge import net_guard
+from reelforge.backends._http_media import (
+    atomic_write_verified_media,
+    post_media_json,
+    validate_api_key_env,
+    validate_service_url,
+)
 from reelforge.backends.base import BackendError
-from reelforge.backends.http_job import mask_secret
 from reelforge.backends.registry import local_gpu_disabled, model_license
 from reelforge.media import atomic_write_json, is_media, probe, sha256_file
-from reelforge.providers import API_KEY_ENV_RX
 
 MAX_MATTE_BYTES = 512 * 1024 * 1024  # 512 MiB safety bound
 
 
 def _validate_safe_url(endpoint: str, label: str = "matting") -> tuple[str, bool]:
-    """Validate matting endpoint URL against SSRF, credential injection, and --no-local-gpu."""
-    raw = endpoint.strip()
-    if not raw:
-        raise BackendError(f"{label}: endpoint URL is required")
-    u = urllib.parse.urlsplit(raw)
-    if u.username or u.password:
-        raise BackendError(f"{label}: endpoint URL must not embed credentials")
-    if u.query or u.fragment:
-        raise BackendError(f"{label}: endpoint URL must not contain query parameters or fragments")
-    host = (u.hostname or "").lower()
-    if not host:
-        raise BackendError(f"{label}: endpoint URL missing host")
-    is_loop = net_guard.is_local_host(host)
-    if u.scheme == "http":
-        if not is_loop:
-            raise BackendError(f"{label}: remote endpoint must use https://")
-    elif u.scheme != "https":
-        raise BackendError(f"{label}: unsupported URL scheme {u.scheme!r}")
-    try:
-        ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
-        pass
-    else:
-        try:
-            net_guard.validate_ip(host.strip("[]"), allow_local=is_loop)
-        except net_guard.SSRFError as e:
-            raise BackendError(f"{label}: {e}") from e
-    if is_loop and local_gpu_disabled():
-        raise BackendError(f"{label}: local loopback worker blocked while --no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1 is active")
-    return raw.rstrip("/"), is_loop
+    return validate_service_url(endpoint, label=label)
 
 
 def verify_matte(video_path: Path, matte_path: Path, *, fps: int | None = None) -> dict[str, Any]:
@@ -93,20 +60,11 @@ def verify_matte(video_path: Path, matte_path: Path, *, fps: int | None = None) 
 
 def _write_verified_matte(data: bytes, video_path: Path, dest: Path, *, fps: int | None = None) -> dict[str, Any]:
     """Atomically write and verify a matte video via `.part` + `verify_matte()` before `os.replace()`."""
-    if not data:
-        raise BackendError("matting: worker returned empty matte payload")
-    if len(data) > MAX_MATTE_BYTES:
-        raise BackendError(f"matting: matte payload exceeds {MAX_MATTE_BYTES} byte limit")
-    out = Path(dest)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix or '.mp4'}")
-    try:
-        part.write_bytes(data)
-        meta = verify_matte(video_path, part, fps=fps)
-        os.replace(part, out)
-        return meta
-    finally:
-        part.unlink(missing_ok=True)
+    _, meta = atomic_write_verified_media(
+        data, dest, label="matting", max_bytes=MAX_MATTE_BYTES, default_suffix=".mp4",
+        verify_fn=lambda p: verify_matte(video_path, p, fps=fps),
+    )
+    return meta
 
 
 class _HTTPMatteAdapter:
@@ -116,27 +74,12 @@ class _HTTPMatteAdapter:
     route_path: str = "/matte"
 
     def __init__(self, endpoint: str, *, api_key_env: str = "", timeout_s: float = 180.0):
-        self.endpoint, self.is_loopback = _validate_safe_url(endpoint, label=self.provider_id)
-        env_name = api_key_env.strip()
-        if env_name and not API_KEY_ENV_RX.fullmatch(env_name):
-            raise BackendError(f"{self.provider_id}: invalid api_key_env {env_name!r} (must match API key whitelist)")
-        self.api_key_env = env_name
+        self.endpoint, self.is_loopback = validate_service_url(endpoint, label=self.provider_id)
+        self.api_key_env = validate_api_key_env(api_key_env, label=self.provider_id)
         self.timeout_s = float(timeout_s)
 
     def _rights(self) -> dict[str, str]:
         raise NotImplementedError
-
-    def _token(self) -> str:
-        return os.environ.get(self.api_key_env, "").strip() if self.api_key_env else ""
-
-    def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json", "Accept": "application/octet-stream, video/mp4, application/json"}
-        tok = self._token()
-        if tok:
-            if self.endpoint.startswith("http://"):
-                raise BackendError(f"{self.provider_id}: refusing to send bearer token over plain HTTP")
-            headers["Authorization"] = f"Bearer {tok}"
-        return headers
 
     def extract_matte(
         self,
@@ -161,36 +104,17 @@ class _HTTPMatteAdapter:
             "video_sha256": sha256_file(vp),
             "video_base64": base64.b64encode(vp.read_bytes()).decode("ascii"),
         }
-        tok = self._token()
-        req = urllib.request.Request(
+        raw = post_media_json(
             f"{self.endpoint}{self.route_path}",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=self._headers(),
-            method="POST",
+            payload,
+            label=self.provider_id,
+            accept="application/octet-stream, video/mp4, application/json",
+            token_env=self.api_key_env,
+            strict_https_token=True,
+            timeout=self.timeout_s,
+            max_bytes=MAX_MATTE_BYTES,
+            json_b64_keys=("matte_base64", "output_base64"),
         )
-        try:
-            with net_guard.urlopen_safe(req, timeout=self.timeout_s) as resp:
-                raw = resp.read(MAX_MATTE_BYTES + 1)
-                ctype = (resp.headers.get("Content-Type") or "").lower()
-        except Exception as e:
-            safe_msg = mask_secret(str(e), tok)
-            raise BackendError(f"{self.provider_id}: matte request failed: {safe_msg}") from None
-        if len(raw) > MAX_MATTE_BYTES:
-            raise BackendError(f"{self.provider_id}: matte response exceeds {MAX_MATTE_BYTES} byte limit")
-        if "application/json" in ctype:
-            try:
-                obj = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as e:
-                raise BackendError(f"{self.provider_id}: invalid JSON response: {e}") from None
-            if not isinstance(obj, dict):
-                raise BackendError(f"{self.provider_id}: JSON response must be an object")
-            b64 = obj.get("matte_base64") or obj.get("output_base64")
-            if not isinstance(b64, str) or not b64:
-                raise BackendError(f"{self.provider_id}: JSON response missing matte_base64")
-            try:
-                raw = base64.b64decode(b64, validate=True)
-            except (binascii.Error, ValueError) as e:
-                raise BackendError(f"{self.provider_id}: invalid base64 matte payload: {e}") from None
         meta = _write_verified_matte(raw, vp, dest, fps=fps)
         rights = self._rights()
         # Persist content-addressed provenance sidecar so Autopilot.provenance() preserves L1/L3 rights closure

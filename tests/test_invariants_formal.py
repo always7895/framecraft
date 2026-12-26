@@ -183,9 +183,319 @@ def test_ce14_15_ablation_harness_no_false_positives():
     events = [
         {"type": "init", "cwd": "D:/sandbox/t1", "model": "m1"},
         {"type": "tool", "name": "read_file", "input": {"Path": "D:/sandbox/t1/a.md"}, "output": own["a.md"], "error": False},
+        {"type": "tool", "name": "write_file", "input": {"Path": "D:/sandbox/t1/out.json", "Content": "{\\n \"k\": \"v\"\\n}"}, "output": "ok", "error": False},
         {"type": "tool", "name": "run_command", "input": {"CommandLine": "python -c \"open(p+'/brief.json'); f'{d}/out.json'\""}, "output": "ok", "error": False},
         {"type": "tool", "name": "send_message", "input": {"Message": "ratio `4n+1`/16 ok"}, "output": "sent", "error": False},
         {"type": "end", "ok": True},
     ]
     res = ah.audit_transcript(events, "D:/sandbox/t1", own, others, model="m1")
     assert res["valid"] is True and res["problems"] == []
+
+
+# =============================================================================
+# v5.0 Formal Invariant Verifications & Counterexamples CE-1..CE-8 (v4.1.0 audit)
+# =============================================================================
+
+
+def test_v5_ce01_jlcut_consecutive_short_shots_never_invert():
+    """CE-1 / INV-3: 4 shots [2.0, 0.2, 0.2, 2.0] with tail_over_s=0.5 must produce strictly positive non-overlapping VoiceTime."""
+    from reelforge.audio.voiceover import Segment, Voiceover
+    from reelforge.pipeline.autopilot import Brief
+    from reelforge.pipeline.timing import VoiceTime, resolve_timing
+
+    with pytest.raises(ValidationError):
+        VoiceTime(id="bad", start_s=2.5, end_s=2.45)
+    with pytest.raises(ValidationError):
+        VoiceTime(id="zero", start_s=1.0, end_s=1.0)
+
+    demo = json.loads((Path(__file__).resolve().parents[1] / "reelforge/pipeline/demo_brief.json").read_text(encoding="utf-8"))
+    demo["hooks"][0]["seconds"] = 2.0
+    demo["hooks"][1]["seconds"] = 2.0
+    demo["shots"][0]["seconds"] = 0.2
+    demo["shots"][1]["seconds"] = 0.2
+    demo["shots"][2]["seconds"] = 2.0
+    brief = Brief.model_validate(demo).model_copy(
+        update={
+            "voiceover": Voiceover(
+                segments=(
+                    Segment(id="v0", shot_id="hook-a", text="a", tail_over_s=0.5),
+                    Segment(id="v1", shot_id="shot-02", text="b", tail_over_s=0.5),
+                    Segment(id="v2", shot_id="shot-03", text="c", tail_over_s=0.5),
+                    Segment(id="v3", shot_id="shot-04", text="d", pre_lap_s=0.5),
+                )
+            )
+        }
+    )
+    t = resolve_timing(brief, "A")["A"]
+    end_s = t.total_frames / t.fps
+    assert len(t.voice) == 4
+    for i, vt in enumerate(t.voice):
+        assert 0.0 <= vt.start_s < vt.end_s <= end_s + 1e-6
+        if i > 0:
+            assert vt.start_s >= t.voice[i - 1].end_s - 1e-9
+
+
+def test_v5_ce02_health_blocks_mps_vulkan_dml_lists_and_raw():
+    """CE-2 / INV-8: _assert_no_gpu_in_health rejects MPS/Vulkan/DML/GPU/VRAM in lists and plain-text raw payloads."""
+    from reelforge.backends.base import BackendError
+    from reelforge.providers import _assert_no_gpu_in_health
+
+    for bad in (
+        {"devices": ["mps:0"]},
+        {"backends": ["vulkan"]},
+        {"raw": "backend=dml ready"},
+        {"raw": "gpu active"},
+        {"raw": "vram=8192MB"},
+        {"vram_used": "512 MB"},
+        {"use_gpu": "true"},
+        ["cpu", "mps"],
+    ):
+        with pytest.raises(BackendError):
+            _assert_no_gpu_in_health("local_test", bad)
+
+    # Pure CPU health payloads must pass cleanly
+    for ok in (
+        {"status": "ok", "device": "cpu", "gpu": False, "vram_used": 0},
+        {"devices": ["cpu"], "backends": ["onnxruntime-cpu"]},
+        {"raw": "status=ok device=cpu gpu=false vram=0"},
+        {"raw": "ok no gpu"},
+    ):
+        _assert_no_gpu_in_health("local_test", ok)
+
+
+def test_v5_ce03_auto_beatsync_approve_publish_not_stale(tmp_path):
+    """CE-3 / INV-7: HOLD run with auto_beatsync=True must accept --approve-publish with the original input brief."""
+    from reelforge.pipeline.autopilot import Autopilot, Brief
+    from reelforge.pipeline.report import ErrorCode, Status
+    from reelforge.post import audio_master
+
+    wav = tmp_path / "beats.wav"
+    audio_master.score([0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120, 132], 144, 24, wav, seed=7, mood="upbeat_pulse")
+
+    demo = json.loads((Path(__file__).resolve().parents[1] / "reelforge/pipeline/demo_brief.json").read_text(encoding="utf-8"))
+    demo["id"] = "ce03-beatsync"
+    demo["auto_beatsync"] = True
+    demo["audio"] = {"path": str(wav)}
+    demo["audio_loop"] = True
+    demo["assets"] = [{"asset_id": "audio", "commercial_use": "allowed", "license_id": "CC0-1.0"}]
+    orig_brief = Brief.model_validate(demo)
+
+    out_dir = tmp_path / "run_out"
+    r_hold = Autopilot(orig_brief, out_dir).run()
+    assert r_hold["status"] == Status.HOLD, r_hold
+
+    # Re-run --approve-publish using the EXACT original (pre-snap) brief -> must NOT fail with APPROVAL_STALE
+    r_app = Autopilot(orig_brief, out_dir, approve_publish=True).run()
+    assert r_app["error_code"] != ErrorCode.APPROVAL_STALE, r_app
+
+    # Mutating the brief MUST still fail with APPROVAL_STALE
+    mutated = orig_brief.model_copy(update={"seed": orig_brief.seed + 99})
+    r_bad = Autopilot(mutated, out_dir, approve_publish=True).run()
+    assert r_bad["error_code"] == ErrorCode.APPROVAL_STALE
+
+
+def test_v5_ce04_ab_continuity_isolates_variant_b_rights_and_frames(tmp_path):
+    """CE-4 / INV-5: --ab + continuity_from_prev=True must NEVER leak Hook A frames or Hook A forbidden rights into film B."""
+    from reelforge.pipeline.autopilot import Autopilot, Brief
+
+    demo = json.loads((Path(__file__).resolve().parents[1] / "reelforge/pipeline/demo_brief.json").read_text(encoding="utf-8"))
+    demo["id"] = "ce04-ab-cont"
+    demo["width"], demo["height"] = 540, 960
+    demo["hooks"][0]["picture"] = "red prism pulse"
+    demo["hooks"][1]["picture"] = "blue wave ripple"
+    demo["hooks"][1]["engine"] = "canvas2d"
+    demo["hooks"][1]["params"] = {"mode": "flat_infographic", "accent": "#38BDF8"}
+    demo["shots"][0]["continuity_from_prev"] = True
+    demo["assets"] = [{"asset_id": "hook-a", "commercial_use": "forbidden", "license_id": "CC-BY-NC-4.0"}]
+    brief = Brief.model_validate(demo)
+
+    out_dir = tmp_path / "ab_out"
+    r = Autopilot(brief, out_dir, ab=True, variant="B").run()
+    assert r["status"] == "HOLD", r
+    prov = json.loads((out_dir / "provenance.json").read_text(encoding="utf-8"))
+    by_id = {a["asset_id"]: a for a in prov["assets"]}
+    assert by_id["film-A"]["commercial_use"] == "forbidden"
+    assert by_id["film-B"]["commercial_use"] == "allowed"
+    assert (out_dir / "clips" / "shot-02-prev-last.png").is_file()
+    assert (out_dir / "clips" / "shot-02__vA-prev-last.png").is_file()
+
+
+def test_v5_ce05_chinese_broll_id_and_beatsync_alignment(tmp_path):
+    """CE-5a/5b: Chinese B-Roll filenames have deterministic unique asset IDs accepted by Brief._check()."""
+    from reelforge.pipeline.autopilot import Brief, _broll_asset_id
+
+    bdir = tmp_path / "broll"
+    bdir.mkdir()
+    p1 = bdir / "夜景空拍.mp4"
+    p2 = bdir / "街景漫步.mp4"
+    p3 = bdir / "city_walk.mp4"
+    p1.write_bytes(b"fake1")
+    p2.write_bytes(b"fake2")
+    p3.write_bytes(b"fake3")
+
+    id1, id2, id3 = _broll_asset_id(p1), _broll_asset_id(p2), _broll_asset_id(p3)
+    assert id1 != id2
+    assert id3 == "broll-city_walk"
+
+    demo = json.loads((Path(__file__).resolve().parents[1] / "reelforge/pipeline/demo_brief.json").read_text(encoding="utf-8"))
+    demo["broll_dir"] = str(bdir)
+    demo["assets"] = [
+        {"asset_id": id1, "commercial_use": "allowed", "license_id": "CC0-1.0"},
+        {"asset_id": id2, "commercial_use": "allowed", "license_id": "CC0-1.0"},
+    ]
+    b = Brief.model_validate(demo)
+    assert b.broll_dir == bdir
+
+
+def test_v5_ce06_http_job_rejects_html_and_resumes_succeeded_under_zero_budget(tmp_path):
+    """CE-6a/6b / INV-6: Non-media HTML output must fail before marking succeeded; already-paid succeeded job resumes with max_usd=0."""
+    import http.server
+    import threading
+    from decimal import Decimal
+
+    from reelforge.backends.base import BackendError
+    from reelforge.backends.http_job import HttpJobBackend
+    from reelforge.media import Encoder
+
+    html_bytes = b"<html><body>502 Bad Gateway</body></html>"
+    good_mp4 = tmp_path / "good.mp4"
+    with Encoder(good_mp4, 128, 128, 24, frames=12) as enc:
+        for i in range(12):
+            enc.write(np.full((128, 128, 3), (i * 15) % 255, dtype=np.uint8).tobytes())
+    mp4_bytes = good_mp4.read_bytes()
+    serve_good = [False]
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            body = json.dumps({"job_id": "r1", "status": "succeeded", "output_url": f"http://127.0.0.1:{self.server.server_port}/dl"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path.startswith("/status/"):
+                body = json.dumps({"job_id": "r1", "status": "succeeded", "output_url": f"http://127.0.0.1:{self.server.server_port}/dl"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            payload = mp4_bytes if serve_good[0] else html_bytes
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4" if serve_good[0] else "text/html")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        from reelforge.backends.cloud_ledger import CloudJobLedger
+        ledger_p = tmp_path / "ledger.json"
+        be = HttpJobBackend(
+            tmp_path / "out",
+            submit_url=f"http://127.0.0.1:{port}/submit",
+            status_url_template=f"http://127.0.0.1:{port}/status/{{job_id}}",
+            allow_loopback=True,
+            max_usd=Decimal("5.0"),
+            ledger=CloudJobLedger(ledger_p),
+        )
+        job = JobSpec(id="j-html", project="p-ce6", kind="video", prompt="test", width=128, height=128, num_frames=12, fps=24)
+        with pytest.raises(BackendError, match="not a valid media"):
+            be.submit(job)
+        # Must NOT have marked succeeded in ledger
+        from reelforge.media import sha256_json
+        assert be.ledger.find(job_id="j-html", project="p-ce6", request_sha256=sha256_json(be.workflow(job)))["status"] != "succeeded"
+
+        # Now succeed with valid MP4
+        serve_good[0] = True
+        job2 = JobSpec(id="j-ok", project="p-ce6", kind="video", prompt="test", width=128, height=128, num_frames=12, fps=24)
+        res = be.submit(job2)
+        assert res.status == "succeeded" and res.outputs[0].is_file()
+
+        # Re-open with default max_usd=0.0 -> must resume free local cache without network or BudgetLimitError!
+        be_zero = HttpJobBackend(
+            tmp_path / "out",
+            submit_url=f"http://127.0.0.1:{port}/submit",
+            status_url_template=f"http://127.0.0.1:{port}/status/{{job_id}}",
+            allow_loopback=True,
+            max_usd=Decimal("0.0"),
+            ledger=CloudJobLedger(ledger_p),
+        )
+        res2 = be_zero.submit(job2)
+        assert res2.status == "succeeded" and res2.metadata.get("resumed") is True
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_v5_ce07_behind_subject_protected_from_top_edge_band(tmp_path):
+    """CE-7 / INV-4: Top edge_band with opposite polarity must protect behind_subject card glyph boxes from darkening."""
+    from reelforge.post.master_assembler import _draw_stack
+
+    clip = tmp_path / "c.mp4"
+    clip.write_bytes(b"fake")
+    tl = Timeline(width=240, height=426, fps=24, total_frames=24, cuts=(Cut(id="c1", first=0, last=23, source=clip),))
+    behind_card = Card(text="DARK TITLE", first=0, last=23, position="top", color="#111111", backing="box", layer="behind_subject")
+    top_card = Card(text="LIGHT CAP", first=0, last=23, position="top", color="#FFFFFF", backing="edge_band", layer="top")
+    lb = CardLayer(behind_card, tl)
+    lt = CardLayer(top_card, tl)
+    lb.alpha = 0.0
+    lt.alpha = 1.0
+
+    # Pure bright frame where top dark edge_band would darken behind_card's box unless protected
+    frame_unprotected = np.full((426, 240, 3), 240, dtype=np.uint8)
+    _draw_stack(frame_unprotected, [lt], 5)
+    frame_protected = np.full((426, 240, 3), 240, dtype=np.uint8)
+    _draw_stack(frame_protected, [lt], 5, extra_protect=[lb])
+
+    lx0, ly0, lx1, ly1 = lb.lines[0]
+    assert frame_protected[ly0:ly1, lx0:lx1].mean() > frame_unprotected[ly0:ly1, lx0:lx1].mean() + 20.0
+
+
+def test_v5_ce08_camera_directions_and_threejs_preserve_caller_overrides():
+    """CE-8: camera_to_threejs preserves caller camera overrides; storyboard_animatic preserves dolly_out & pan_left."""
+    from reelforge.cinema import CameraGrammar, camera_to_canvas2d, camera_to_threejs
+
+    c_out = camera_to_canvas2d(CameraGrammar(trajectory="dolly_out"), {"mode": "flat_infographic", "variant": "storyboard_animatic"})
+    c_left = camera_to_canvas2d(CameraGrammar(trajectory="truck_left"), {"mode": "flat_infographic", "variant": "storyboard_animatic"})
+    assert c_out["camera_move"] == "dolly_out"
+    assert c_left["camera_move"] == "pan_left"
+
+    t3 = camera_to_threejs(CameraGrammar(trajectory="orbit", focal_mm=35), {"camera": {"fov_deg": 77.0, "height": 2.9}})
+    assert t3["camera"]["fov_deg"] == 77.0
+    assert t3["camera"]["height"] == 2.9
+    assert t3["camera"]["orbit_deg"] == 90.0
+
+
+def test_v5_static_staged_flow_uses_uncertain_not_owed(tmp_path):
+    """Static catch: StagedFlowTransport keeps cost in uncertain so human cancel (delta=0) does not falsely HALT."""
+    from reelforge.backends.base import StartEndFrameSpec
+    from reelforge.backends.flow import FlowBackend, FlowGate, StagedFlowTransport
+
+    now = [1000.0]
+    gate = FlowGate(tmp_path / "f.json", FlowPolicy(video_cost=24, global_gap_s=10), clock=lambda: now[0])
+    ob, ib = tmp_path / "ob", tmp_path / "ib"
+    ib.mkdir()
+    (ib / "balance.json").write_text(json.dumps({"balance": 100}), encoding="utf-8")
+    tr = StagedFlowTransport(ob, ib)
+    fb = FlowBackend(gate, tr)
+    s_img = tmp_path / "s.png"
+    s_img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    j = JobSpec(id="st-1", project="p1", kind="video", prompt="calm wave", frames=StartEndFrameSpec.lock(s_img), params={"start_only": True})
+    fb.submit(j)
+    st = gate.load()
+    assert st["owed"] == 0 and st["uncertain"] == 24
+    # If human did not submit (balance still 100), observe(100) must NOT falsely HALT!
+    gate.observe(100)
+    assert gate.state() == "READY"
+

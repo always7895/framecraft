@@ -57,8 +57,19 @@ MODEL_LICENSES: dict[str, ModelLicense] = {
     "diffrhythm_2": ModelLicense("diffrhythm_2", "L1", "allowed", "Apache-2.0", "DiffRhythm 2 music generation"),
     "breezyvoice": ModelLicense("breezyvoice", "L1", "allowed", "Apache-2.0", "BreezyVoice-ONNX Mandarin TTS"),
     "kokoro_82m": ModelLicense("kokoro_82m", "L1", "allowed", "Apache-2.0", "Kokoro-82M TTS weights"),
+    "qwen3_tts": ModelLicense("qwen3_tts", "L1", "allowed", "Apache-2.0", "Qwen3-TTS Apache-2.0; voice_design L1 commercial-safe, clone requires consent_recorded=True"),
+    "talker_t2av": ModelLicense("talker_t2av", "L1", "allowed", "Apache-2.0", "Talker-T2AV Apache-2.0 commercial-safe video-to-audio Foley"),
+    "vace": ModelLicense("vace", "L1", "allowed", "Apache-2.0", "VACE unified video editing framework (Apache-2.0); inherit base weight license via combined()"),
+    "framepack": ModelLicense("framepack", "L1", "allowed", "Apache-2.0", "FramePack O(1)-VRAM long-shot framework (Apache-2.0); inherit base weight license via combined()"),
+    "wan_animate": ModelLicense("wan_animate", "L1", "allowed", "Apache-2.0", "Wan-Animate character replacement (Apache-2.0); requires explicit face consent_recorded=True"),
+    "wan_s2v": ModelLicense("wan_s2v", "L1", "allowed", "Apache-2.0", "Wan-S2V speech-to-video (Apache-2.0); requires explicit face/voice consent_recorded=True"),
     # L2: Conditional (revenue cap, regional exclusions, subscription tier, or dataset caveats)
     "ltx_video": ModelLicense("ltx_video", "L2", "unknown", "LTX-Community", "Commercial allowed under $10M annual revenue cap"),
+    "ltx_2": ModelLicense("ltx_2", "L2", "unknown", "LTX-2-Community", "LTX-2 / LTX-2.5 synced AV + Retake; commercial allowed under $10M annual revenue cap"),
+    "moss_tts_builtin": ModelLicense(
+        "moss_tts_builtin", "L2", "unknown", "Apache-2.0-code/voice-rights",
+        "MOSS-TTS built-in voices require commercial license & consent verification",
+    ),
     "stable_audio_open_small": ModelLicense("stable_audio_open_small", "L2", "unknown", "Stability-Community", "Commercial allowed under $1M annual revenue cap"),
     "hunyuan_foley": ModelLicense("hunyuan_foley", "L2", "unknown", "Tencent-Hunyuan-Community", "Regional commercial exclusions apply (EU/UK/KR)"),
     "demucs_htdemucs": ModelLicense(
@@ -81,6 +92,10 @@ MODEL_LICENSES: dict[str, ModelLicense] = {
     "f5_tts": ModelLicense("f5_tts", "L3", "forbidden", "CC-BY-NC-4.0-weights", "Default F5-TTS pretrained weights are CC BY-NC 4.0"),
     "suno_free": ModelLicense("suno_free", "L3", "forbidden", "Suno-Basic-Free", "Suno Basic/Free outputs are strictly non-commercial"),
     "udio_free": ModelLicense("udio_free", "L3", "forbidden", "Udio-Free", "Udio Free tier outputs are strictly non-commercial"),
+    "omni2sound": ModelLicense(
+        "omni2sound", "L3", "forbidden", "CC-BY-NC-4.0",
+        "Omni2Sound weights are CC BY-NC 4.0 (strictly non-commercial); use talker_t2av for commercial V2A",
+    ),
 }
 
 

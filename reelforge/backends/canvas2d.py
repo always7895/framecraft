@@ -15,6 +15,7 @@ import math
 import os
 import re
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -52,15 +53,19 @@ def _rgb_tuple(hex_color: str) -> tuple[int, int, int]:
     return rgb(hex_color)
 
 
-def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    size = max(10, int(size))
-    for path in (os.environ.get("REELFORGE_FONT"), *_FONT_CANDIDATES):
+@lru_cache(maxsize=64)
+def _load_font_cached(env_font: str, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for path in (env_font, *_FONT_CANDIDATES):
         if path and Path(path).is_file():
             try:
                 return ImageFont.truetype(path, size)
             except OSError:
                 continue
     return ImageFont.load_default(size)
+
+
+def _load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    return _load_font_cached(os.environ.get("REELFORGE_FONT", ""), max(10, int(size)))
 
 
 def _ease_continuous(u: float) -> float:
@@ -148,7 +153,7 @@ class Canvas2DSpec(Strict):
     cta: str = Field(default="", max_length=60)
     progress: float = Field(default=0.82, ge=0.0, le=1.0)
     focal_mm: int = Field(default=35, ge=12, le=200)
-    camera_move: Literal["dolly_in", "pan_right", "tilt_up", "crane"] = "dolly_in"
+    camera_move: Literal["dolly_in", "dolly_out", "pan_right", "pan_left", "tilt_up", "crane"] = "dolly_in"
     # v4.1 viral motion-graphics & cinematography extensions
     camera_spec: CameraGrammar | None = None
     emit_matte: bool = False
@@ -1449,19 +1454,20 @@ def _build_flat_infographic_painter(
             # Matte slate outside active frame; rich moving volumetric atmosphere inside 2.39:1 active window
             img[:y0] = bg_bgr
             img[y1:] = bg_bgr
-            vp_x = width * (0.5 + (0.18 * math.sin(t * 1.9) if spec.camera_move == "pan_right" else 0.08 * math.sin(t * 1.6)))
+            pan_dir = -1.0 if spec.camera_move == "pan_left" else 1.0
+            vp_x = width * (0.5 + (0.18 * pan_dir * math.sin(t * 1.9) if spec.camera_move in ("pan_right", "pan_left") else 0.08 * math.sin(t * 1.6)))
             vp_y = y0 + active_h * (0.48 + (-0.12 * (e - 0.5) if spec.camera_move in ("tilt_up", "crane") else 0.04 * math.cos(t * 1.8)))
             # Scrolling volumetric anamorphic light pillars & parallax corridor columns inside active window
             pillar_col = tuple(min(255, c + 44) for c in bg_bgr)
             for k in range(7):
-                frac = ((k / 7.0) + t * 0.48) % 1.0
+                frac = ((k / 7.0) + pan_dir * t * 0.48) % 1.0
                 px = int(width * frac)
                 pw_col = max(8, int(width * (0.04 + 0.03 * math.sin(k + t * 2.0))))
                 cv2.rectangle(img, (px - pw_col // 2, y0), (px + pw_col // 2, y1), pillar_col, -1)
             # Converging perspective floor grid + moving horizon crossbars
             grid_col = tuple(min(255, c + 68) for c in bg_bgr)
             cv2.line(img, (0, int(vp_y)), (width, int(vp_y)), grid_col, 2, cv2.LINE_AA)
-            dolly_phase = (t * 1.35) % 1.0
+            dolly_phase = (1.0 - (t * 1.35) % 1.0) if spec.camera_move == "dolly_out" else ((t * 1.35) % 1.0)
             for k in range(-6, 7):
                 ex = int(vp_x + k * width * 0.20 * (1.0 + 0.35 * e))
                 cv2.line(img, (int(vp_x), int(vp_y)), (ex, y1), grid_col, 2, cv2.LINE_AA)

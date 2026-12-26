@@ -16,74 +16,31 @@ Architectural invariants:
 from __future__ import annotations
 
 import base64
-import binascii
-import ipaddress
-import json
 import os
-import urllib.parse
-import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
 
-from reelforge import net_guard
+from reelforge.backends._http_media import (
+    atomic_write_verified_media,
+    post_media_json,
+    validate_api_key_env,
+    validate_service_url,
+)
 from reelforge.backends.base import BackendError
-from reelforge.backends.http_job import mask_secret
 from reelforge.backends.registry import local_gpu_disabled, model_license
 from reelforge.media import conform, is_media, probe, sha256_file
-from reelforge.providers import API_KEY_ENV_RX
 
 MAX_ENHANCE_BYTES = 512 * 1024 * 1024  # 512 MiB safety bound
 
 
 def _validate_safe_url(endpoint: str, label: str = "enhance") -> tuple[str, bool]:
-    raw = endpoint.strip()
-    if not raw:
-        raise BackendError(f"{label}: endpoint URL is required")
-    u = urllib.parse.urlsplit(raw)
-    if u.username or u.password:
-        raise BackendError(f"{label}: endpoint URL must not embed credentials")
-    if u.query or u.fragment:
-        raise BackendError(f"{label}: endpoint URL must not contain query parameters or fragments")
-    host = (u.hostname or "").lower()
-    if not host:
-        raise BackendError(f"{label}: endpoint URL missing host")
-    is_loop = net_guard.is_local_host(host)
-    if u.scheme == "http":
-        if not is_loop:
-            raise BackendError(f"{label}: remote endpoint must use https://")
-    elif u.scheme != "https":
-        raise BackendError(f"{label}: unsupported URL scheme {u.scheme!r}")
-    try:
-        ipaddress.ip_address(host.strip("[]"))
-    except ValueError:
-        pass
-    else:
-        try:
-            net_guard.validate_ip(host.strip("[]"), allow_local=is_loop)
-        except net_guard.SSRFError as e:
-            raise BackendError(f"{label}: {e}") from e
-    if is_loop and local_gpu_disabled():
-        raise BackendError(f"{label}: local loopback worker blocked while --no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1 is active")
-    return raw.rstrip("/"), is_loop
+    return validate_service_url(endpoint, label=label)
 
 
 def _write_verified_video(data: bytes, dest: Path) -> Path:
-    if not data:
-        raise BackendError("enhance: worker returned empty video payload")
-    if len(data) > MAX_ENHANCE_BYTES:
-        raise BackendError(f"enhance: payload exceeds {MAX_ENHANCE_BYTES} byte limit")
-    out = Path(dest)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix or '.mp4'}")
-    try:
-        part.write_bytes(data)
-        if not is_media(part):
-            raise BackendError(f"enhance: worker output {out.name} is not a valid media container")
-        os.replace(part, out)
-        return out
-    finally:
-        part.unlink(missing_ok=True)
+    out, _ = atomic_write_verified_media(data, dest, label="enhance", max_bytes=MAX_ENHANCE_BYTES, default_suffix=".mp4")
+    return out
 
 
 class _HTTPEnhanceAdapter:
@@ -94,33 +51,13 @@ class _HTTPEnhanceAdapter:
     route_path: str = "/v1/enhance"
 
     def __init__(self, endpoint: str, *, api_key_env: str = "", timeout_s: float = 240.0):
-        self.endpoint, self.is_loopback = _validate_safe_url(endpoint, label=self.provider_id)
-        env_name = api_key_env.strip()
-        if env_name and not API_KEY_ENV_RX.fullmatch(env_name):
-            raise BackendError(f"{self.provider_id}: invalid api_key_env {env_name!r} (must match API key whitelist)")
-        self.api_key_env = env_name
+        self.endpoint, self.is_loopback = validate_service_url(endpoint, label=self.provider_id)
+        self.api_key_env = validate_api_key_env(api_key_env, label=self.provider_id)
         self.timeout_s = float(timeout_s)
 
     def rights(self) -> dict[str, str]:
         lic = model_license(self.model_key)
-        return {
-            "tier": lic.tier,
-            "commercial_use": lic.commercial_use,
-            "license_id": lic.license_id,
-            "caveat": lic.note,
-        }
-
-    def _token(self) -> str:
-        return os.environ.get(self.api_key_env, "").strip() if self.api_key_env else ""
-
-    def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json", "Accept": "application/octet-stream, video/mp4, application/json"}
-        tok = self._token()
-        if tok:
-            if self.endpoint.startswith("http://"):
-                raise BackendError(f"{self.provider_id}: refusing to send bearer token over plain HTTP")
-            headers["Authorization"] = f"Bearer {tok}"
-        return headers
+        return {"tier": lic.tier, "commercial_use": lic.commercial_use, "license_id": lic.license_id, "caveat": lic.note}
 
     def _post_clip(self, source: Path, dest: Path, params: dict[str, Any], *, require_same_frames: bool = False) -> dict[str, Any]:
         if self.is_loopback and local_gpu_disabled():
@@ -137,36 +74,17 @@ class _HTTPEnhanceAdapter:
             "source_sha256": sha256_file(src),
             "video_base64": base64.b64encode(src.read_bytes()).decode("ascii"),
         }
-        tok = self._token()
-        req = urllib.request.Request(
+        raw = post_media_json(
             f"{self.endpoint}{self.route_path}",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=self._headers(),
-            method="POST",
+            payload,
+            label=self.provider_id,
+            accept="application/octet-stream, video/mp4, application/json",
+            token_env=self.api_key_env,
+            strict_https_token=True,
+            timeout=self.timeout_s,
+            max_bytes=MAX_ENHANCE_BYTES,
+            json_b64_keys=("video_base64", "output_base64"),
         )
-        try:
-            with net_guard.urlopen_safe(req, timeout=self.timeout_s) as resp:
-                raw = resp.read(MAX_ENHANCE_BYTES + 1)
-                ctype = (resp.headers.get("Content-Type") or "").lower()
-        except Exception as e:
-            safe_msg = mask_secret(str(e), tok)
-            raise BackendError(f"{self.provider_id}: enhance request failed: {safe_msg}") from None
-        if len(raw) > MAX_ENHANCE_BYTES:
-            raise BackendError(f"{self.provider_id}: response exceeds {MAX_ENHANCE_BYTES} byte limit")
-        if "application/json" in ctype:
-            try:
-                obj = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as e:
-                raise BackendError(f"{self.provider_id}: invalid JSON response: {e}") from None
-            if not isinstance(obj, dict):
-                raise BackendError(f"{self.provider_id}: JSON response must be an object")
-            b64 = obj.get("video_base64") or obj.get("output_base64")
-            if not isinstance(b64, str) or not b64:
-                raise BackendError(f"{self.provider_id}: JSON response missing video_base64")
-            try:
-                raw = base64.b64decode(b64, validate=True)
-            except (binascii.Error, ValueError) as e:
-                raise BackendError(f"{self.provider_id}: invalid base64 video payload: {e}") from None
         out = _write_verified_video(raw, dest)
         info = probe(out)
         if require_same_frames and int(info["frames"]) < int(src_info["frames"]):

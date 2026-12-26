@@ -78,8 +78,8 @@ _KEN_BURNS_MOTION_MAP: dict[CameraTrajectory, str] = {
 _STORYBOARD_MOVE_MAP: dict[CameraTrajectory, str] = {
     "static": "dolly_in",
     "dolly_in": "dolly_in",
-    "dolly_out": "dolly_in",
-    "truck_left": "pan_right",
+    "dolly_out": "dolly_out",
+    "truck_left": "pan_left",
     "truck_right": "pan_right",
     "orbit": "pan_right",
     "crane_up": "crane",
@@ -172,7 +172,6 @@ def camera_to_threejs(spec: CameraGrammar, params: dict[str, Any] | None = None)
         dolly = max(-0.45, dolly - 0.08)
 
     cam: dict[str, Any] = {
-        **existing_cam,
         "orbit_deg": max(-360.0, min(360.0, orbit_deg)),
         "spin_deg": max(-1080.0, min(1080.0, spin_deg)),
         "dolly": round(max(-0.5, min(0.5, dolly)), 3),
@@ -180,6 +179,7 @@ def camera_to_threejs(spec: CameraGrammar, params: dict[str, Any] | None = None)
         "fov_deg": _focal_to_fov_deg(spec.focal_mm, spec.shot_size),
         "tilt_deg": round(max(-60.0, min(60.0, tilt_deg)), 2),
         "roll_deg": round(max(-45.0, min(45.0, roll_deg + dr)), 2),
+        **existing_cam,
     }
     out["camera"] = cam
     return out

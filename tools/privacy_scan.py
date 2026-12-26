@@ -8,7 +8,9 @@ Patterns below are generic. Names of clients or people do not belong in a public
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
+import json
 import re
 import subprocess
 import sys
@@ -57,22 +59,69 @@ PATTERNS = {name: re.compile(rx) for name, rx in {
 }.items()}
 
 
+# Exact necessary literal needles (case-sensitive if bool=False, case-insensitive if bool=True):
+# A regex can NEVER match `text` unless at least one of its needles is a substring.
+_NEEDLES: dict[str, tuple[bool, tuple[str, ...]]] = {
+    "github-token": (False, ("ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_")),
+    "openai-style-key": (False, ("sk-",)),
+    "google-api-key": (False, ("AIza",)),
+    "google-oauth-token": (False, ("ya29.",)),
+    "huggingface-token": (False, ("hf_",)),
+    "aws-key": (False, ("AKIA", "ASIA")),
+    "slack-token": (False, ("xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-")),
+    "runpod-key": (False, ("rpa_",)),
+    "modal-key": (False, ("ak-", "as-")),
+    "replicate-token": (False, ("r8_",)),
+    "fal-key": (False, (":",)),
+    "webhook-url": (False, ("://",)),
+    "private-key": (False, ("-----BEGIN ",)),
+    "bearer-token": (True, ("bearer",)),
+    "windows-user-path": (True, ("users",)),
+    "windows-project-path": (True, ("_projects",)),
+    "git-bash-path": (True, ("users/", "_projects/")),
+    "unix-home-path": (False, ("/home/", "/Users/")),
+    "private-endpoint": (True, (".trycloudflare.com", ".ngrok", ".proxy.runpod.net", ".ts.net")),
+    "private-address": (False, ("10.", "192.168.", "172.")),
+    "email": (False, ("@",)),
+}
+_UNI_ESC_RX = re.compile(r"\\+u([0-9a-fA-F]{4})")
+
+
 def normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text).lower()
 
 
+def _scan_chunk(text: str, terms: frozenset[str], skip: tuple[str, ...], line_offset: int = 0) -> set[tuple[int, str, str]]:
+    out: set[tuple[int, str, str]] = set()
+    low_ascii: str | None = None
+    for rule, rx in PATTERNS.items():
+        if rule in skip:
+            continue
+        ci, needles = _NEEDLES[rule]
+        if ci:
+            if low_ascii is None:
+                low_ascii = text.lower()
+            hay = low_ascii
+        else:
+            hay = text
+        if not any(n in hay for n in needles):
+            continue
+        for m in rx.finditer(text):
+            out.add((line_offset + text.count("\n", 0, m.start()) + 1, rule, m[0][:4] + "***"))
+    if terms:
+        low = normalize(text)
+        out |= {(line_offset + low.count("\n", 0, low.index(w)) + 1, "blocked-name", "***") for w in terms if w in low}
+    return out
+
+
 def scan_text(text: str, terms: frozenset[str] = frozenset(), skip: tuple[str, ...] = ()) -> list[tuple[int, str, str]]:
     """[(line, rule, masked match)]. Also looks at the text with \\uXXXX escapes decoded, as JSON and notebooks write them."""
-    versions = [text]
-    if re.search(r"\\+u[0-9a-fA-F]{4}", text):
-        versions.append(re.sub(r"\\+u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text).encode("utf-8", "replace").decode())
-    out = set()
-    for t in versions:
-        for rule, rx in PATTERNS.items():
-            if rule not in skip:
-                out |= {(t.count("\n", 0, m.start()) + 1, rule, m[0][:4] + "***") for m in rx.finditer(t)}
-        low = normalize(t)
-        out |= {(low.count("\n", 0, low.index(w)) + 1, "blocked-name", "***") for w in terms if w in low}
+    out = _scan_chunk(text, terms, skip, 0)
+    if "\\u" in text:
+        for idx, line in enumerate(text.splitlines()):
+            if "\\u" in line and _UNI_ESC_RX.search(line):
+                dec = _UNI_ESC_RX.sub(lambda m: chr(int(m[1], 16)), line).encode("utf-8", "replace").decode()
+                out |= _scan_chunk(dec, terms, skip, idx)
     return sorted(out)
 
 
@@ -135,6 +184,53 @@ def scan_dist(root: Path, terms: frozenset[str]) -> tuple[int, list[str]]:
     return n, found
 
 
+def _scan_git_history(root: Path, terms: frozenset[str]) -> list[str]:
+    """Scan all git commit metadata and patches, caching verified-clean commit OIDs in .git/reelforge_privacy_cache.json."""
+    oids_raw = git(root, "rev-list", "--all")
+    if oids_raw is None:
+        raise RuntimeError("git rev-list failed; refusing to report a clean scan")
+    all_oids = [o for o in oids_raw.splitlines() if o]
+    if not all_oids:
+        return []
+    cache_key = hashlib.blake2b(
+        Path(__file__).read_bytes() + b"\0" + "\n".join(sorted(terms)).encode("utf-8"),
+        digest_size=16,
+    ).hexdigest()
+    git_dir = root / ".git"
+    cache_file = (git_dir / "reelforge_privacy_cache.json") if git_dir.is_dir() else None
+    clean_set: set[str] = set()
+    if cache_file is not None and cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and cached.get("key") == cache_key and isinstance(cached.get("clean"), list):
+                clean_set = {str(x) for x in cached["clean"]}
+        except (OSError, ValueError):
+            clean_set = set()
+    new_oids = [o for o in all_oids if o not in clean_set]
+    if not new_oids:
+        return []
+    found: list[str] = []
+    batch_size = 150
+    for i in range(0, len(new_oids), batch_size):
+        batch = new_oids[i : i + batch_size]
+        meta = git(root, "log", "--no-walk", "--format=%h %an %ae %cn %ce %s %b", *batch)
+        body = git(root, "log", "--no-walk", "--format=commit %h", "-p", "--text", "--no-ext-diff", "--no-textconv", *batch)
+        if meta is None or body is None:
+            raise RuntimeError("git log failed; refusing to report a clean scan")
+        b_found = [f"git metadata: {rule} {match}" for _, rule, match in scan_text(meta, terms, skip=("email",))]
+        b_found += [f"git history: {rule} {match}" for rule, match in sorted({(r, m) for _, r, m in scan_text(body, terms)})]
+        if b_found:
+            found.extend(b_found)
+        else:
+            clean_set.update(batch)
+    if cache_file is not None and clean_set:
+        try:
+            cache_file.write_text(json.dumps({"key": cache_key, "clean": sorted(clean_set)}), encoding="utf-8")
+        except OSError:
+            pass
+    return found
+
+
 def scan_repo(root: Path, terms_file: Path | None = None) -> tuple[int, list[str]]:
     root = root.resolve()
     terms = frozenset(normalize(x.strip()) for f in (root / LOCAL_TERMS, terms_file) if f and (f == terms_file or f.is_file())
@@ -142,13 +238,7 @@ def scan_repo(root: Path, terms_file: Path | None = None) -> tuple[int, list[str
     checked = files(root)
     found = [x for p in checked for x in scan_blob(p.relative_to(root).as_posix(), p.read_bytes(), terms)]
     if (root / ".git").exists() and git(root, "rev-parse", "--verify", "-q", "HEAD"):
-        # Deleted content is still published with the history. Commit e-mails are normal metadata, so only that rule is left out there.
-        meta = git(root, "log", "--all", "--format=%h %an %ae %cn %ce %s %b")
-        body = git(root, "log", "--all", "--format=commit %h", "-p", "--text", "--no-ext-diff", "--no-textconv")
-        if meta is None or body is None:
-            raise RuntimeError("git log failed; refusing to report a clean scan")
-        found += [f"git metadata: {rule} {match}" for _, rule, match in scan_text(meta, terms, skip=("email",))]
-        found += [f"git history: {rule} {match}" for rule, match in sorted({(r, m) for _, r, m in scan_text(body, terms)})]
+        found += _scan_git_history(root, terms)
     extra, more = scan_dist(root, terms) if (root / ".git").exists() else (0, [])
     return len(checked) + extra, sorted(set(found + more))
 

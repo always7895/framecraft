@@ -341,20 +341,33 @@ def is_draft(video) -> bool:
     return DRAFT.encode() in p.stderr
 
 
-def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0, hold: bool = True) -> dict[str, str]:
-    """Make a clip from elsewhere fit the film: constant frame rate, size, H.264 yuv420p, exactly `frames` frames from in_s on, no sound.
+def conform(source, out, width: int, height: int, fps: int, frames: int, in_s: float = 0, hold: bool = True, *, keep_audio: bool = False) -> dict[str, str]:
+    """Make a clip from elsewhere fit the film: constant frame rate, size, H.264 yuv420p, exactly `frames` frames from in_s on.
 
+    By default drops audio (-an). Pass keep_audio=True (e.g. LTX-2/2.5 native synced AV) to preserve exact frame-locked AAC audio when present.
     Going up in frame rate blends neighbours, because repeated frames would be a defect of their own. Returns the colour facts that were assumed.
     hold=False: a clip that is too short by a single frame is refused as well."""
     assumed = missing_colors(source)
-    num, den = map(int, probe(source)["fps"].split("/"))
+    src_info = probe(source)
+    num, den = map(int, src_info["fps"].split("/"))
     change = f"framerate=fps={fps}" if den and num / den < fps else f"fps={fps}"
     # the last picture is held for one frame at most, the rounding of the rate change
     label = f"setparams={':'.join(f'{k}={v}' for k, v in assumed.items())}," if assumed else ""
     look = (f"{label}trim=start={in_s:.6f},setpts=PTS-STARTPTS,{change},{'tpad=stop=1:stop_mode=clone,' if hold else ''}"
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos+{EXACT},"
             f"crop={width}:{height},setsar=1,format=yuv420p")
-    run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", str(source), "-map", "0:v:0", "-vf", look, "-frames:v", str(frames), "-an", "-map_metadata", "-1",
+    has_audio = bool(keep_audio and src_info.get("channels", 0) > 0)
+    if has_audio:
+        dur_s = frames / fps
+        audio_args = [
+            "-map", "0:a:0",
+            "-af", f"atrim=start={in_s:.6f},asetpts=PTS-STARTPTS,apad,atrim=end={dur_s:.6f}",
+            "-c:a", "aac", "-b:a", "192k",
+        ]
+    else:
+        audio_args = ["-an"]
+    run([tool("ffmpeg"), "-v", "error", "-y", "-nostdin", "-i", str(source), "-map", "0:v:0", "-vf", look, "-frames:v", str(frames),
+         *audio_args, "-map_metadata", "-1",
          "-c:v", "libx264", "-crf", "12", "-preset", "fast", *lean(), *(x for k, v in assumed.items() for x in (f"-{k}", v)), "-r", str(fps), str(out)], out=out)
     if (got := probe(out)["frames"]) != frames:
         Path(out).unlink()
