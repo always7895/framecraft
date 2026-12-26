@@ -34,7 +34,7 @@ from reelforge.publish.receipts import state_dir
 
 CATEGORIES = ("runs", "cache", "temp", "downloads")
 DAY = 86400
-SOUND = re.compile(r"(?:score|mix|voiceover|master)_[AB]\.wav|master_[AB]\.made\.json")
+SOUND = re.compile(r"(?:score|bed|bed_foley|mix|voiceover|master)_[AB]\.wav|master_[AB]\.made\.json")
 # as Encoder, assemble(), atomic_write_text() and the download of fal_video name them
 LEFTOVER = re.compile(r".+\.[0-9a-f]{8}\.(?:tmp|part\.mp4(?:\.log)?)|.+\.mp4\.(?:log|\d+\.part)")
 STOCK = re.compile(r"(?:search-)?[0-9a-f]{32}\.(?:json|mp4)|[0-9a-f]{32}\.\d+\.part")

@@ -85,7 +85,8 @@ class Meta(Quiet):
     paid_partnership: bool = False
     own_brand: bool = False
     postiz: PostizTarget | None = None  # only for the platform postiz
-    NEW: ClassVar[frozenset[str]] = frozenset({"postiz"})
+    cover_mode: Literal["fixed", "smart"] = "fixed"
+    NEW: ClassVar[frozenset[str]] = frozenset({"postiz", "cover_mode"})
 
     @model_validator(mode="after")
     def _known(self):
@@ -153,11 +154,15 @@ def https(method: str, url: str, headers: dict[str, str], body: bytes | None = N
         raise OutcomeUnknown(f"connection failed: {e}") from None
 
 
+_ASPECT_RATIOS: dict[str, float] = {"9:16": 9 / 16, "16:9": 16 / 9, "1:1": 1.0}
+
+
 class SocialPublisher(ABC):
     """One platform. Subclasses set the limits and implement text_rows(), request() and send()."""
     name: str
     title: str
     env: tuple[str, ...] = ()       # variables needed to send; the first is the token
+    aspects: tuple[str, ...] = ("9:16",)
     max_s: float = 60
     min_s: float = 1
     max_bytes: int = 512 * 1024**2
@@ -194,12 +199,14 @@ class SocialPublisher(ABC):
     def precheck(self, f: dict, meta: Meta) -> list[Row]:
         """Film and text against this platform. f comes from facts()."""
         ratio = f["width"] / f["height"]
+        aspect_ok = any(abs(ratio - _ASPECT_RATIOS[a]) < 0.01 for a in self.aspects if a in _ASPECT_RATIOS)
+        aspect_limit = ", ".join(self.aspects)
         return [
             Row(check="container", value=f["container"], limit="mp4", ok=f["container"] == "mp4"),
             Row(check="video codec", value=f"{f['codec']} {f['pix_fmt']}", limit="h264 yuv420p", ok=(f["codec"], f["pix_fmt"]) == ("h264", "yuv420p")),
             Row(check="audio", value=f"{f['audio_codec'] or 'none'} {f['sample_rate']} Hz, {f['channels']} ch", limit="aac, up to 48 kHz, mono or stereo",
                 ok=f["audio_codec"] == "aac" and f["sample_rate"] <= 48000 and f["channels"] <= 2),
-            Row(check="aspect ratio", value=f"{f['width']}x{f['height']}", limit="9:16", ok=abs(ratio - 9 / 16) < 0.01),
+            Row(check="aspect ratio", value=f"{f['width']}x{f['height']}", limit=aspect_limit, ok=aspect_ok),
             Row(check="resolution", value=f"{f['width']}x{f['height']}", limit="at least 540x960", ok=min(f["width"], f["height"]) >= 540),
             Row(check="duration", value=f"{f['duration_s']:g} s", limit=f"{self.min_s:g} to {self.max_s:g} s", ok=self.min_s <= f["duration_s"] <= self.max_s),
             Row(check="frame rate", value=round(f["fps"], 3), limit=f"{self.fps[0]:g} to {self.fps[1]:g}, constant", ok=self.fps[0] <= f["fps"] <= self.fps[1] and f["cfr"]),

@@ -26,7 +26,7 @@ from reelforge.media import Encoder, contrast, luminance, probe, sha256_file, sh
 from .base import SHA256, BackendError, JobSpec, RenderBackend, RenderResult, Strict
 
 WEB = Path(__file__).parent / "web_renderer"
-SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
+SIZES = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)}
 HEX = r"^#[0-9a-fA-F]{6}$"
 MIN_CONTRAST = 4.5
 CHROMIUM_ARGS = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--force-color-profile=srgb", "--font-render-hinting=none"]
@@ -131,7 +131,7 @@ class SafeArea(Strict):
 
 
 class SceneSpec(Strict):
-    aspect: Literal["9:16", "16:9"] = "9:16"
+    aspect: Literal["9:16", "16:9", "1:1"] = "9:16"
     fps: int = Field(default=24, ge=1, le=60)
     total_frames: int = Field(default=96, ge=1, le=20000)
     seed: int = Field(default=0, ge=0, le=2**32 - 1)

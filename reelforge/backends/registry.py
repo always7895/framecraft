@@ -65,6 +65,7 @@ BACKENDS: dict[str, Backend] = {
     "threejs": Backend("threejs_fx", "ThreeJsBackend", "local CPU", "playwright and ffmpeg", free=True, commercial_use="allowed"),
     "manim": Backend("manim_fx", "ManimBackend", "local CPU", "manim", "local", 45, free=True, commercial_use="allowed"),
     "procedural": Backend("procedural", "ProceduralBackend", "local CPU", "nothing beyond ffmpeg", "local", 5, free=True, commercial_use="allowed"),
+    "canvas2d": Backend("canvas2d", "Canvas2DBackend", "local CPU", "nothing beyond ffmpeg", "local", 8, free=True, commercial_use="allowed"),
 }
 SOURCE = "source"  # not a backend: the shot is a finished clip that somebody provided
 _DISABLE_LOCAL_GPU = False
@@ -80,6 +81,21 @@ def local_gpu_disabled() -> bool:
     """True when --no-local-gpu or REELFORGE_DISABLE_LOCAL_GPU=1 (or legacy FRAMECRAFT_DISABLE_LOCAL_GPU=1) is active."""
     env = (env_get("DISABLE_LOCAL_GPU", "") or "").strip().lower()
     return _DISABLE_LOCAL_GPU or env in ("1", "true", "yes", "on")
+
+
+def uses_local_gpu(name: str) -> bool:
+    """True when backend `name` would execute on this machine's local GPU under current environment settings."""
+    if name in ("comfy_local", "diffusers_local"):
+        return True
+    if name == "custom":
+        from reelforge.net_guard import is_local
+        url = (env_get("COMFY_URL") or env_get("COMFY_LOCAL_URL") or "http://127.0.0.1:8188").strip()
+        return is_local(url)
+    if name == "swarmui":
+        from reelforge.net_guard import is_local
+        sw = (env_get("SWARMUI_URL", "") or "").strip()
+        return bool(sw) and is_local(sw)
+    return False
 
 
 def route_candidates(kind: str, *, engines: dict[str, tuple[str, ...]] | None = None, disable_local_gpu: bool | None = None) -> dict:
@@ -144,14 +160,31 @@ def native(backend: str, kind: str, params: dict, frames: int, fps: int) -> tupl
     return (need + step - 2) // step * step + 1 if step > 1 else need, rate
 
 
+def native_size(backend: str, kind: str, params: dict, width: int, height: int) -> tuple[int, int]:
+    """Align (width, height) to the model family's grid (e.g. 16 or 32) without upscaling, preserving aspect ratio closely."""
+    family = model(backend, params) if kind == "video" else None
+    own = params.get("grid")
+    if family:
+        grid = family.grid
+    elif type(own) is int and own > 0:
+        grid = own
+    elif kind == "image" and backend in ("comfy_remote", "comfy_local", "diffusers_local"):
+        grid = 16
+    else:
+        grid = 1
+    if grid <= 1:
+        return width, height
+    return max(grid, (width // grid) * grid), max(grid, (height // grid) * grid)
+
+
 def ready(name: str) -> bool | None:
     """True or False when it can be checked without the network, else None."""
-    if local_gpu_disabled() and (info := BACKENDS.get(name)) and info.lane == "local_gpu":
+    if local_gpu_disabled() and uses_local_gpu(name):
         return False
     module = {"threejs": "playwright", "manim": "manim", "diffusers_local": "diffusers"}.get(name)
     if module:
         return importlib.util.find_spec(module) is not None
-    if name == "procedural":
+    if name in ("procedural", "canvas2d"):
         return find_tool("ffmpeg") is not None
     if name == "blender_local":
         return bool(os.environ.get("REELFORGE_BLENDER") or shutil.which("blender"))

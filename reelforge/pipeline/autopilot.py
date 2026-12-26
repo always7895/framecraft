@@ -34,36 +34,39 @@ from pydantic import Field, model_validator
 
 from reelforge import __version__, hardware, memory, vram
 from reelforge.audio.tts import close_engine
-from reelforge.audio.voiceover import Timer, Voiceover, provider, synthesize, track
+from reelforge.audio.voiceover import Timer, Voiceover, pack_shot_segments, provider, resolve_segment_voice, synthesize, track
 from reelforge.audio.words import Words
 from reelforge.backends import fal_video
 from reelforge.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned, cache_key
 from reelforge.backends.flow import FlowPolicy
-from reelforge.backends.registry import BACKENDS, SOURCE, backend, known, local_gpu_disabled, model, native, ready
+from reelforge.backends.registry import BACKENDS, SOURCE, backend, known, local_gpu_disabled, model, native, native_size, ready, uses_local_gpu
+from reelforge.backends.threejs_fx import SafeArea
 from reelforge.cache import atomic_cache_write, ffmpeg_version, parallel_preprocess
-from reelforge.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, sha256_file, sha256_json
+from reelforge.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, probe, sha256_file, sha256_json
 from reelforge.orchestration.cpm_dag import Task, critical_path, index, schedule, verify_schedule
 from reelforge.post import audio_master, compose, subtitles
+from reelforge.post.audio_master import ShotFoley
 from reelforge.post.grade import Look
-from reelforge.post.master_assembler import Backing, Card, Chapter, Cut, Timeline, assemble, find_font
+from reelforge.post.master_assembler import Backing, BrandOverlay, Card, Chapter, Cut, Timeline, assemble, find_font
 from reelforge.post.transitions import Transition
 from reelforge.publish import Meta, publish_all
 from reelforge.publish.package import FilmChangedError
 from reelforge.publish.platforms import pick
 from reelforge.qa import declarative_eval, hook_gate, structure_gate, visual_report, vqa_gate
-from reelforge.schema.drama_bible import Character, EpisodeSpec, SeriesBible, ShotSpec, check_series
+from reelforge.schema.drama_bible import Character, EpisodeSpec, Product, SeriesBible, ShotSpec, check_series
 from reelforge.schema.provenance import Asset, IntendedUse, Provenance, Rights, combined
 from reelforge.sources import stock
 from reelforge.sources.base import Fetch, SourceError, fetch
+from reelforge.styles import get_style, safe_area_for_aspect
 
 from .report import ErrorCode, Report, Stage, Status
-from .timing import resolve_timing
+from .timing import VoiceTime, resolve_timing
 
 DRAFT_SIDE = 540  # short side of a draft
 DEMO = Path(__file__).with_name("demo_brief.json")
 # Which engine "auto" tries first for each kind of shot
-ENGINES = {"fx": ("procedural", "threejs", "manim"), "scene3d": ("blender_local", "colab"),
-           "video": ("comfy_remote", "colab", "flow", "diffusers_local", "comfy_local")}
+ENGINES = {"fx": ("procedural", "canvas2d", "threejs", "manim"), "scene3d": ("blender_local", "colab"),
+           "video": ("comfy_remote", "swarmui", "colab", "flow", "diffusers_local", "comfy_local")}
 class BriefShot(Quiet):
     id: str | None = Field(default=None, pattern=SAFE_ID)  # filled in when empty and written to brief.json; keep it when you reorder shots
     picture: str = Field(min_length=1)
@@ -78,7 +81,7 @@ class BriefShot(Quiet):
     source: SourceRef | None = None  # a finished clip; nothing is rendered
     stock_query: str = Field(default="", max_length=100)  # search Pexels and Pixabay for the clip instead of giving a source
     fetch: Fetch | None = None      # or let a source plugin deliver it: {"plugin": NAME, "ref": what the plugin wants to know}
-    camera: Literal["locked", "moving"] = "moving"  # locked: tripod or slide, a still background is only a warning
+    camera: Literal["moving", "locked", "2d_plate"] = "moving"  # locked: tripod or slide; 2d_plate: 2D foreground over static painted plate
     card: str = ""
     card_position: Literal["top", "center", "bottom"] = "bottom"
     card_style: Backing = "edge_band"
@@ -88,11 +91,16 @@ class BriefShot(Quiet):
     transition: Transition | None = None  # instead of enter. dissolve and slide ask the shot before for a longer clip
     estimate_s: float | None = Field(default=None, gt=0)
     characters: tuple[str, ...] = ()
-    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size", "fetch", "characters"})
+    product: str | None = None
+    cadence: Literal[1, 2, 3] = 1
+    keyframe_engine: str = ""
+    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size", "fetch", "characters", "product", "cadence", "keyframe_engine"})
 
     @model_validator(mode="after")
     def _engine(self):
         known(self.engine, "auto", SOURCE)
+        if self.keyframe_engine:
+            known(self.keyframe_engine)
         if self.engine == SOURCE and not (self.source or self.stock_query or self.fetch):
             raise ValueError("engine source needs a source file, a stock_query or fetch")
         if self.stock_query and (self.source or self.engine not in ("auto", SOURCE)):
@@ -108,7 +116,7 @@ class BriefShot(Quiet):
     def asset_ids(self) -> dict[str, str]:
         """Names of the assets of this shot in provenance.json."""
         return {"clip": self.source and self.source.asset_id or self.id, "start": self.start and self.start.asset_id or f"{self.id}-start",
-                "end": self.end and self.end.asset_id or f"{self.id}-end", "model": f"{self.id}-model"}
+                "end": self.end and self.end.asset_id or f"{self.id}-end", "keyframe": f"{self.id}-keyframe", "model": f"{self.id}-model"}
 
 
 class Brief(Quiet, Versioned):
@@ -132,10 +140,17 @@ class Brief(Quiet, Versioned):
     look: Look | None = None  # colour table and grain of the whole film
     characters: tuple[Character, ...] = ()
     chapters: tuple[Chapter, ...] = ()
-    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover", "look", "characters", "chapters"})
+    style: str = ""
+    safe_area: SafeArea = SafeArea()
+    products: tuple[Product, ...] = ()
+    foley: tuple[ShotFoley, ...] = ()
+    brand: BrandOverlay | None = None
+    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover", "look", "characters", "chapters", "style", "safe_area", "products", "foley", "brand"})
 
     @model_validator(mode="after")
     def _check(self):
+        if self.style:
+            get_style(self.style)
         lengths = {round(h.seconds * self.fps) for h in self.hooks}
         if len(lengths) != 1:
             raise ValueError("both hooks need the same length, or the A/B test compares two things at once")
@@ -154,6 +169,10 @@ class Brief(Quiet, Versioned):
             if any(x and x.in_s for x in (c.reference_image, c.style_anchor)):
                 raise ValueError(f"character {c.id}: in_s is for clips, not for reference images")
         char_set = set(char_ids)
+        prod_ids = [p.id for p in self.products]
+        if len(set(prod_ids)) != len(prod_ids):
+            raise ValueError("duplicate product id")
+        prod_set = set(prod_ids)
         used = {s.id for s in (*self.hooks, *self.shots) if s.id}
 
         def named(shot: BriefShot, name: str) -> BriefShot:
@@ -166,11 +185,16 @@ class Brief(Quiet, Versioned):
         object.__setattr__(self, "hooks", tuple(named(h, f"hook-{x}") for h, x in zip(self.hooks, "ab")))
         object.__setattr__(self, "shots", tuple(named(s, f"shot-{i:02d}") for i, s in enumerate(self.shots, 2)))
         shots = (*self.hooks, *self.shots)
-        if len({s.id for s in shots}) != len(shots):
+        shot_ids = {s.id for s in shots}
+        if len(shot_ids) != len(shots):
             raise ValueError("duplicate shot id")
         for s in shots:
             if bad := set(s.characters) - char_set:
                 raise ValueError(f"{s.id}: unknown characters {sorted(bad)}")
+            if s.product is not None and s.product not in prod_set:
+                raise ValueError(f"{s.id}: unknown product {s.product}")
+        if bad := {f.shot_id for f in self.foley if f.shot_id} - shot_ids:
+            raise ValueError(f"foley names unknown shots {sorted(bad)}")
         total_s = sum(max(1, round(s.seconds * self.fps)) for s in (self.hooks[0], *self.shots)) / self.fps
         prev_start, prev_end = -1.0, -1.0
         for ch in self.chapters:
@@ -185,11 +209,12 @@ class Brief(Quiet, Versioned):
             prev_start = ch.start_s
             prev_end = ch.end_s if ch.end_s is not None else -1.0
         voices = self.voiceover.segments if self.voiceover else ()
-        if bad := {v.shot_id for v in voices if v.shot_id} - {s.id for s in shots}:
+        if bad := {v.shot_id for v in voices if v.shot_id} - shot_ids:
             raise ValueError(f"voiceover names unknown shots {sorted(bad)}")
         char_assets = {aid for c in self.characters for aid in c.asset_ids().values()}
+        foley_assets = {f.source.asset_id or f"foley-{i}" for i, f in enumerate(self.foley) if f.source}
         names = [a.asset_id for a in self.assets]
-        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices} - char_assets:
+        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices} - char_assets - foley_assets:
             raise ValueError(f"assets describes {sorted(bad)}, but nothing in the brief has that id")
         if len(set(names)) != len(names):
             raise ValueError("duplicate asset_id")
@@ -198,6 +223,47 @@ class Brief(Quiet, Versioned):
     @property
     def audio_id(self) -> str:
         return self.audio and self.audio.asset_id or "audio"
+
+
+def from_demo(style: str = "") -> Brief:
+    """The offline demo brief, optionally styled with a StylePack (native/asset-driven/animatic CPU preview)."""
+    if not style:
+        return Brief.model_validate_json(DEMO.read_bytes())
+    pack = get_style(style)
+    base = json.loads(DEMO.read_text(encoding="utf-8"))
+    base["id"] = f"demo-{pack.id}"
+    base["style"] = pack.id
+    base["suite"] = pack.suite
+    base["safe_area"] = safe_area_for_aspect(base["width"], base["height"]).model_dump()
+    base["foley"] = [{"kind": pack.default_sfx, "at_s": 0.2, "seconds": 0.45}]
+
+    poses = ("point_board", "wave", "think", "jump")
+    speedlines = ("radial", "diagonal", "radial", "diagonal")
+    kb_motions = (pack.canvas2d_params.get("motion", "push_in"), "pan_lr", "pull_out", "specular_sweep")
+    cam_moves = ("dolly_in", "pan_right", "tilt_up", "crane")
+    mg_variants = (pack.canvas2d_params.get("variant", "title_split"), "gauge", "checklist", "packshot")
+
+    def styled_shot(shot: dict[str, Any], idx: int) -> dict[str, Any]:
+        params = dict(pack.canvas2d_params)
+        mode = params.get("mode", pack.canvas2d_mode)
+        if mode == "stick_figure":
+            params["pose"] = poses[idx % len(poses)]
+        elif mode == "manga_motion":
+            params["speedlines"] = speedlines[idx % len(speedlines)]
+        elif mode == "ken_burns_25d":
+            params["motion"] = kb_motions[idx % len(kb_motions)]
+        elif mode == "flat_infographic":
+            if params.get("variant") == "storyboard_animatic":
+                params["camera_move"] = cam_moves[idx % len(cam_moves)]
+            else:
+                params["variant"] = mg_variants[idx % len(mg_variants)]
+            if shot.get("card"):
+                params["title"] = shot["card"]
+        return shot | {"engine": "canvas2d", "params": params, "camera": pack.camera, "cadence": pack.cadence}
+
+    base["hooks"] = [styled_shot(h, 0) for h in base["hooks"]]
+    base["shots"] = [styled_shot(s, i) for i, s in enumerate(base["shots"], 1)]
+    return Brief.model_validate(base)
 
 
 def from_template(title: str, seed: int = 1) -> Brief:
@@ -234,18 +300,82 @@ class Autopilot:
         self.hooks = {v: brief.hooks["AB".index(v)] for v in self.variants}
         self.shots = {s.id: s for s in (*self.hooks.values(), *brief.shots)}
         self.characters = {c.id: c for c in brief.characters}
+        self.products = {p.id: p for p in brief.products}
+        self.style_pack = get_style(brief.style) if brief.style else None
+        self.effective_look: Look | None = brief.look
+        self.effective_safe_area: SafeArea = brief.safe_area
+        self.audio_mood: str = "neutral"
+        self.render_fidelity: str = ""
+        if self.style_pack is not None:
+            if brief.look is None and (self.style_pack.lut is not None or self.style_pack.grain > 0 or self.style_pack.letterbox != "none"):
+                self.effective_look = Look(lut=self.style_pack.lut, grain=self.style_pack.grain, letterbox=self.style_pack.letterbox)
+            if brief.safe_area == SafeArea():
+                self.effective_safe_area = safe_area_for_aspect(brief.width, brief.height)
+            self.audio_mood = self.style_pack.audio_mood
+            self.render_fidelity = self.style_pack.honesty_tier
         self.suite = declarative_eval.load_suite(brief.suite)
         self.stages: list[Stage] = []
         self.engine: dict[str, str] = {}
         self.jobs: dict[str, JobSpec] = {}
+        self.keyframe_jobs: dict[str, tuple[str, JobSpec]] = {}  # shot_id -> (kf_engine, T2I JobSpec)
+        self.pending_keyframes: set[str] = set()
         self.handles: dict[str, int] = {}  # frames that a clip needs behind its cut, for the dissolve or slide of the next shot
         self.twin: dict[str, str] = {}   # hook B when it shows the same picture as hook A: rendered and paid for once
         self.media: dict[str, Path] = {}  # shot: the clip that goes into the film
         self.sources = {k: s.source for k, s in self.shots.items() if s.source}  # finished clips; route() adds the stock footage
         self.stock: dict[str, stock.Clip] = {}
         self.voices = {s.id: s for s in brief.voiceover.segments} if brief.voiceover else {}
+        self.card_ends: dict[str, dict[str, float]] = {}  # variant -> {segment_id: card_end_s}
         if bad := set(self.paid.get("force_resend", ())) - self.shots.keys():
             raise ValueError(f"--force-resend names unknown shots {sorted(bad)}")
+
+    def _build_series(self, engines: dict[str, str] | None = None) -> SeriesBible:
+        def chosen_backend(shot_id: str) -> str:
+            if engines and shot_id in engines:
+                return engines[shot_id]
+            s = self.shots[shot_id]
+            if s.engine != "auto":
+                return s.engine
+            if s.source or s.stock_query or s.fetch:
+                return SOURCE
+            return ENGINES[s.kind][0] if ENGINES[s.kind] else "procedural"
+
+        def episode(v: str) -> EpisodeSpec:
+            shots = [
+                ShotSpec(
+                    id=t.id,
+                    first=t.first,
+                    last=t.last,
+                    backend=chosen_backend(t.id),
+                    scene="main",
+                    picture=self.shots[t.id].picture,
+                    cause=self.shots[t.id].cause,
+                    characters=self.shots[t.id].characters,
+                    product=self.shots[t.id].product,
+                    card=self.shots[t.id].card,
+                )
+                for t in self.timing[v].shots
+            ]
+            return EpisodeSpec(id=f"film-{v.lower()}", title=self.b.meta.title, description=self.b.meta.description, total_frames=self.total, shots=tuple(shots))
+
+        return SeriesBible(
+            title=self.b.meta.title,
+            fps=self.b.fps,
+            characters=self.b.characters,
+            products=self.b.products,
+            scenes={"main": self.b.scene},
+            episodes=tuple(episode(v) for v in self.variants),
+        )
+
+    def _prompt(self, k: str) -> str:
+        s = self.shots[k]
+        parts = [f"{s.picture}. Motion: {s.cause}. {self.b.scene}"]
+        for cid in s.characters:
+            if ch := self.characters.get(cid):
+                parts.append(f"{ch.name}: {ch.look}.")
+        if s.product and (prod := self.products.get(s.product)):
+            parts.append(f"Product: {prod.name}.")
+        return " ".join(parts)
 
     # ---------- 0 ----------
     def resolve(self) -> dict:
@@ -255,7 +385,10 @@ class Autopilot:
         # a dissolve or slide shows the shot before for longer; only those shots get a longer clip
         after = {a.id: self.shots[b.id].transition for t in self.timing.values() for a, b in zip(t.shots, t.shots[1:])}
         self.handles = {k: t.handle for k, t in after.items() if t and t.handle}
+        self.series = self._build_series()
         row = {"status": Status.PASS, "fps": self.b.fps, "frames": self.total, "variants": {v: {s.id: [s.first, s.last] for s in t.shots} for v, t in self.timing.items()}}
+        if self.style_pack is not None:
+            row |= {"style": self.style_pack.id, "render_fidelity": self.render_fidelity}
         if any(t.voice for t in self.timing.values()):
             try:
                 row |= {"voice": self.speak()}
@@ -270,24 +403,60 @@ class Autopilot:
     def speak(self) -> dict:
         """Narration, its words and subtitle files for every film. Done first: a text that is too long shows before a shot is rendered or paid for."""
         rooms = {x.id: x for t in self.timing.values() for x in t.voice}
+        eff_voices = {k: resolve_segment_voice(self.voices[k], self.characters) for k in rooms}
         bad = []
         for k in rooms:
             s = self.voices[k]
             try:
-                bad += [f"{k}: {e}" for e in provider(s).errors(s.voice, s.speed)]
+                bad += [f"{k}: {e}" for e in provider(s).errors(eff_voices[k], s.speed)]
             except BackendError as e:
                 bad.append(f"{k}: {e}")
         if bad:
             raise BackendError("; ".join(bad))
         # shortcut: one after the other, and kokoro loads its model for each; batch them if films get dozens of segments
         try:
-            clips = {k: synthesize(self.voices[k], self.out / "voice") for k in rooms}
+            clips = {k: synthesize(self.voices[k], self.out / "voice", voice=eff_voices[k]) for k in rooms}
         finally:
             close_engine()  # its memory is free again before anything is rendered
-        for k, clip in clips.items():
-            got, room = audio_seconds(clip), rooms[k].end_s - rooms[k].start_s
-            if got > room + Encoder.AUDIO_TOLERANCE_S:
-                raise AudioDurationMismatchError(f"narration {k} lasts {got:.2f} s and has {room:.2f} s; shorten the text, raise speed, or give it more time")
+        durs = {k: audio_seconds(clip) for k, clip in clips.items()}
+        for v, t in self.timing.items():
+            if not t.voice:
+                continue
+            shot_spans = {st.id: (st.first / self.b.fps, (st.last + 1) / self.b.fps) for st in t.shots}
+            by_shot: dict[str, list[VoiceTime]] = {}
+            explicit: list[VoiceTime] = []
+            for x in t.voice:
+                s = self.voices[x.id]
+                if s.shot_id is not None and s.shot_id in shot_spans:
+                    by_shot.setdefault(s.shot_id, []).append(x)
+                else:
+                    explicit.append(x)
+            updated: list[VoiceTime] = []
+            c_ends: dict[str, float] = {}
+            for x in explicit:
+                got, room = durs[x.id], x.end_s - x.start_s
+                if got > room + Encoder.AUDIO_TOLERANCE_S:
+                    raise AudioDurationMismatchError(f"narration {x.id} lasts {got:.2f} s and has {room:.2f} s; shorten the text, raise speed, or give it more time")
+                updated.append(x)
+                c_ends[x.id] = x.end_s
+            for shot_id, group in by_shot.items():
+                shot_a, shot_b = shot_spans[shot_id]
+                if len(group) == 1:
+                    x = group[0]
+                    got, room = durs[x.id], x.end_s - x.start_s
+                    if got > room + Encoder.AUDIO_TOLERANCE_S:
+                        raise AudioDurationMismatchError(f"narration {x.id} lasts {got:.2f} s and has {room:.2f} s; shorten the text, raise speed, or give it more time")
+                    updated.append(x)
+                    c_ends[x.id] = x.end_s
+                else:
+                    segs = [self.voices[x.id] for x in group]
+                    packed = pack_shot_segments(segs, {seg.id: durs[seg.id] for seg in segs}, shot_a, shot_b, self.b.fps)
+                    for seg, p in zip(segs, packed):
+                        updated.append(VoiceTime(id=seg.id, start_s=p.audio_start_s, end_s=p.audio_end_s))
+                        c_ends[seg.id] = p.card_end_s
+            updated.sort(key=lambda x: x.start_s)
+            self.timing[v] = t.model_copy(update={"voice": tuple(updated)})
+            self.card_ends[v] = c_ends
         timer = Timer(self.b.voiceover)
         timed = {k: timer.words(self.voices[k], clip) for k, clip in clips.items()}
         for v, t in self.timing.items():
@@ -316,19 +485,68 @@ class Autopilot:
                 new = old
         atomic_write_json(self.words(v), new.model_dump(mode="json"))
         look = self.b.voiceover.captions
-        subtitles.write(new, self.out, f"subtitles_{v}", self.b.width, self.b.height,
+        subtitles.write(new, self.out, f"subtitles_{v}", self.b.width, self.b.height, safe_area=self.effective_safe_area,
                         **(look.model_dump(include={"color", "highlight_color", "size", "position"}) if look else {}))
+
+    def keyframe_path(self, k: str) -> Path:
+        """Rendered or delivered T2I keyframe PNG for a 2-stage keyframe_engine shot."""
+        return self.out / "clips" / f"{self.twin.get(k, k)}-keyframe.png"
+
+    def keyframe_mark(self, k: str) -> dict:
+        f = self.out / "clips" / f"{self.twin.get(k, k)}-keyframe.done.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+
+    def keyframe_job(self, k: str) -> JobSpec:
+        """Build the Stage 3a T2I keyframe JobSpec for a shot with keyframe_engine."""
+        s = self.shots[k]
+        kf_eng = s.keyframe_engine
+        kf_params = dict(s.params.get("keyframe_params", {})) if isinstance(s.params.get("keyframe_params"), dict) else {}
+        char_refs = tuple(ref for cid in s.characters if (ch := self.characters.get(cid)) for ref in (ch.reference_image, ch.style_anchor) if ref)
+        refs = {"refs": char_refs} if char_refs else {}
+        nat_w, nat_h = native_size(kf_eng, "image", kf_params, self.b.width, self.b.height)
+        place = next((i for i, x in enumerate(self.b.shots, 1) if x.id == k), 0)
+        size_overrides = {key: s.job[key] for key in ("width", "height") if key in s.job}
+        return JobSpec(**{
+            "id": f"{k}-keyframe",
+            "project": self.b.id,
+            "kind": "image",
+            "prompt": self._prompt(k),
+            "width": nat_w,
+            "height": nat_h,
+            "fps": self.b.fps,
+            "num_frames": 1,
+            "seed": self.b.seed + place,
+            "params": kf_params,
+            **refs,
+            **size_overrides,
+        })
 
     def job(self, k: str, engine: str) -> JobSpec:
         """The job of a shot as this engine can deliver it. Its clip is cut and converted to the film afterwards."""
         s = self.shots[k]
-        frames = {"frames": StartEndFrameSpec.lock(s.start.path, s.end.path if s.end else None)} if s.start else {}
+        if s.start:
+            frames = {"frames": StartEndFrameSpec.lock(s.start.path, s.end.path if s.end else None)}
+        elif s.keyframe_engine:
+            kf_png = self.out / "clips" / f"{k}-keyframe.png"
+            if kf_png.is_file():
+                frames = {"frames": StartEndFrameSpec.lock(kf_png, s.end.path if s.end else None)}
+            else:
+                frames = {"frames": StartEndFrameSpec(
+                    start=kf_png,
+                    start_sha256="0" * 64,
+                    end=s.end.path if s.end else None,
+                    end_sha256=sha256_file(s.end.path) if s.end else None,
+                )}
+        else:
+            frames = {}
         char_refs = tuple(ref for cid in s.characters if (ch := self.characters.get(cid)) for ref in (ch.reference_image, ch.style_anchor) if ref)
         refs = {"refs": char_refs} if char_refs else {}
         count, fps = native(engine, s.kind, s.params, self.need(k), self.b.fps)
+        nat_w, nat_h = native_size(engine, s.kind, s.params, self.b.width, self.b.height)
         place = next((i for i, x in enumerate(self.b.shots, 1) if x.id == k), 0)  # all hooks share one seed
-        return JobSpec(**{"id": k, "project": self.b.id, "kind": s.kind, "prompt": f"{s.picture}. Motion: {s.cause}. {self.b.scene}", "width": self.b.width,
-                          "height": self.b.height, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": s.params, **frames, **refs, **s.job})
+        i2v_params = {pk: pv for pk, pv in s.params.items() if pk != "keyframe_params"} if s.keyframe_engine else s.params
+        return JobSpec(**{"id": k, "project": self.b.id, "kind": s.kind, "prompt": self._prompt(k), "width": nat_w,
+                          "height": nat_h, "fps": fps, "num_frames": count, "seed": self.b.seed + place, "params": i2v_params, **frames, **refs, **s.job})
 
     def find_stock(self) -> None:
         """Clips for the shots with a stock_query, none of them twice in a film, and those of source plugins. Both hooks share one when they ask for the same."""
@@ -362,37 +580,50 @@ class Autopilot:
             if k in self.sources:
                 self.engine[k] = SOURCE
                 continue
-            if s.engine != "auto" and local_gpu_disabled() and BACKENDS[s.engine].lane == "local_gpu":
+            pending_kf_err = ""
+            if s.keyframe_engine and s.start is None:
+                if local_gpu_disabled() and uses_local_gpu(s.keyframe_engine):
+                    raise BackendError(f"{k}-keyframe: engine {s.keyframe_engine} blocked because local GPU is disabled (--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)")
+                kf_job = self.keyframe_job(k)
+                if kf_errors := backend(s.keyframe_engine, self.out / "clips").validate(kf_job):
+                    raise BackendError(f"{k}-keyframe: {s.keyframe_engine}: {'; '.join(kf_errors)}")
+                self.keyframe_jobs[k] = (s.keyframe_engine, kf_job)
+                kf_png = self.out / "clips" / f"{k}-keyframe.png"
+                if not kf_png.is_file():
+                    self.pending_keyframes.add(k)
+                    pending_kf_err = f"start frame missing: {kf_png.name}"
+            if s.engine != "auto" and local_gpu_disabled() and uses_local_gpu(s.engine):
                 raise BackendError(f"{k}: engine {s.engine} blocked because local GPU is disabled (--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)")
             tried = {}
             for name in ENGINES[s.kind] if s.engine == "auto" else (s.engine,):
                 if s.engine == "auto" and ready(name) is False:
-                    tried[name] = "local GPU disabled" if local_gpu_disabled() and BACKENDS[name].lane == "local_gpu" else "not installed or not configured"
+                    tried[name] = "local GPU disabled" if local_gpu_disabled() and uses_local_gpu(name) else "not installed or not configured"
                     continue
                 job = self.job(k, name)
-                if not (errors := backend(name, self.out / "clips").validate(job)):
+                raw_errors = backend(name, self.out / "clips").validate(job)
+                errors = [e for e in raw_errors if not pending_kf_err or e != pending_kf_err]
+                if not errors:
                     break
                 tried[name] = "; ".join(errors)
             else:
                 raise BackendError(f"{k}: no engine can render this shot: {tried}")
             self.engine[k] = name
             a, b = self.hooks.get("A"), self.hooks.get("B")
-            if a and b and k == b.id and self.engine[a.id] == name and self.jobs.get(a.id) == job.model_copy(update={"id": a.id}):
+            if a and b and k == b.id and self.engine[a.id] == name and self.jobs.get(a.id) == job.model_copy(update={"id": a.id}) and k not in self.keyframe_jobs:
                 self.twin[k] = a.id
             else:
                 self.jobs[k] = job
         found = {k: c.rights.get("source_url") or c.provider for k, c in self.stock.items()}
-        return {"status": Status.PASS, "engines": dict(self.engine), **({"stock": found} if found else {})}
+        row = {"status": Status.PASS, "engines": dict(self.engine), **({"stock": found} if found else {})}
+        if self.keyframe_jobs:
+            row["keyframe_engines"] = {k: eng for k, (eng, _) in self.keyframe_jobs.items()}
+        if self.style_pack is not None:
+            row |= {"style": self.style_pack.id, "render_fidelity": self.render_fidelity}
+        return row
 
     # ---------- 1 ----------
     def storyboard(self) -> dict:
-        def episode(v):
-            shots = [ShotSpec(id=t.id, first=t.first, last=t.last, backend=self.engine[t.id], scene="main", picture=self.shots[t.id].picture, cause=self.shots[t.id].cause,
-                              characters=self.shots[t.id].characters, card=self.shots[t.id].card) for t in self.timing[v].shots]
-            return EpisodeSpec(id=f"film-{v.lower()}", title=self.b.meta.title, description=self.b.meta.description, total_frames=self.total, shots=tuple(shots))
-
-        self.series = SeriesBible(title=self.b.meta.title, fps=self.b.fps, characters=self.b.characters, scenes={"main": self.b.scene},
-                                  episodes=tuple(episode(v) for v in self.variants))
+        self.series = self._build_series(self.engine)
         atomic_write_json(self.out / "storyboard.json", self.series.model_dump(mode="json"))
         row = {"status": Status.PASS, "shots": len(self.b.shots) + 1, "frames": self.total, "hooks": {v: h.card or h.picture for v, h in self.hooks.items()}}
         if len(self.hooks) == 2:
@@ -403,8 +634,28 @@ class Autopilot:
 
     # ---------- 2 ----------
     def plan(self) -> dict:
-        tasks = [Task(id=k, lane=BACKENDS[e].lane or e, duration_s=self.shots[k].estimate_s or BACKENDS[e].estimate_s, project=k,
-                      credits=FlowPolicy().cost(self.shots[k].kind) if e == "flow" else 0) for k, e in self.engine.items() if k in self.jobs]
+        tasks = [
+            Task(
+                id=f"{k}-keyframe",
+                lane=BACKENDS[kf_eng].lane or kf_eng,
+                duration_s=BACKENDS[kf_eng].estimate_s,
+                project=k,
+                credits=FlowPolicy().cost("image") if kf_eng == "flow" else 0,
+            )
+            for k, (kf_eng, _) in self.keyframe_jobs.items()
+        ]
+        tasks += [
+            Task(
+                id=k,
+                lane=BACKENDS[e].lane or e,
+                duration_s=self.shots[k].estimate_s or BACKENDS[e].estimate_s,
+                project=k,
+                deps=(f"{k}-keyframe",) if k in self.keyframe_jobs else (),
+                credits=FlowPolicy().cost(self.shots[k].kind) if e == "flow" else 0,
+            )
+            for k, e in self.engine.items()
+            if k in self.jobs
+        ]
         made = tuple(t.id for t in tasks)
         # names with a dot cannot collide with a shot id
         tasks += [Task(id="film.sound", lane="local", duration_s=5), Task(id="film.assembly", lane="local", duration_s=15, deps=(*made, "film.sound")),
@@ -437,6 +688,64 @@ class Autopilot:
         clips = self.out / "clips"
         clips.mkdir(parents=True, exist_ok=True)
         waiting: dict[str, str] = {}
+
+        def _uses_local_gpu(eng: str) -> bool:
+            return uses_local_gpu(eng)
+
+        def _is_local_comfy(eng: str) -> bool:
+            return eng in ("comfy_local", "custom") and _uses_local_gpu(eng)
+
+        # Phase 3a: batch all T2I keyframes before Phase 3b I2V
+        kf_todo: list[tuple[str, str, JobSpec, str]] = []
+        kf_rendered: list[str] = []
+        kf_gpu_engines: set[str] = set()
+        for k, (kf_eng, kf_job) in self.keyframe_jobs.items():
+            kf_free = BACKENDS[kf_eng].free
+            kf_path = self.keyframe_path(k)
+            atomic_write_json(clips / f"{k}-keyframe.job.json", {"engine": kf_eng, "job": kf_job.model_dump(mode="json")})
+            kf_key, kf_old = cache_key(kf_eng, kf_job, backend(kf_eng, clips).workflow(kf_job)), self.keyframe_mark(k)
+            if kf_path.is_file():
+                ours = kf_old.get("clip") == sha256_file(kf_path)
+                if ours and kf_old.get("job") == kf_key or not ours and not kf_free:
+                    continue
+            if not kf_free and not self.submit:
+                waiting[f"{k}-keyframe"] = f"{kf_eng}: run again with --submit, or put the finished keyframe at clips/{k}-keyframe.png"
+            else:
+                kf_todo.append((k, kf_eng, kf_job, kf_key))
+
+        for k, kf_eng, kf_job, kf_key in kf_todo:
+            if local_gpu_disabled() and _uses_local_gpu(kf_eng):
+                waiting[f"{k}-keyframe"] = f"{kf_eng}: blocked because local GPU is disabled (--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
+                continue
+            try:
+                engine = backend(kf_eng, clips, self.paid)
+                r = engine.resume(kf_job) or engine.submit(kf_job)
+            except (BackendError, OSError) as e:
+                waiting[f"{k}-keyframe"] = f"{kf_eng}: {e}"
+                continue
+            if r.status != "succeeded":
+                waiting[f"{k}-keyframe"] = f"{kf_eng}: {r.metadata.get('next', 'handed over')}; then put the keyframe at clips/{k}-keyframe.png"
+                continue
+            kf_path = self.keyframe_path(k)
+            if r.outputs[0].resolve() != kf_path.resolve():
+                r.outputs[0].replace(kf_path)
+            atomic_write_json(clips / f"{k}-keyframe.done.json", {"job": kf_key, "clip": sha256_file(kf_path)})
+            kf_rendered.append(f"{k}-keyframe")
+            if _uses_local_gpu(kf_eng):
+                kf_gpu_engines.add(kf_eng)
+
+        if waiting:
+            return {"engines": self.engine, "rendered": kf_rendered, "waiting": waiting, "status": Status.WAITING, "error_code": ErrorCode.CLIP_MISSING}
+
+        # Re-lock real PNG SHA-256 on all 2-stage I2V jobs before computing cache_key / submitting Phase 3b
+        for k in self.keyframe_jobs:
+            if k in self.jobs:
+                kf_path = self.keyframe_path(k)
+                s = self.shots[k]
+                locked = StartEndFrameSpec.lock(kf_path, s.end.path if s.end else None)
+                self.jobs[k] = self.jobs[k].model_copy(update={"frames": locked})
+                self.pending_keyframes.discard(k)
+
         todo = []
         for k, job in self.jobs.items():
             free = BACKENDS[self.engine[k]].free
@@ -465,24 +774,8 @@ class Autopilot:
             atomic_write_json(clips / f"{k}.done.json", {"job": key, "clip": sha256_file(self.clip(k))})
             return k, ""
 
-        def _uses_local_gpu(eng: str) -> bool:
-            if eng in ("comfy_local", "diffusers_local"):
-                return True
-            if eng == "custom":
-                from reelforge.net_guard import is_local
-                u = os.environ.get("REELFORGE_COMFY_URL") or os.environ.get("REELFORGE_COMFY_LOCAL_URL") or vram.DEFAULT_COMFY_URL
-                return is_local(u)
-            if eng == "swarmui":
-                from reelforge.net_guard import is_local
-                u = os.environ.get("REELFORGE_SWARMUI_URL", "").strip()
-                return bool(u) and is_local(u)
-            return False
-
-        def _is_local_comfy(eng: str) -> bool:
-            return eng in ("comfy_local", "custom") and _uses_local_gpu(eng)
-
         todo.sort(key=lambda x: self.start[x[0]])
-        light = [x for x in todo if self.engine[x[0]] == "procedural"]
+        light = [x for x in todo if self.engine[x[0]] in ("procedural", "canvas2d")]
         with ThreadPoolExecutor(1 if memory.low() else 4) as pool:
             light_done = list(pool.map(one, light))
         heavy = [x for x in todo if x not in light]
@@ -492,6 +785,9 @@ class Autopilot:
             (x for x in heavy if _uses_local_gpu(self.engine[x[0]])),
             key=lambda x: (self.engine[x[0]], self.start[x[0]]),
         )
+        # Release VRAM ONCE when crossing from Phase 3a local-GPU T2I engine into a different Phase 3b local-GPU I2V engine
+        if kf_gpu_engines and gpu_heavy and (set(self.engine[x[0]] for x in gpu_heavy) != kf_gpu_engines):
+            vram.release_local_gpu()
         heavy_done, prev_eng = [one(x) for x in cpu_heavy], None
         for item in gpu_heavy:
             cur_eng = self.engine[item[0]]
@@ -505,7 +801,7 @@ class Autopilot:
             vram.release_local_gpu()
         done = light_done + heavy_done
         waiting |= {k: why for k, why in done if why}
-        row = {"engines": self.engine, "rendered": [k for k, why in done if not why], "waiting": waiting}
+        row = {"engines": self.engine, "rendered": [*kf_rendered, *(k for k, why in done if not why)], "waiting": waiting}
         if waiting:
             return row | {"status": Status.WAITING, "error_code": ErrorCode.CLIP_MISSING}
         unique_shots = list(dict.fromkeys(self.twin.get(k, k) for k in self.shots))
@@ -536,25 +832,29 @@ class Autopilot:
         cuts, cards = [], []
         for t in self.timing[variant].shots:
             s, n = self.shots[t.id], t.frames
-            cuts.append(Cut(id=t.id, first=t.first, last=t.last, source=self.media.get(t.id, self.clip(t.id)), enter=s.enter, transition=s.transition, camera=s.camera))
+            cuts.append(Cut(id=t.id, first=t.first, last=t.last, source=self.media.get(t.id, self.clip(t.id)),
+                            enter=s.enter, transition=s.transition, camera=s.camera, cadence=s.cadence))
             if s.card:
                 inset = min(2, n // 8)
                 cards.append(Card(text=s.card, first=t.first + inset, last=t.last - inset, position=s.card_position, backing=s.card_style,
                                   motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=s.card_size or (0.085 if s is self.hooks[variant] else 0.07)))
         voice = self.timing[variant].voice
         if voice and (look := self.b.voiceover.captions):
-            cards += [Card(mode="karaoke", words=self.words(variant), first=round(x.start_s * self.b.fps), last=max(round(x.start_s * self.b.fps), round(x.end_s * self.b.fps) - 1),
+            c_ends = self.card_ends.get(variant, {})
+            cards += [Card(mode="karaoke", words=self.words(variant), first=round(x.start_s * self.b.fps),
+                           last=max(round(x.start_s * self.b.fps), round(c_ends.get(x.id, x.end_s) * self.b.fps) - 1),
                            second_line=self.voices[x.id].second_line, **look.model_dump()) for x in voice]
         return Timeline(
             width=self.b.width, height=self.b.height, fps=self.b.fps, total_frames=self.total,
-            cuts=tuple(cuts), cards=tuple(cards), audio=audio, look=self.b.look, chapters=self.b.chapters,
+            cuts=tuple(cuts), cards=tuple(cards), safe_area=self.effective_safe_area,
+            audio=audio, look=self.effective_look, chapters=self.b.chapters, brand=self.b.brand,
             audio_loop=bool(self.b.audio and self.b.audio_loop and not voice),
             sync_evidence="measured" if self.b.audio else "by_construction",
         )
 
     def look(self) -> dict:
         used = list(self.shots.values())
-        if self.b.look and (errors := self.b.look.errors()):
+        if self.effective_look and (errors := self.effective_look.errors()):
             raise ValueError("; ".join(errors))
         for v in self.variants:
             self.timeline(v, None)  # raises when a card does not fit its shot
@@ -589,18 +889,41 @@ class Autopilot:
 
         def one(v):
             t = self.timing[v]
-            mix = self.b.audio.path if self.b.audio else audio_master.score(t.starts, t.total_frames, self.b.fps, self.out / f"score_{v}.wav", self.b.seed)
+            total_s = self.total / self.b.fps
+            if self.b.audio:
+                mix = audio_master.prepare_bed(self.b.audio.path, self.out / f"bed_{v}.wav", total_s=total_s, loop=bool(self.b.audio_loop))
+            else:
+                mix = audio_master.score(t.starts, t.total_frames, self.b.fps, self.out / f"score_{v}.wav", self.b.seed, mood=self.audio_mood)
+            foley_meta: dict[str, Any] | None = None
+            if self.b.foley:
+                shot_starts = {st.id: st.first / self.b.fps for st in t.shots}
+                variant_cues = []
+                for cue in self.b.foley:
+                    if cue.shot_id is None:
+                        variant_cues.append(cue)
+                    elif cue.shot_id in shot_starts:
+                        variant_cues.append(cue.model_copy(update={"at_s": shot_starts[cue.shot_id] + cue.at_s}))
+                if variant_cues:
+                    bed_foley = self.out / f"bed_foley_{v}.wav"
+                    foley_meta = audio_master.mix_foley(mix, variant_cues, bed_foley, total_s=total_s, fps=self.b.fps, foley_out=self.out / f"foley_{v}.wav")
+                    mix = bed_foley
             if not t.voice:
-                return v, {"file": self.wav(v).name, **self.kept(self.wav(v), {"mix": sha256_file(mix)}, lambda: audio_master.master(mix, self.wav(v)))}
-            both, voice, loop = self.out / f"mix_{v}.wav", self.out / f"voiceover_{v}.wav", bool(self.b.audio and self.b.audio_loop)
+                res = {"file": self.wav(v).name, **self.kept(self.wav(v), {"mix": sha256_file(mix)}, lambda: audio_master.master(mix, self.wav(v)))}
+                if foley_meta is not None:
+                    res["foley"] = {"cues": foley_meta["cue_count"], "stem": f"foley_{v}.wav"}
+                return v, res
+            both, voice = self.out / f"mix_{v}.wav", self.out / f"voiceover_{v}.wav"
 
             def make():
-                ducked = audio_master.duck(mix, voice, both, self.total / self.b.fps, self.b.voiceover.ducking, loop)
+                ducked = audio_master.duck(mix, voice, both, total_s, self.b.voiceover.ducking, loop=False)
                 return {**audio_master.master(both, self.wav(v), max_peak=-2.0), "voice": voice.name, **ducked}
 
-            inputs = {"mix": sha256_file(mix), "voice": sha256_file(voice), "seconds": self.total / self.b.fps, "loop": loop,
+            inputs = {"mix": sha256_file(mix), "voice": sha256_file(voice), "seconds": total_s, "loop": bool(self.b.audio and self.b.audio_loop),
                       "ducking": self.b.voiceover.ducking.model_dump(mode="json")}
-            return v, {"file": self.wav(v).name, **self.kept(self.wav(v), inputs, make)}
+            res = {"file": self.wav(v).name, **self.kept(self.wav(v), inputs, make)}
+            if foley_meta is not None:
+                res["foley"] = {"cues": foley_meta["cue_count"], "stem": f"foley_{v}.wav"}
+            return v, res
 
         with ThreadPoolExecutor(1 if memory.low() else 2) as pool:
             films = dict(pool.map(one, self.variants))
@@ -729,6 +1052,16 @@ class Autopilot:
             if engine == SOURCE:
                 return add(names["clip"], path, "clip", "provided", motion_evidence=compose.evidence(path), parents=tuple(c_parents))
             parents = [*c_parents, *(add(names[x], ref.path, "keyframe", "provided") for x, ref in (("start", s.start), ("end", s.end)) if ref)]
+            if k in self.keyframe_jobs and (kf_path := self.keyframe_path(k)).is_file():
+                kf_eng, kf_job = self.keyframe_jobs[k]
+                if self.keyframe_mark(k).get("clip") == sha256_file(kf_path):
+                    kf_own = backend(kf_eng, self.out / "clips")
+                    kf_rights = kf_own.rights(kf_job) or {"commercial_use": BACKENDS[kf_eng].commercial_use}
+                    kf_model = kf_rights.pop("model", "")
+                    parents.append(add(names["keyframe"], kf_path, "keyframe", "generated", rights=kf_rights, provider=kf_eng,
+                                       parents=tuple(c_parents), model=kf_model, workflow_sha256=sha256_json(kf_own.workflow(kf_job))))
+                else:
+                    parents.append(add(names["keyframe"], kf_path, "keyframe", "provided", parents=tuple(c_parents)))
             job = self.jobs[k]
             glb = job.params.get("subject", {}).get("glb") if engine == "threejs" else job.params.get("model_glb") and self.out / "clips" / k / job.params["model_glb"]
             if glb and Path(glb).is_file():
@@ -757,6 +1090,10 @@ class Autopilot:
             parents = list(dict.fromkeys(parents))
             parents.append(add(self.b.audio_id, self.b.audio.path, "audio", "provided") if self.b.audio else
                            add(f"score-{v}", self.out / f"score_{v}.wav", "audio", "synthesized", rights={"commercial_use": "allowed"}, provider="reelforge"))
+            if (foley_stem := self.out / f"foley_{v}.wav").is_file():
+                foley_parents = [add(f.source.asset_id or f"foley-{i}", f.source.path, "audio", "provided") for i, f in enumerate(self.b.foley) if f.source]
+                foley_use = combined(Provenance(assets=tuple(assets.values())).closure(foley_parents)) if foley_parents else "allowed"
+                parents.append(add(f"foley-{v}", foley_stem, "audio", "synthesized", rights={"commercial_use": foley_use}, provider="reelforge", parents=tuple(foley_parents)))
             for x in self.timing[v].voice:
                 s, p = self.voices[x.id], provider(self.voices[x.id])
                 if s.audio_path:
@@ -820,7 +1157,18 @@ class Autopilot:
 
     def package(self, record: Provenance, watched: str = "") -> dict:
         film = self.out / f"film_{self.variant}.mp4"
-        rows = publish_all(film, self.b.meta, self.out / "publish", list(self.b.platforms), approve_publish=self.approve, provenance=record, variant=self.variant,
+        meta = self.b.meta
+        if getattr(meta, "cover_mode", "fixed") == "smart":
+            try:
+                from reelforge.post import cover_picker
+                chosen, _ = cover_picker.pick(film, probe(film), count=1)
+                if chosen:
+                    meta = meta.model_copy(update={"cover_s": chosen[0]["at_s"], "cover_mode": "fixed"})
+                else:
+                    meta = meta.model_copy(update={"cover_mode": "fixed"})
+            except (ValueError, OSError, RuntimeError):
+                meta = meta.model_copy(update={"cover_mode": "fixed"})
+        rows = publish_all(film, meta, self.out / "publish", list(self.b.platforms), approve_publish=self.approve, provenance=record, variant=self.variant,
                            force_republish=self.force, expected_sha256=watched)
         states = {r.status for r in rows}
         rights = record.problems(sha256_file(film))
@@ -882,6 +1230,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="reelforge autopilot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("brief", nargs="?", type=Path)
     ap.add_argument("--demo", action="store_true", help="offline sample, no key, no GPU, no model")
+    ap.add_argument("--style", default="", help="with --demo: apply a StylePack (see reelforge styles)")
     ap.add_argument("--template", metavar="TITLE", help="the sample storyboard with your title, as a start for your own brief.json")
     ap.add_argument("--topic", metavar="SUBJECT", help="a storyboard about this subject from the model in REELFORGE_LLM_BASE_URL, _MODEL and _API_KEY")
     ap.add_argument("--llm", action="store_true", help="with --template: a local model drafts the picture and cause texts in brief.json")
@@ -908,6 +1257,8 @@ def main(argv=None) -> int:
         ap.error(f"{a.out} already holds a brief; go on with {a.out / 'brief.json'}, or choose another --out for a new plan")
     if a.llm and not a.template:
         ap.error("--llm needs --template")
+    if a.style and not a.demo:
+        ap.error("--style needs --demo")
     notes = []
     if memory.use(a.memory_profile):
         print(f"memory profile {memory.describe()}")
@@ -916,7 +1267,7 @@ def main(argv=None) -> int:
             from reelforge.planner.topic import plan_topic
             brief, notes = plan_topic(a.topic)
         else:
-            brief = (from_llm if a.llm else from_template)(a.template) if a.template else Brief.model_validate_json((DEMO if a.demo else a.brief).read_bytes())
+            brief = (from_llm if a.llm else from_template)(a.template) if a.template else from_demo(a.style) if a.demo else Brief.model_validate_json(a.brief.read_bytes())
         r = Autopilot(brief, a.out, ab=a.ab, submit=a.submit, approve_publish=a.approve_publish, variant=a.variant, force_republish=a.force_republish,
                       draft=a.draft, encoder=a.encoder, paid=fal_video.options(a)).run()
     except (BackendError, ValueError, OSError, RuntimeError) as e:

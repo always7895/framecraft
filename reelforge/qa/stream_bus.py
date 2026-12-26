@@ -6,6 +6,7 @@ exact mathematical equivalence with their full-array reference implementations.
 """
 from __future__ import annotations
 
+import math
 from collections import deque
 from collections.abc import Iterator
 from itertools import islice
@@ -15,6 +16,169 @@ import numpy as np
 
 CHUNK_SIZE = 1024
 OVERLAP = 8
+
+CardMaskBox = tuple[int, int, int, tuple[int, int, int, int], tuple[int, int, int, int]]
+
+
+def flat_tile_share(gray: np.ndarray, *, tile: int = 8, max_var: float = 4.0) -> float:
+    """Share of non-overlapping 8x8 tiles whose pixel variance is <= max_var."""
+    h, w = gray.shape[:2]
+    th, tw = h // tile, w // tile
+    if th == 0 or tw == 0:
+        return 0.0
+    blocks = gray[:th * tile, :tw * tile].reshape(th, tile, tw, tile).astype(np.float32)
+    mean = blocks.mean(axis=(1, 3))
+    var = (blocks * blocks).mean(axis=(1, 3)) - mean * mean
+    return float((var <= max_var).mean())
+
+
+def build_card_masks(
+    timeline,
+    width: int,
+    height: int,
+    *,
+    crop_y: tuple[int, int] | None = None,
+    font: str | None = None,
+) -> list[CardMaskBox]:
+    """Build lightweight card glyph bounding boxes in analysis coordinates (width, height).
+
+    Masks ONLY `layer.lines` glyph bboxes + `rim + stroke` (+ `shift` while `i < card.settled`)
+    and NEVER `layer.crop` / `edge_band`.
+    """
+    if timeline is None or not getattr(timeline, "cards", ()):
+        return []
+    from reelforge.post.master_assembler import CardLayer, captions
+
+    sx = width / max(1, timeline.width)
+    sy = height / max(1, timeline.height)
+    cy0, cy1 = crop_y if crop_y is not None else (0, height)
+    out_h = max(1, cy1 - cy0)
+    boxes: list[CardMaskBox] = []
+    for card in timeline.cards:
+        if card.mode == "karaoke" and (not card.words or not card.words.is_file()):
+            continue
+        for part, words in captions(card, timeline.fps):
+            layer = CardLayer(part, timeline, font, words)
+            margin = layer.rim + layer.stroke
+            for lx0, ly0, lx1, ly1 in layer.lines:
+                ax0 = max(0, int(math.floor((lx0 - margin) * sx)))
+                ay0 = max(0, int(math.floor((ly0 - margin) * sy)) - cy0)
+                ax1 = min(width, int(math.ceil((lx1 + margin) * sx)))
+                ay1 = min(out_h, int(math.ceil((ly1 + margin) * sy)) - cy0)
+                rise_ay1 = min(out_h, int(math.ceil((ly1 + margin + layer.shift) * sy)) - cy0)
+                if ax1 > ax0 and rise_ay1 > ay0:
+                    boxes.append((part.first, part.last, part.settled, (ax0, ay0, ax1, max(ay0, ay1)), (ax0, ay0, ax1, rise_ay1)))
+    return boxes
+
+
+def card_mask_for_frames(boxes: list[CardMaskBox], shape: tuple[int, int], *indices: int) -> np.ndarray:
+    """Boolean mask (True inside card glyph bboxes) for the union of active cards at `indices`."""
+    mask = np.zeros(shape, dtype=bool)
+    if not boxes:
+        return mask
+    for first, last, settled, settled_box, rise_box in boxes:
+        for idx in indices:
+            if first <= idx <= last:
+                x0, y0, x1, y1 = rise_box if idx < settled else settled_box
+                if x1 > x0 and y1 > y0:
+                    mask[y0:y1, x0:x1] = True
+    return mask
+
+
+def sparse_active_motion(
+    frame: np.ndarray,
+    anchor: np.ndarray,
+    *,
+    mad_thresh: float,
+    card_mask: np.ndarray | None = None,
+) -> tuple[bool, float]:
+    """Style-aware motion test: standard MAD on textured footage, active-stroke motion on sparse canvases.
+
+    Sparse-canvas mode activates ONLY when flat_tile_share(8x8 var <= 4.0) >= 0.80 on both frames.
+    Returns `(is_moving, effective_motion_score)`.
+    """
+    if flat_tile_share(frame) < 0.80 or flat_tile_share(anchor) < 0.80:
+        diff = np.abs(frame.astype(np.int16) - anchor.astype(np.int16))
+        if card_mask is not None:
+            outside = ~card_mask
+            if not outside.any():
+                return False, 0.0
+            mad = float(diff[outside].mean())
+        else:
+            mad = float(diff.mean())
+        return mad > mad_thresh, mad
+
+    diff = np.abs(frame.astype(np.int16) - anchor.astype(np.int16))
+    if card_mask is not None:
+        outside = ~card_mask
+        if not outside.any():
+            return False, 0.0
+        vals = diff[outside]
+        out_mad = float(vals.mean())
+        active_px = int((vals >= 12).sum())
+        k = max(1, vals.size // 50)
+        top2_mean = float(np.partition(vals, vals.size - k)[-k:].mean())
+        stroke_moving = active_px >= 200 and top2_mean > 12.0
+        moving = stroke_moving or (out_mad > mad_thresh)
+        eff = max(out_mad, mad_thresh + 0.5) if stroke_moving else out_mad
+        return moving, eff
+
+    # Without Timeline: reject subtitle-only motion confined to <= 2 horizontal bands on dead sparse canvases
+    active_mask = diff >= 12
+    active_px = int(active_mask.sum())
+    flat = diff.ravel()
+    k = max(1, flat.size // 50)
+    top2_mean = float(np.partition(flat, flat.size - k)[-k:].mean())
+    bands = np.array_split(active_mask, 12, axis=0)
+    counts = [int(b.sum()) for b in bands]
+    best_pair_idx = max(range(11), key=lambda j: counts[j] + counts[j + 1])
+    rem_after_top2_adj = active_px - (counts[best_pair_idx] + counts[best_pair_idx + 1])
+    band_min = max(20, int(0.12 * active_px))
+    active_bands = sum(1 for c in counts if c >= band_min)
+    spread_ok = (active_bands >= 3) or (rem_after_top2_adj >= 120)
+    if active_px >= 200 and top2_mean > 12.0 and spread_ok:
+        mad = float(flat.mean())
+        return True, max(mad, mad_thresh + 0.5)
+    if active_px > 0 and not spread_ok:
+        diff_bands = np.array_split(diff, 12, axis=0)
+        outside_parts = [b[b < 12] for j, b in enumerate(diff_bands) if j not in (best_pair_idx, best_pair_idx + 1)]
+        out_mad = float(sum(float(b.sum()) for b in outside_parts) / max(1, sum(b.size for b in outside_parts)))
+        return out_mad > mad_thresh, out_mad
+    mad = float(flat.mean())
+    return mad > mad_thresh, mad
+
+
+def filter_cadence_duplicates(
+    raw_dups: list[int],
+    cadence_spans: list[tuple[int, int, int]] | None,
+) -> list[int]:
+    """Allow up to k - 1 consecutive hold frames in cuts with cadence k in {2, 3}.
+
+    >= k consecutive hold frames remain flagged as duplicate_frames defects.
+    """
+    if not raw_dups or not cadence_spans:
+        return raw_dups
+
+    def cut_info(idx: int) -> tuple[int, int]:
+        for ci, (a, b, k) in enumerate(cadence_spans):
+            if a <= idx <= b:
+                return ci, k
+        return -1, 1
+
+    out: list[int] = []
+    prev_i = -2
+    prev_ci = -999
+    run = 0
+    for i in raw_dups:
+        ci, k = cut_info(i)
+        if i == prev_i + 1 and ci == prev_ci:
+            run += 1
+        else:
+            run = 1
+        prev_i, prev_ci = i, ci
+        if run >= k:
+            out.append(i)
+    return out
 
 
 def iter_chunks(
@@ -44,11 +208,12 @@ def iter_chunks(
 
 
 class StaticRunTracker:
-    """Exact streaming equivalent of `vqa_gate.static_runs` in O(1) memory."""
+    """Exact streaming equivalent of `vqa_gate.static_runs` in O(1) memory, with sparse-canvas stroke motion support."""
 
-    def __init__(self, limit: int, mad: float):
+    def __init__(self, limit: int, mad: float, *, card_boxes: list[CardMaskBox] | None = None):
         self.limit = limit
         self.mad = mad
+        self.card_boxes = card_boxes
         self.start = 0
         self.anchor: np.ndarray | None = None
         self.count = 0
@@ -60,7 +225,9 @@ class StaticRunTracker:
             self.anchor = frame.copy()
             self.start = 0
         else:
-            if float(np.abs(frame.astype(np.int16) - self.anchor).mean()) > self.mad:
+            cm = card_mask_for_frames(self.card_boxes, frame.shape, i, self.start) if self.card_boxes is not None else None
+            moving, _ = sparse_active_motion(frame, self.anchor, mad_thresh=self.mad, card_mask=cm)
+            if moving:
                 if i - self.start > self.limit:
                     self.runs.append((self.start, i - 1))
                 self.start = i
@@ -156,23 +323,35 @@ class FrozenBgTracker:
 class DuplicateTracker:
     """Exact streaming equivalent of `vqa_gate.duplicate_frames` in O(1) memory."""
 
-    def __init__(self, mad: float, ratio: float):
+    def __init__(self, mad: float, ratio: float, *, card_boxes: list[CardMaskBox] | None = None):
         self.mad = mad
         self.ratio = ratio
+        self.card_boxes = card_boxes
         self._prev: np.ndarray | None = None
         self._diffs: list[float] = []
+        self._count = 0
 
     def push(self, frame: np.ndarray) -> None:
+        idx = self._count
         if self._prev is not None:
-            self._diffs.append(float(np.abs(frame.astype(np.int16) - self._prev).mean()))
+            diff = np.abs(frame.astype(np.int16) - self._prev.astype(np.int16))
+            if self.card_boxes:
+                cm = card_mask_for_frames(self.card_boxes, frame.shape, idx, idx - 1)
+                outside = ~cm
+                d_val = float(diff[outside].mean()) if outside.any() else 0.0
+            else:
+                d_val = float(diff.mean())
+            self._diffs.append(d_val)
         self._prev = frame
+        self._count += 1
 
-    def finish(self) -> list[int]:
+    def finish(self, *, cadence_spans: list[tuple[int, int, int]] | None = None) -> list[int]:
         if not self._diffs:
             return []
         d = np.asarray(self._diffs, dtype=np.float64)
         near = np.minimum(np.r_[d[1:], d[-1:]], np.r_[d[:1], d[:-1]])
-        return [int(i) + 1 for i in np.flatnonzero((d < self.mad) | (d < self.ratio * near))]
+        raw = [int(i) + 1 for i in np.flatnonzero((d < self.mad) | (d < self.ratio * near))]
+        return filter_cadence_duplicates(raw, cadence_spans)
 
 
 class _TurnFlashState:

@@ -129,9 +129,9 @@ def _make_lip_video(
 
 # ==================== M2.6: Version, Hard Locks & Backward Compatibility ====================
 def test_m26_version_and_hard_locks():
-    assert reelforge.__version__ == "3.0.0"
+    assert reelforge.__version__ == "3.1.0"
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "3.0.0"' in pyproject
+    assert 'version = "3.1.0"' in pyproject
     block = pyproject.split("dependencies = [", 1)[1].split("]", 1)[0]
     deps = [line.strip() for line in block.splitlines() if line.strip() and not line.strip().startswith("#")]
     assert len(deps) == 5
@@ -143,7 +143,7 @@ def test_m26_version_and_hard_locks():
     assert callable(net_guard.build_safe_opener) and callable(net_guard.urlopen_safe)
     # Zero hype claims in metadata and docs
     meta = json.loads((ROOT / "GITHUB_METADATA_BILINGUAL.json").read_text(encoding="utf-8"))
-    assert meta["release"]["tag"] == "v3.0.0"
+    assert meta["release"]["tag"] == "v3.1.0"
     assert not enforced_rules._HYPE_RX.search(meta["release"]["notes"])
 
 
@@ -419,8 +419,10 @@ def test_m23_plugin_bridge_templates_and_docs(tmp_path, monkeypatch):
         flow_mod.load_safe_job(outside, ws)
 
     colab_mod = _load_module(py_files[1], "colab_tpl")
+    monkeypatch.setenv("REELFORGE_DISABLE_LOCAL_GPU", "")
     monkeypatch.delenv("REELFORGE_DISABLE_LOCAL_GPU", raising=False)
     staged = colab_mod.stage_colab_bundle(job_file, ws, ws / "colab_out")
+    monkeypatch.delenv("REELFORGE_DISABLE_LOCAL_GPU", raising=False)
     assert staged["status"] == "HOLD" and staged["local_gpu_disabled"] is True
     assert len(staged["bundle_files"]) == 3
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from reelforge.media import atomic_write_json, decode, sha256_file, write_image
+from reelforge.media import atomic_write_json, decode, probe, sha256_file, write_image
 from reelforge.schema.provenance import Provenance
 
 from .base import Meta, PublishResult, facts
@@ -38,6 +38,14 @@ def publish_all(video, meta: Meta, out, platforms: str | list[str] = "all", *, d
     if expected_sha256 and f["sha256"] != expected_sha256:
         raise FilmChangedError(f"{video.name} is not the film that was approved")
     index = min(round(meta.cover_s * f["fps"]), f["frames"] - 1)
+    if meta.cover_mode == "smart":
+        try:
+            from reelforge.post.cover_picker import pick as pick_covers
+            chosen, _ = pick_covers(film, probe(film), count=1)
+            if chosen:
+                index = min(int(chosen[0]["frame"]), f["frames"] - 1)
+        except (ValueError, RuntimeError, OSError):
+            pass
     write_image(out / "cover.jpg", next(iter(decode(film, f["width"], f["height"], start=index, count=1))))
     pool = publishers or all_platforms()
     results = [pool[n]().publish(film, meta, out / n, f=f, dry_run=dry_run, approve_publish=approve_publish, provenance=provenance,

@@ -199,6 +199,7 @@ class XVideo(SocialPublisher):
     """X API v2: chunked media upload, then a post. OAuth 2.0 user token with tweet.write, users.read and media.write."""
     name, title = "x_video", "X"
     env = ("REELFORGE_X_TOKEN",)
+    aspects = ("9:16", "16:9", "1:1")
     account_env = "REELFORGE_X_ACCOUNT"
     max_s, fps = 140, (1, 60)
     hosts = ("api.x.com",)
@@ -267,12 +268,14 @@ class PackageOnly(SocialPublisher):
 
 class Bilibili(PackageOnly):
     name, title = "bilibili", "Bilibili"
+    aspects = ("9:16", "16:9", "1:1")
     max_s, max_bytes, limits = 600, 4096 * MB, (80, 250, 10)
     note = "Package only. The official open platform (open.bilibili.com) needs an approved developer, an allow-listed app and a category id. Upload by hand in the creator studio."
 
 
 class XiaohongshuDouyin(PackageOnly):
     name, title = "xiaohongshu_douyin", "Xiaohongshu / Douyin"
+    aspects = ("9:16", "16:9", "1:1")
     max_s, max_bytes, limits = 300, 4096 * MB, (20, 1000, 10)
     note = ("Package only. Douyin's open platform (open.douyin.com) needs an app approved for posting, and "
             "no public posting API was found for Xiaohongshu. Upload by hand in each creator studio.")
@@ -281,6 +284,7 @@ class XiaohongshuDouyin(PackageOnly):
 class YouTubeLongform(YouTubeShorts):
     """YouTube 16:9 long-form profile (up to 12 hours). Not included in --platforms all."""
     name, title = "youtube_longform", "YouTube Longform"
+    aspects = ("16:9",)
     in_all = False
     max_s = 43200
     max_bytes = 256 * 1024 * MB
@@ -288,12 +292,9 @@ class YouTubeLongform(YouTubeShorts):
 
     def precheck(self, f, meta):
         rows = super().precheck(f, meta)
-        ratio = f["width"] / f["height"]
         out = []
         for r in rows:
-            if r.check == "aspect ratio":
-                out.append(Row(check="aspect ratio", value=f"{f['width']}x{f['height']}", limit="16:9", ok=abs(ratio - 16 / 9) < 0.01))
-            elif r.check == "resolution":
+            if r.check == "resolution":
                 out.append(Row(check="resolution", value=f"{f['width']}x{f['height']}", limit="at least 640x360", ok=min(f["width"], f["height"]) >= 360))
             else:
                 out.append(r)

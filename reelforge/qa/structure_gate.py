@@ -12,6 +12,7 @@ import argparse
 import itertools
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import cv2
@@ -23,8 +24,16 @@ from reelforge.media import contrast, decode, luminance, probe, run, tool
 from reelforge.post.master_assembler import MIN_CONTRAST, CardLayer, Timeline, captions
 
 from .declarative_eval import Suite, load_suite
-from .stream_bus import CHUNK_SIZE, OVERLAP, StaticRunTracker, iter_chunks
-from .vqa_gate import SMALL, locked_spans, split_by_camera
+from .stream_bus import (
+    CHUNK_SIZE,
+    OVERLAP,
+    StaticRunTracker,
+    build_card_masks,
+    card_mask_for_frames,
+    iter_chunks,
+    sparse_active_motion,
+)
+from .vqa_gate import SMALL, active_crop_bounds, locked_spans, split_by_camera
 
 RATE = 16000
 FORECAST = {"status": "UNVERIFIED", "views": None, "retention": None,
@@ -90,10 +99,26 @@ def detect_cuts(gray: np.ndarray) -> list[int]:
     return out
 
 
-def hook(d: np.ndarray, cuts: list[int], fps: float, p: StructurePolicy) -> dict:
+def hook(d: np.ndarray, cuts: list[int], fps: float, p: StructurePolicy, *, cadence: int | Sequence[int] = 1) -> dict:
     n = min(len(d), round(p.hook_s * fps))
     moving = np.flatnonzero(d[1:n] > p.motion_mad) + 1
-    return {"frames": n, "density": round(len(moving) / max(1, n - 1), 3), "first_motion_s": round((moving[0] - 1) / fps, 3) if len(moving) else None,
+    if isinstance(cadence, int) and cadence <= 1:
+        density = len(moving) / max(1, n - 1)
+    else:
+        steps = 0
+        moved = 0
+        pos = 1
+        while pos < n:
+            k = cadence if isinstance(cadence, int) else (cadence[pos] if pos < len(cadence) else 1)
+            k = max(1, int(k))
+            if k > 1 and pos + k > n and steps > 0:
+                break
+            steps += 1
+            if float(d[pos:min(n, pos + k)].max()) > p.motion_mad:
+                moved += 1
+            pos += k
+        density = moved / max(1, steps)
+    return {"frames": n, "density": round(density, 3), "first_motion_s": round((moving[0] - 1) / fps, 3) if len(moving) else None,
             "mean_motion": round(float(d[1:n].mean()), 2) if n > 1 else 0.0, "cuts": sum(c < n for c in cuts)}
 
 
@@ -216,10 +241,13 @@ def run_gate(video, policy: StructurePolicy | None = None, timeline: Timeline | 
     if timeline and (timeline.total_frames, timeline.width, timeline.height, timeline.fps) != (total, info["width"], info["height"], fps):
         raise ValueError("the timeline does not describe this video")
     size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
+    aw, ah = size
+    crop_y = active_crop_bounds(aw, ah, timeline)
     hook_n = min(total, round(p.hook_s * fps))
     hook_diffs: list[float] = [0.0]
     prev_hook: np.ndarray | None = None
-    static_tr = StaticRunTracker(round(p.max_static_s * fps), p.static_mad)
+    card_boxes = build_card_masks(timeline, aw, ah, crop_y=crop_y, font=font) if timeline is not None else None
+    static_tr = StaticRunTracker(round(p.max_static_s * fps), p.static_mad, card_boxes=card_boxes)
     detected_cuts: set[int] = set()
     need_cuts = timeline is None
     for start_idx, block, tail_len, is_last in iter_chunks(decode(video, *size, gray=True), chunk_size=CHUNK_SIZE, overlap=OVERLAP):
@@ -228,16 +256,31 @@ def run_gate(video, policy: StructurePolicy | None = None, timeline: Timeline | 
                 if c >= min(4, tail_len) and (c < len(block) - 4 or is_last):
                     detected_cuts.add(start_idx + c)
         fresh = block[tail_len:]
+        if crop_y is not None:
+            cy0, cy1 = crop_y
+            fresh = fresh[:, cy0:cy1]
         base = start_idx + tail_len
         for j, frame in enumerate(fresh):
             idx = base + j
             if idx < hook_n:
                 if prev_hook is not None:
-                    hook_diffs.append(float(np.abs(frame.astype(np.int16) - prev_hook).mean()))
+                    cm = card_mask_for_frames(card_boxes, frame.shape, idx, idx - 1) if card_boxes is not None else None
+                    _, eff = sparse_active_motion(frame, prev_hook, mad_thresh=p.motion_mad, card_mask=cm)
+                    hook_diffs.append(eff)
                 prev_hook = frame
             static_tr.push(frame)
     cuts = [c.first for c in timeline.cuts[1:]] if timeline else sorted(detected_cuts)
-    h = hook(np.asarray(hook_diffs, dtype=np.float64), cuts, fps, p)
+    if timeline and any(getattr(c, "cadence", 1) > 1 for c in timeline.cuts if c.first < hook_n):
+        cadence_seq = [1] * hook_n
+        for c in timeline.cuts:
+            if c.first >= hook_n:
+                break
+            k = getattr(c, "cadence", 1)
+            for idx in range(c.first, min(c.last + 1, hook_n)):
+                cadence_seq[idx] = k
+        h = hook(np.asarray(hook_diffs, dtype=np.float64), cuts, fps, p, cadence=cadence_seq)
+    else:
+        h = hook(np.asarray(hook_diffs, dtype=np.float64), cuts, fps, p)
     static, held = split_by_camera(static_tr.finish(), locked_spans(timeline), round(p.max_static_s * fps))
     r = {"video": Path(video).name, "frames": total, "fps": fps, "cut_source": "timeline" if timeline else "detected", "hook": h,
          "static": static, "rhythm": rhythm(cuts, total, fps)}

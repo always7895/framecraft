@@ -17,7 +17,7 @@ from typing import Any
 # Quality-filler words that add noise without physical cause (from image-keyframe-craft)
 BANNED_PROMPT_WORDS = (
     "8k", "4k", "uhd", "masterpiece", "best quality", "ultra detailed", "hyperrealistic",
-    "photorealistic", "trending on artstation", "award winning", "unreal engine 5",
+    "trending on artstation", "award winning", "unreal engine 5",
 )
 HYPE_CLAIMS = (
     "guaranteed viral", "100m views", "million views guaranteed", "guaranteed views",

@@ -58,11 +58,14 @@ class PlanArgs(Strict):
     out: str = OUT
     brief: str | None = Field(default=None, description="Path of an existing brief.json to check")
     template: str | None = Field(default=None, min_length=1, description="Title to put on the sample storyboard, as a start for a new brief")
+    style: str | None = Field(default=None, min_length=1, description="Optional StylePack id or alias when starting from a template")
 
     @model_validator(mode="after")
     def _one(self):
         if (self.brief is None) == (self.template is None):
             raise ValueError("give either brief or template")
+        if self.style is not None and self.template is None:
+            raise ValueError("style is only used with template")
         return self
 
 
@@ -203,6 +206,10 @@ class Workspace:
                 return self.out / "clips" / f"{k}.mp4"
 
         brief = self.load(Brief, a.brief) if a.brief else from_template(a.template)
+        if a.style:
+            from reelforge.styles import get_style, safe_area_for_aspect
+            pack = get_style(a.style)
+            brief = brief.model_copy(update={"style": pack.id, "safe_area": safe_area_for_aspect(brief.width, brief.height)})
         out = self.folder(a.out)
         atomic_write_json(out / "brief.json", brief.model_dump(mode="json"))
         plan, stages = Plan(brief, out, ab=len(brief.hooks) == 2), []

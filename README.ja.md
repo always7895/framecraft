@@ -22,15 +22,29 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 GitHub のタグ付きリリースから `reelforge` を直接インストールします（Python 3.11+ および `git` が必要）：
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.0.0"
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
 
-ReelForge v3.0.0（旧称 FrameCraft）は衝突のない `reelforge` パッケージ名と CLI を採用し、既存の `~/.framecraft` 領収書・台帳を自動移行し、従来の `FRAMECRAFT_*` 環境変数もフォールバックとしてサポートします。すべての成果物はデフォルトで `HOLD` 状態となり、`--approve-publish` を明示するまで投稿されません。再生数の保証は行いません（予測項目は常に `UNVERIFIED`）。
+ReelForge v3.1.0（旧称 FrameCraft）は衝突のない `reelforge` パッケージ名と CLI を採用し、既存の `~/.framecraft` 領収書・台帳を自動移行し、従来の `FRAMECRAFT_*` 環境変数もフォールバックとしてサポートします。すべての成果物はデフォルトで `HOLD` 状態となり、`--approve-publish` を明示するまで投稿されません。再生数の保証は行いません（予測項目は常に `UNVERIFIED`）。
 
 ![企画から公開パッケージまでの 8 段階とエンジン構成](docs/demos/demo_pipeline_architecture.png)
+
+## v3.1.0 マルチスタイル制作・純 CPU `canvas2d`・スタイル対応 QA
+
+![7つのコア StylePack を純 CPU で決定論レンダリングしたショーケース](docs/assets/styles_showcase.png)
+
+```bash
+reelforge styles
+reelforge autopilot --demo --style stick_whiteboard --out out/stick_demo
+reelforge ideate "How batteries age" --style blockbuster --aspect 16:9 --out out/plan
+```
+
+- **7+ StylePack と純 CPU `canvas2d` エンジン**：`blockbuster`、`commercial_ad`、`motion_2d`、`cgi_3d`、`anime_cel`、`stick_whiteboard`、`fresh_pastel`、`storybook_25d` を内蔵し、`native_cpu` / `asset_driven_cpu` / `animatic_preview` ティアを明示。棒人間ホワイトボード（8 Hz ラインボイル）、動的マンガ（スピード線／2コマ打ち）、2.5D Ken Burns、2.39:1 アニマティックを GPU なしで生成します。
+- **2段階 T2I->I2V・参照画像・マルチアスペクト**：`keyframe_engine` によるキーフレーム SHA-256 ロック、`comfy_custom` の `ref_image`/`style_image` バインド、9:16・16:9・1:1 セーフエリアに対応。
+- **複数話者同一カット配音・Foley/BGM・5大スタイル対応 QA**：同一カット複数話者パッキング、校正済みマイクロ効果音 5 種、5 種の内蔵 LUT・レターボックス・ダークインク極性検証、2コマ/3コマ打ち・`camera="2d_plate"`・スパースキャンバス動線検出（静止画＋動く字幕は確実に不合格）・レターボックス有効領域クロップ・Sobel エッジクラスタリングを搭載。
 
 ## v3.0.0 の主な進化
 

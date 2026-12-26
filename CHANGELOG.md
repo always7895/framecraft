@@ -2,6 +2,13 @@
 
 ## 繁體中文
 
+### v3.1.0
+
+- **7+ 誠實分級 StylePack 與純 CPU `canvas2d` 引擎**：新增 `reelforge/styles.py`（`blockbuster`、`commercial_ad`、`motion_2d`、`cgi_3d`、`anime_cel`、`stick_whiteboard`、`fresh_pastel`、`storybook_25d` 及 4 組賽道別名）與 `reelforge styles`，每組風格明確標註 `native_cpu`／`asset_driven_cpu`／`animatic_preview` 誠實層級；新增純 CPU 確定性 `canvas2d`（火柴人白板／黑板 8 Hz 線條抖動、動態漫速度線／對話框／拍二拍三、2.5D Ken Burns 掃光與扁平 MG／2.39:1 分鏡動態腳本）。
+- **兩階段 T2I->I2V、角色／產品一致性與多畫幅**：新增 `BriefShot.keyframe_engine`（DAG 先批次生關鍵幀、釋放顯存並鎖定 SHA-256 後再送 I2V）、`comfy_custom` `ref_image`／`style_image` 去重上傳、`Brief.products` 一致性檢查、智慧封面 `cover_mode="smart"` 與 9:16／16:9／1:1 平台畫幅支援。
+- **多語者同鏡配音、微音效與 Foley/BGM 混音**：新增 `Segment.speaker`、`pack_shot_segments()` 同鏡多語者精準排程、5 種通過 `audio_realism_gate` 校準的新微音效（`chalk_write`、`camera_shutter`、`anime_impact`、`cinematic_riser`、`ui_pop`）、5 種 `score()` 情緒底樂、`ShotFoley` 限幅混音與 `prepare_bed()` 40 ms 循環淡出，並於 `export` 自動收錄分軌 `foley.wav`。
+- **調色、深色墨水極性安全與五項零漏洞風格感知 QA**：新增 5 款內建 3D LUT（`teal_orange`、`bleach_bypass`、`pastel_airy`、`cel_vivid`、`commercial_clean`）、確定性 `2.39:1`/`1.85:1` 黑邊遮幅、`+-12%` 跨鏡色調匹配、6 款字卡預設、深色墨水卡拉 OK 極性驗證、`CardLayer` 單長詞自動縮字、`BrandOverlay` 安全區浮水印／片尾卡，以及拍二／拍三重複幀與鉤子密度、`camera="2d_plate"`、稀疏畫布動態筆畫偵測（仍 100% 攔截死圖＋滾動字幕）、遮幅有效視窗裁切與低飽和 4x4 亮度＋Sobel 邊緣防重複聚類；`enforced_rules.py` 移出 `photorealistic` 並保留其餘雜訊字封鎖。
+
 ### v3.0.0
 
 - **專案更名為 ReelForge（`reelforge`）**：解決既有 PyPI 套件名稱衝突；`state_dir()` 自動一次性遷移 `~/.framecraft` 既有的 `receipts.json` 與 `fal_ledger.json`，並透過 `reelforge/env.py` 保留 `FRAMECRAFT_*` 環境變數向下相容。
@@ -233,6 +240,13 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v3.1.0
+
+- **7+ Honest-Tier StylePacks & Pure-CPU `canvas2d` Engine**: Added `reelforge/styles.py` (`blockbuster`, `commercial_ad`, `motion_2d`, `cgi_3d`, `anime_cel`, `stick_whiteboard`, `fresh_pastel`, `storybook_25d` plus 4 track aliases) and `reelforge styles`, each tagged with `native_cpu` / `asset_driven_cpu` / `animatic_preview`; added pure-CPU deterministic `canvas2d` (`stick_figure` with 8 Hz line boil, `manga_motion`, `ken_burns_25d`, and `flat_infographic` including 2.39:1 storyboard animatics).
+- **2-Stage T2I->I2V, Character/Product Consistency & Multi-Aspect**: Added `BriefShot.keyframe_engine` DAG batching with SHA-256 keyframe locking, content-addressed `ref_image`/`style_image` binding in `comfy_custom`, `Brief.products` checks, smart cover selection (`cover_mode="smart"`), and 9:16 / 16:9 / 1:1 safe-area & publisher support.
+- **Multi-Speaker Same-Shot Dialogue, Micro-SFX & Foley/BGM Mixing**: Added `Segment.speaker`, `pack_shot_segments()` exact same-shot packing, 5 calibrated micro-SFX presets (`chalk_write`, `camera_shutter`, `anime_impact`, `cinematic_riser`, `ui_pop`), 5 `audio_master.score()` moods, `ShotFoley` ceiling-clamped mixing, `prepare_bed()` 40 ms loop crossfade + fade-out, and automatic `foley.wav` stem bundling in `export`.
+- **Grading, Dark-Ink Polarity Safety & 5 Zero-Loophole Style-Aware QA Upgrades**: Added 5 built-in 3D LUTs (`teal_orange`, `bleach_bypass`, `pastel_airy`, `cel_vivid`, `commercial_clean`), deterministic `2.39:1`/`1.85:1` letterbox, bounded `+-12%` cross-cut matching, 6 typography presets, dark-ink karaoke polarity validation, `CardLayer` long-word auto-shrink, safe-area `BrandOverlay` watermark/end-card, and style-aware QA (cadence-aware duplicates/hooks, `camera="2d_plate"`, sparse-canvas active-stroke motion that still rejects frozen-video + moving-karaoke, letterbox active-window cropping, and low-saturation 4x4 luma + Sobel edge clustering); removed `"photorealistic"` from `BANNED_PROMPT_WORDS`.
 
 ### v2.2.0
 

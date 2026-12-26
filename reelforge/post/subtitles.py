@@ -12,6 +12,8 @@ import sys
 from pathlib import Path
 
 from reelforge.audio.words import Cue, Words, glue
+from reelforge.backends.threejs_fx import SafeArea, rgb
+from reelforge.media import luminance
 
 ALIGN = {"bottom": 2, "center": 5, "top": 8}
 
@@ -25,7 +27,7 @@ def srt(words: Words) -> str:
 
 
 def ass(words: Words, width: int = 1080, height: int = 1920, *, color: str = "#FFFFFF", highlight_color: str = "#FFC83D", size: float = 0.06,
-        position: str = "bottom", font: str = "Noto Sans CJK TC") -> str:
+        position: str = "bottom", font: str = "Noto Sans CJK TC", safe_area: SafeArea | dict | None = None) -> str:
     def paint(c: str) -> str:
         return f"&H00{c[5:7]}{c[3:5]}{c[1:3]}".upper()
 
@@ -44,14 +46,24 @@ def ass(words: Words, width: int = 1080, height: int = 1920, *, color: str = "#F
             at = b
         return f"Dialogue: 0,{clock(begin)},{clock(max(round(c.end_s * 100), begin + 1))},Karaoke,,0,0,0,,{out.rstrip()}"
 
-    side, edge = round(width * 0.1), round(height * (0.12 if position == "top" else 0.2))
+    if safe_area is None:
+        margin_l = margin_r = round(width * 0.1)
+        margin_v = round(height * (0.12 if position == "top" else 0.2))
+    else:
+        sa = safe_area if isinstance(safe_area, SafeArea) else SafeArea.model_validate(safe_area)
+        margin_l = round(width * sa.left)
+        margin_r = round(width * sa.right)
+        margin_v = round(height * (sa.top if position == "top" else sa.bottom if position == "bottom" else 0.0))
+    dark_ink = float(luminance(rgb(color))) <= 0.18
+    outline_colour = "&H00FFFFFF" if dark_ink else "&H00000000"
+    back_colour = "&H80FFFFFF" if dark_ink else "&H80000000"
     px = round(size * min(width, height))
     return "\n".join([
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}", "WrapStyle: 0", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, "
         "Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Karaoke,{font},{px},{paint(highlight_color)},{paint(color)},&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{max(1, px // 14)},0,"
-        f"{ALIGN[position]},{side},{side},{edge},1", "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        f"Style: Karaoke,{font},{px},{paint(highlight_color)},{paint(color)},{outline_colour},{back_colour},-1,0,0,0,100,100,0,0,1,{max(1, px // 14)},0,"
+        f"{ALIGN[position]},{margin_l},{margin_r},{margin_v},1", "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
         *map(event, words.cues())]) + "\n"
 
 

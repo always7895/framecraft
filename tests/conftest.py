@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
 
 from reelforge import hardware, memory  # noqa: E402
+from reelforge.backends import registry as backend_registry  # noqa: E402
 from reelforge.media import Encoder, find_tool, run, tool, write_image  # noqa: E402
 
 needs_ffmpeg = pytest.mark.skipif(not find_tool("ffmpeg"), reason="ffmpeg not installed")
@@ -45,8 +46,10 @@ def make_video(tmp_path_factory):
 def own_state(tmp_path, monkeypatch):
     """Receipts of a test never reach the home folder of the person who runs it, and its keys never reach a test."""
     for e in ("PEXELS_API_KEY", "PIXABAY_API_KEY", "REELFORGE_LLM_BASE_URL", "REELFORGE_LLM_MODEL", "REELFORGE_LLM_API_KEY", "REELFORGE_COMFY_URL",
-              "REELFORGE_COMFY_TOKEN", "REELFORGE_COMFY_LOCAL_URL", "POSTIZ_API_URL", "POSTIZ_API_KEY", "FAL_KEY"):
+              "REELFORGE_COMFY_TOKEN", "REELFORGE_COMFY_LOCAL_URL", "POSTIZ_API_URL", "POSTIZ_API_KEY", "FAL_KEY",
+              "REELFORGE_DISABLE_LOCAL_GPU", "FRAMECRAFT_DISABLE_LOCAL_GPU"):
         monkeypatch.delenv(e, raising=False)
+    monkeypatch.setattr(backend_registry, "_DISABLE_LOCAL_GPU", False)
     monkeypatch.setattr(memory, "_low", False)  # the machine that runs the tests does not change what they test
     for m in ("reelforge.sources.stock", "reelforge.backends.fal_video"):
         monkeypatch.setattr(f"{m}._open", lambda *a, **k: pytest.fail("a test reached for the network"))

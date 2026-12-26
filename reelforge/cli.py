@@ -1,6 +1,7 @@
 """reelforge: one entry point for every tool.
 
   reelforge backends                               list backends, what they render and whether they can run here
+  reelforge styles [--json] [--style NAME]         list declarative visual/audio StylePacks and honesty tiers
   reelforge lock START [END]                       print the "frames" object of a job, with hashes
   reelforge plan BACKEND JOB.json                  validate offline; prints workflow, spec or command
   reelforge submit BACKEND JOB.json --out DIR      render, or write the Colab bundle
@@ -77,7 +78,7 @@ TOOLS = {"fx": "backends.threejs_fx", "manim": "backends.manim_fx", "diffusers":
          "longform": "post.longform", "ideate": "crew.ideation",
          "screen": "post.screen_composer", "localize": "audio.localize",
          "lip-sync": "qa.lip_sync_gate", "broll": "post.broll",
-         "init": "profile", "harness": "harness"}
+         "init": "profile", "harness": "harness", "styles": "styles"}
 
 
 def main(argv=None) -> int:
@@ -138,6 +139,7 @@ def _dispatch(argv: list[str]) -> int:
     from reelforge.backends import fal_video
     from reelforge.backends.base import BackendError, JobSpec, StartEndFrameSpec
     from reelforge.backends.registry import BACKENDS, backend, local_gpu_disabled, ready, route_candidates
+    from reelforge.post.master_assembler import PRESETS as CAPTION_PRESETS
     plugins.load()
     ap = argparse.ArgumentParser(prog="reelforge", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
@@ -159,7 +161,7 @@ def _dispatch(argv: list[str]) -> int:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--voice", type=Path, help="narration, at most as long as the film; the audio of the timeline becomes the music under it")
     p.add_argument("--words", type=Path, help="words.json: burn karaoke captions into the bottom of the picture")
-    p.add_argument("--caption-style", choices=("bold_pop",), help="look of the captions from --words")
+    p.add_argument("--caption-style", choices=tuple(CAPTION_PRESETS), help="look of the captions from --words")
     p.add_argument("--encoder", choices=(hardware.SOFTWARE, "auto"), default=hardware.SOFTWARE, help="auto: a hardware encoder that passes its test, else libx264")
     memory.add_option(p)
     a = ap.parse_args(argv)

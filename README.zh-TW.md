@@ -22,10 +22,10 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 從 GitHub 標記版本直接安裝 `reelforge`（需要 `git`）：
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
 ```
 
-ReelForge v3.0.0（前身為 FrameCraft）採用無衝突的 `reelforge` 套件與指令名稱，自動一次性遷移 `~/.framecraft` 既有的收據與帳本，並保留舊版 `FRAMECRAFT_*` 環境變數向下相容。執行 `reelforge doctor` 可檢查安裝、FFmpeg、人臉偵測器與各引擎狀態。
+ReelForge v3.1.0（前身為 FrameCraft）採用無衝突的 `reelforge` 套件與指令名稱，自動一次性遷移 `~/.framecraft` 既有的收據與帳本，並保留舊版 `FRAMECRAFT_*` 環境變數向下相容。執行 `reelforge doctor` 可檢查安裝、FFmpeg、人臉偵測器與各引擎狀態。
 
 跨領域影音製作引擎，從企劃一路做到發布包。雲端、本機、程式化後端共用同一份工作規格，再排程、逐幀組裝、經品質硬閘量測，最後打包給六個平台。不強制需要本機顯示卡。
 
@@ -38,7 +38,7 @@ ReelForge 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得�
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
@@ -518,6 +518,22 @@ my-format = "my_package:MyFormat"    # Exporter 類別，供 reelforge export --
 | Three.js | 瀏覽器即時 3D | 要確定性逐幀輸出、聲音與打包 |
 
 ReelForge 沒有圖形編輯介面（`reelforge studio` 只是檢視台）、套件不含語音模型，社群也小得多。
+
+## v3.1.0：多風格製作、純 CPU `canvas2d`、兩階段 T2I->I2V 與風格感知 QA
+
+![七大 ReelForge 核心風格包純 CPU 確定性算圖展示，含誠實 render_fidelity 層級標記](docs/assets/styles_showcase.png)
+
+```bash
+reelforge styles
+reelforge autopilot --demo --style stick_whiteboard --out out/stick_demo
+reelforge ideate "How batteries age" --style blockbuster --aspect 16:9 --out out/plan
+```
+
+- **7+ 誠實分級風格包（`reelforge/styles.py`）**：內建 `blockbuster`（2.39:1 `teal_orange`）、`commercial_ad`（`commercial_clean`）、`motion_2d`、`cgi_3d`（優先 Three.js／Blender，缺省退回 `canvas2d`）、`anime_cel`（`cel_vivid`、拍二）、`stick_whiteboard`、`fresh_pastel`（`pastel_airy`）與 `storybook_25d`，另含 4 組賽道別名；每組風格明示 `render_fidelity`（`native_cpu`／`asset_driven_cpu`／`animatic_preview`），所有觀看預估維持 `UNVERIFIED`。
+- **純 CPU 確定性 `canvas2d` 引擎**：零顯卡、零瀏覽器原生繪製 `stick_figure`（6 種姿態、8 Hz 線條抖動、白板／方格紙／黑板）、`manga_motion`（斜向進場、防頻閃速度線、對話框、拍一至拍三）、`ken_burns_25d`（推拉搖移／視差／商品掃光）與 `flat_infographic`（含 2.39:1 分鏡動態腳本）。
+- **兩階段 T2I->I2V、參考圖與多畫幅**：`BriefShot.keyframe_engine` 透過 DAG 先批次生關鍵幀、釋放顯存並鎖定實檔 SHA-256 後再送 I2V；`comfy_custom` 支援 `ref_image`／`style_image` 內容定址去重上傳；`Brief.products` 與 `Character.look` 維持角色產品一致；`safe_area_for_aspect()` 與發佈器完整支援 9:16、16:9 與 1:1。
+- **多語者同鏡配音與 Foley/BGM 混音**：`Segment.speaker` 搭配 `pack_shot_segments()` 於單一鏡頭精準排程多語者不切字；新增 5 款通過 `audio_realism_gate` 校準的離線微音效（`chalk_write`、`camera_shutter`、`anime_impact`、`cinematic_riser`、`ui_pop`）、5 種 `audio_master.score()` 情緒底樂、`ShotFoley` 限幅混音與 `prepare_bed()` 40 ms 循環淡出。
+- **五項零漏洞風格感知 QA 升級與字色極性安全**：新增 5 款內建 LUT、確定性 `2.39:1`/`1.85:1` 黑邊遮幅與有效視窗 QA 裁切、`+-12%` 跨鏡色調匹配、6 款字幕預設與深色墨水極性驗證、安全區 `BrandOverlay`、拍二／拍三重複幀與鉤子密度、`camera="2d_plate"`（僅降級 `frozen_background`）、稀疏畫布動態筆畫偵測（仍 100% 攔截凍結死圖＋滾動字幕）以及低飽和 4x4 亮度＋Sobel 邊緣節奏聚類。重製此展示圖：`python tools/render_styles_demo.py`。
 
 ## v3.0.0：動態顯存協調、開源精粹自動剪輯、Studio SDK 與 AI Harness 一鍵接入
 

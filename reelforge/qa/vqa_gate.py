@@ -25,9 +25,19 @@ from pydantic import Field
 
 from reelforge.backends.base import Strict
 from reelforge.media import _times, audio_seconds, decode, kill_tree, probe, run, tool
+from reelforge.post.grade import active_window
 
 from . import flash_gate
-from .stream_bus import CHUNK_SIZE, OVERLAP, DuplicateTracker, FrozenBgTracker, StaticRunTracker, iter_chunks
+from .stream_bus import (
+    CHUNK_SIZE,
+    OVERLAP,
+    DuplicateTracker,
+    FrozenBgTracker,
+    StaticRunTracker,
+    build_card_masks,
+    filter_cadence_duplicates,
+    iter_chunks,
+)
 
 SMALL = (180, 320)  # short side, long side of the analysis size
 RATE = 48000  # of the sound comparison
@@ -78,6 +88,28 @@ def static_runs(gray: np.ndarray, limit: int, mad: float) -> list[tuple[int, int
 def locked_spans(timeline) -> list[tuple[int, int]]:
     """Inclusive frame ranges of the cuts of a Timeline whose camera is locked."""
     return [(c.first, c.last) for c in timeline.cuts if c.camera == "locked"] if timeline else []
+
+
+def plate_2d_spans(timeline) -> list[tuple[int, int]]:
+    """Inclusive frame ranges of cuts whose camera is '2d_plate' (static 2D background plate with moving subject)."""
+    return [(c.first, c.last) for c in timeline.cuts if c.camera == "2d_plate"] if timeline else []
+
+
+def cadence_spans(timeline) -> list[tuple[int, int, int]]:
+    """(first, last, cadence) spans for all cuts in a Timeline."""
+    return [(c.first, c.last, getattr(c, "cadence", 1)) for c in timeline.cuts] if timeline else []
+
+
+def active_crop_bounds(width: int, height: int, timeline) -> tuple[int, int] | None:
+    """Return (y0, y1) active-window crop bounds when timeline.look.letterbox is 2.39:1 or 1.85:1, else None."""
+    lb = timeline.look.letterbox if (timeline and getattr(timeline, "look", None)) else "none"
+    if lb not in ("2.39:1", "1.85:1"):
+        return None
+    y0, y1 = active_window(width, height, lb)
+    if y0 <= 0 and y1 >= height:
+        return None
+    pad = 2 if (y1 - y0 > 12) else 0
+    return y0 + pad, y1 - pad
 
 
 def split_by_camera(runs: list[tuple[int, int]], locked: list[tuple[int, int]], limit: int) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
@@ -154,12 +186,13 @@ def black_frames(gray: np.ndarray, mean: float, p99: float) -> list[int]:
     return [i for i, f in enumerate(gray) if f.mean() < mean and _p99_lt(f, p99)]
 
 
-def duplicate_frames(gray: np.ndarray, mad: float, ratio: float) -> list[int]:
+def duplicate_frames(gray: np.ndarray, mad: float, ratio: float, *, cadence: int = 1) -> list[int]:
     if len(gray) < 2:
         return []
     d = np.array([np.abs(b.astype(np.int16) - a).mean() for a, b in zip(gray, gray[1:])])
     near = np.minimum(np.r_[d[1:], d[-1:]], np.r_[d[:1], d[:-1]])
-    return [int(i) + 1 for i in np.flatnonzero((d < mad) | (d < ratio * near))]
+    raw = [int(i) + 1 for i in np.flatnonzero((d < mad) | (d < ratio * near))]
+    return filter_cadence_duplicates(raw, [(0, len(gray) - 1, cadence)]) if cadence > 1 else raw
 
 
 def loudness(video, *, mono: bool = False) -> dict[str, float]:
@@ -391,14 +424,21 @@ def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) 
     if timeline and timeline.total_frames != info["frames"]:
         raise ValueError("the timeline does not describe this video")
     size = SMALL if info["width"] <= info["height"] else SMALL[::-1]
-    locked, still, frozen = locked_spans(timeline), round(t.max_static_s * t.fps), round(t.max_frozen_bg_s * t.fps)
-    static_tr = StaticRunTracker(still, t.static_mad)
+    aw, ah = size
+    crop_y = active_crop_bounds(aw, ah, timeline)
+    locked, plate_2d, cadences = locked_spans(timeline), plate_2d_spans(timeline), cadence_spans(timeline)
+    still, frozen = round(t.max_static_s * t.fps), round(t.max_frozen_bg_s * t.fps)
+    card_boxes = build_card_masks(timeline, aw, ah, crop_y=crop_y) if timeline is not None else None
+    static_tr = StaticRunTracker(still, t.static_mad, card_boxes=card_boxes)
     frozen_tr = FrozenBgTracker(frozen, t.frozen_bg_mad, t.pulse_frames)
-    dup_tr = DuplicateTracker(t.dup_mad, t.dup_ratio)
+    dup_tr = DuplicateTracker(t.dup_mad, t.dup_ratio, card_boxes=card_boxes)
     blacks: list[int] = []
     # Single-pass 1024-frame sliding chunk streaming (peak < 80 MB regardless of film length)
     for start_idx, block, tail_len, _ in iter_chunks(decode(video, *size, gray=True), chunk_size=CHUNK_SIZE, overlap=OVERLAP):
         fresh = block[tail_len:]
+        if crop_y is not None:
+            cy0, cy1 = crop_y
+            fresh = fresh[:, cy0:cy1]
         base = start_idx + tail_len
         for offset in black_frames(fresh, t.black_mean, t.black_p99):
             blacks.append(base + offset)
@@ -407,14 +447,18 @@ def run_gate(video, t: Thresholds | None = None, reference=None, timeline=None) 
             frozen_tr.push(frame)
             dup_tr.push(frame)
     static, held = split_by_camera(static_tr.finish(), locked, still)
-    background, held_background = split_by_camera(frozen_tr.finish() if frozen else [], locked, frozen)
-    repeated = dup_tr.finish()
+    raw_frozen = frozen_tr.finish() if frozen else []
+    non_locked_bg, held_background = split_by_camera(raw_frozen, locked, frozen)
+    background, plate_2d_background = split_by_camera(non_locked_bg, plate_2d, frozen)
+    repeated = dup_tr.finish(cadence_spans=cadences or None)
     duplicates = [i for i in repeated if not any(a <= i <= b for a, b in locked)]  # a slide repeats its own picture
     r = {"video": Path(video).name, **info, "static": static, "frozen_background": background, "black": blacks, "duplicates": duplicates,
          "flash": flash_gate.run_gate(video, info)}
     warnings = [f"{what} in a locked shot: {x}" for what, x in ((f"static longer than {t.max_static_s:g} s", held),
                                                               (f"background still longer than {t.max_frozen_bg_s:g} s", held_background),
                                                               ("repeated frames", sorted(set(repeated) - set(duplicates))[:10])) if x]
+    if plate_2d_background:
+        warnings.append(f"background still longer than {t.max_frozen_bg_s:g} s in a 2d_plate shot: {plate_2d_background}")
     fails = [msg for bad, msg in (
         ((info["width"], info["height"]) != (t.width, t.height), f"size {info['width']}x{info['height']}, expected {t.width}x{t.height}"),
         (info["fps"] != f"{t.fps}/1" or not info["cfr"], f"frame rate {info['fps']} is not a constant {t.fps}"),

@@ -22,15 +22,29 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 Instala `reelforge` directamente desde su etiqueta oficial en GitHub (requiere Python 3.11+ y `git`):
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.0.0"
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.0.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
 
-ReelForge v3.0.0 (antes FrameCraft) utiliza un nombre limpio de paquete y CLI (`reelforge`), migra automáticamente los recibos y registros históricos de `~/.framecraft` y mantiene compatibilidad con las variables `FRAMECRAFT_*`. Toda salida permanece en estado `HOLD` hasta que apruebes explícitamente con `--approve-publish`. No garantiza visualizaciones (todos los pronósticos figuran como `UNVERIFIED`).
+ReelForge v3.1.0 (antes FrameCraft) utiliza un nombre limpio de paquete y CLI (`reelforge`), migra automáticamente los recibos y registros históricos de `~/.framecraft` y mantiene compatibilidad con las variables `FRAMECRAFT_*`. Toda salida permanece en estado `HOLD` hasta que apruebes explícitamente con `--approve-publish`. No garantiza visualizaciones (todos los pronósticos figuran como `UNVERIFIED`).
 
 ![Ocho etapas del pipeline desde el brief hasta el paquete de publicación](docs/demos/demo_pipeline_architecture.png)
+
+## Novedades de v3.1.0: Estilos múltiples, `canvas2d` en CPU y QA consciente del estilo
+
+![Muestra determinista en CPU de los 7 StylePacks principales con niveles honestos de render_fidelity](docs/assets/styles_showcase.png)
+
+```bash
+reelforge styles
+reelforge autopilot --demo --style stick_whiteboard --out out/stick_demo
+reelforge ideate "How batteries age" --style blockbuster --aspect 16:9 --out out/plan
+```
+
+- **7+ StylePacks honestos y motor `canvas2d` solo CPU**: Incluye `blockbuster`, `commercial_ad`, `motion_2d`, `cgi_3d`, `anime_cel`, `stick_whiteboard`, `fresh_pastel` y `storybook_25d` con niveles transparentes (`native_cpu`, `asset_driven_cpu`, `animatic_preview`), renderizando pizarra de figuras de palo (ebullición a 8 Hz), manga dinámico, Ken Burns 2.5D y animatics 2.39:1 sin GPU.
+- **Flujo T2I->I2V en 2 etapas, imágenes de referencia y múltiples formatos**: Bloqueo SHA-256 de fotogramas clave con `keyframe_engine`, enlace `ref_image`/`style_image` en `comfy_custom` y zonas seguras para 9:16, 16:9 y 1:1.
+- **Diálogo multilocutor, mezcla Foley/BGM y 5 mejoras de QA sin brechas**: Empaquetado exacto multilocutor en un mismo plano, 5 micro-SFX calibrados, 5 nuevas LUT integradas, letterbox determinista, validación de polaridad de tinta oscura y QA consciente de cadencia (en doses/treses), `camera="2d_plate"`, movimiento en lienzos dispersos (bloqueando videos congelados con subtítulos móviles), recorte de ventana activa en letterbox y agrupamiento espacial con bordes Sobel.
 
 ## Novedades de v3.0.0
 

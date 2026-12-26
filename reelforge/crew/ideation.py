@@ -2,6 +2,7 @@
 
   reelforge ideate --topic "How Optical Fibers Trap Light" --track explainer_edu --format short --out DIR
   reelforge ideate --topic "How Bridges Survive Wind" --track long_doc --format long --seconds 120 --out DIR
+  reelforge ideate --topic "Minimalist Desk Setup" --style stick_whiteboard --aspect 16:9 --out DIR
 
 Runs offline via deterministic track templates and optionally enhances dialogue/visual beats via LocalLLMRouter
 when `--use-llm` is passed. Outputs a validated `brief.json` (strictly 2 A/B hooks), a 3+ axis `hook_axes.json`
@@ -17,14 +18,17 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
+from reelforge.audio.sfx_synth import KIND_MATERIAL
 from reelforge.media import atomic_write_json
 from reelforge.pipeline.autopilot import Brief
 from reelforge.qa.declarative_eval import load_suite
 from reelforge.qa.enforced_rules import lint_brief, lint_prompt
 from reelforge.qa.structure_gate import FORECAST, hook_matrix
 from reelforge.qa.visual_rhythm_gate import PRESETS, check_brief
+from reelforge.styles import StylePack, get_style, safe_area_for_aspect
 
 FormatName = Literal["short", "long"]
+AspectName = Literal["9:16", "16:9", "1:1"]
 TrackName = Literal[
     "short_drama",
     "product_craft",
@@ -33,6 +37,22 @@ TrackName = Literal[
     "unboxing_review",
     "long_doc",
 ]
+
+ASPECT_SIZES: dict[AspectName, tuple[int, int]] = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+    "1:1": (1080, 1080),
+}
+ASPECT_PLATFORMS: dict[AspectName, tuple[str, ...]] = {
+    "9:16": ("all",),
+    "16:9": ("youtube_longform", "x_video", "bilibili"),
+    "1:1": ("x_video", "bilibili", "xiaohongshu_douyin"),
+}
+
+_STICK_POSES = ("point_board", "talk", "think", "wave", "walk", "jump")
+_MG_VARIANTS = ("title_split", "default", "gauge", "checklist", "packshot")
+_ANIMATIC_MOVES = ("dolly_in", "pan_right", "tilt_up", "crane")
+_KB_MOTIONS = ("push_in", "pan_lr", "pull_out", "parallax_depth", "specular_sweep")
 
 TRACK_SPECS: dict[TrackName, dict[str, Any]] = {
     "short_drama": {
@@ -116,10 +136,45 @@ TRACK_SPECS: dict[TrackName, dict[str, Any]] = {
 }
 
 
-def _director_plan(topic: str, track: TrackName, fmt: FormatName, seconds: float, fps: int) -> dict[str, Any]:
+def _canvas2d_params_for_beat(pack: StylePack, idx: int, card_text: str) -> dict[str, Any]:
+    """Build valid Canvas2DSpec params varied cleanly per beat so shots stay visually distinct."""
+    params = dict(pack.canvas2d_params)
+    mode = pack.canvas2d_mode
+    if mode == "stick_figure":
+        params["pose"] = _STICK_POSES[idx % len(_STICK_POSES)]
+    elif mode == "flat_infographic":
+        if params.get("variant") == "storyboard_animatic":
+            params["camera_move"] = _ANIMATIC_MOVES[idx % len(_ANIMATIC_MOVES)]
+            params["title"] = card_text[:60]
+        else:
+            params["variant"] = _MG_VARIANTS[idx % len(_MG_VARIANTS)]
+            params["title"] = card_text[:60]
+    elif mode == "ken_burns_25d" and idx > 0:
+        if params.get("motion") not in ("specular_sweep", "parallax_depth"):
+            params["motion"] = _KB_MOTIONS[idx % len(_KB_MOTIONS)]
+    elif mode == "manga_motion":
+        params["speech_text"] = card_text[:40]
+        params["speedlines"] = "radial" if idx % 2 == 0 else "diagonal"
+    return params
+
+
+def _director_plan(
+    topic: str,
+    track: TrackName,
+    fmt: FormatName,
+    seconds: float,
+    fps: int,
+    *,
+    style_pack: StylePack | None = None,
+    aspect: AspectName | None = None,
+) -> dict[str, Any]:
     spec = TRACK_SPECS[track]
-    width, height = (1920, 1080) if fmt == "long" else (1080, 1920)
-    platforms = ("youtube_longform",) if fmt == "long" else ("all",)
+    resolved_aspect: AspectName = aspect if aspect is not None else ("16:9" if fmt == "long" else "9:16")
+    width, height = ASPECT_SIZES[resolved_aspect]
+    if style_pack is not None or aspect is not None:
+        platforms = ASPECT_PLATFORMS[resolved_aspect]
+    else:
+        platforms = ("youtube_longform",) if fmt == "long" else ("all",)
     beats = spec["beats"]
     total_frames = max(len(beats) * fps, round(seconds * fps))
     # Cap individual BriefShot duration to <= 60s by splitting long beats into sub-shots when needed
@@ -159,11 +214,12 @@ def _director_plan(topic: str, track: TrackName, fmt: FormatName, seconds: float
         "topic": topic.strip(),
         "track": track,
         "format": fmt,
+        "aspect": resolved_aspect,
         "width": width,
         "height": height,
         "fps": fps,
-        "lut": spec["lut"],
-        "suite": spec["suite"],
+        "lut": style_pack.lut if style_pack is not None else spec["lut"],
+        "suite": style_pack.suite if style_pack is not None else spec["suite"],
         "platforms": platforms,
         "characters": spec["characters"],
         "beats": expanded,
@@ -232,24 +288,43 @@ def _screenwriter(topic: str, director: dict[str, Any], hooks: dict[str, Any], *
     return {"role": "Screenwriter", "llm_route": llm_route or "offline_rules", "lines": lines}
 
 
-def _shot_producer(director: dict[str, Any], hooks: dict[str, Any], script: dict[str, Any]) -> dict[str, Any]:
+def _shot_producer(
+    director: dict[str, Any],
+    hooks: dict[str, Any],
+    script: dict[str, Any],
+    *,
+    style_pack: StylePack | None = None,
+) -> dict[str, Any]:
     beats = director["beats"]
     lines = script["lines"]
     chars = director["characters"]
 
     def make_brief_shot(idx: int, beat: dict[str, Any], line: dict[str, Any], card_text: str) -> dict[str, Any]:
-        trans = beat["transition"]
-        # Hooks open the film so they cannot use cross-shot transitions
-        use_trans = trans != "cut" and idx > 0 and trans not in ("dissolve", "slide", "slide_cover", "luma_wipe", "match_zoom")
-        shot: dict[str, Any] = {
-            "picture": line["picture"],
-            "cause": line["cause"],
-            "seconds": beat["seconds"],
-            "engine": "procedural",
-            "card": card_text,
-            "card_position": beat["card_position"],
-            "params": {"effect": beat["effect"], "subject_tag": beat["subject"]},
-        }
+        trans = style_pack.transitions[(idx - 1) % len(style_pack.transitions)] if (style_pack and idx > 0 and style_pack.transitions) else beat["transition"]
+        # Hooks (idx == 0) open the film so they cannot use cross-shot transitions; body shots (idx > 0) preserve all valid transitions
+        use_trans = trans != "cut" and idx > 0
+        if style_pack is not None:
+            shot: dict[str, Any] = {
+                "picture": line["picture"],
+                "cause": line["cause"],
+                "seconds": beat["seconds"],
+                "engine": "canvas2d",
+                "camera": style_pack.camera,
+                "cadence": style_pack.cadence,
+                "card": card_text,
+                "card_position": beat["card_position"],
+                "params": _canvas2d_params_for_beat(style_pack, idx, card_text),
+            }
+        else:
+            shot = {
+                "picture": line["picture"],
+                "cause": line["cause"],
+                "seconds": beat["seconds"],
+                "engine": "procedural",
+                "card": card_text,
+                "card_position": beat["card_position"],
+                "params": {"effect": beat["effect"], "subject_tag": beat["subject"]},
+            }
         if beat["characters"]:
             shot["characters"] = list(beat["characters"])
         if use_trans:
@@ -261,7 +336,8 @@ def _shot_producer(director: dict[str, Any], hooks: dict[str, Any], script: dict
     body = [make_brief_shot(i, b, l, l["card"]) for i, (b, l) in enumerate(zip(beats[1:], lines[1:]), 1)]
 
     slug = "".join(c if c.isalnum() else "-" for c in director["topic"].lower()).strip("-")[:24] or "studio"
-    h8 = hashlib.sha256(f"{director['topic']}:{director['track']}:{director['format']}".encode()).hexdigest()[:6]
+    seed_key = f"{director['topic']}:{director['track']}:{director['format']}:{style_pack.id if style_pack else ''}:{director['aspect']}"
+    h8 = hashlib.sha256(seed_key.encode()).hexdigest()[:6]
     brief_dict: dict[str, Any] = {
         "schema_version": 1,
         "id": f"{slug}-{h8}",
@@ -270,7 +346,6 @@ def _shot_producer(director: dict[str, Any], hooks: dict[str, Any], script: dict
         "fps": director["fps"],
         "suite": director["suite"],
         "platforms": list(director["platforms"]),
-        "look": {"lut": director["lut"], "grain": 0.6},
         "meta": {
             "title": director["topic"][:90],
             "description": f"{director['topic']} ({director['track']} {director['format']} plan; projections UNVERIFIED).",
@@ -281,6 +356,35 @@ def _shot_producer(director: dict[str, Any], hooks: dict[str, Any], script: dict
         "shots": body,
         "assets": [],
     }
+    if style_pack is not None:
+        brief_dict["style"] = style_pack.id
+        brief_dict["safe_area"] = safe_area_for_aspect(director["width"], director["height"]).model_dump()
+        look_dict: dict[str, Any] = {}
+        if style_pack.lut is not None:
+            look_dict["lut"] = style_pack.lut
+        if style_pack.grain > 0.0:
+            look_dict["grain"] = style_pack.grain
+        if style_pack.letterbox != "none":
+            look_dict["letterbox"] = style_pack.letterbox
+        if look_dict:
+            brief_dict["look"] = look_dict
+        # Wire style-matched ShotFoley cues on cut boundaries (at_s=0.0 relative to shot start; cover both A/B hooks)
+        foley_list: list[dict[str, Any]] = []
+        sfx_kind = style_pack.default_sfx
+        mat = KIND_MATERIAL.get(sfx_kind, "ambience")
+        for idx, _b in enumerate(beats):
+            shot_ids = ("hook-a", "hook-b") if idx == 0 else (f"shot-{idx + 1:02d}",)
+            for shot_id in shot_ids:
+                foley_list.append({
+                    "kind": sfx_kind,
+                    "material": mat,
+                    "at_s": 0.0,
+                    "seconds": 0.45,
+                    "shot_id": shot_id,
+                })
+        brief_dict["foley"] = foley_list
+    else:
+        brief_dict["look"] = {"lut": director["lut"], "grain": 0.6}
     if chars:
         brief_dict["characters"] = chars
     if director["chapters"]:
@@ -288,18 +392,22 @@ def _shot_producer(director: dict[str, Any], hooks: dict[str, Any], script: dict
 
     validated = Brief.model_validate(brief_dict)
     # Multi-engine prompt packs per shot
+    prefix = f"{style_pack.prompt_style_prefix}. " if style_pack else ""
     prompt_packs = []
-    for s in (validated.hooks[0], *validated.shots):
-        base = f"{s.picture}. Motion: {s.cause}."
+    for idx, s in enumerate((validated.hooks[0], *validated.shots)):
+        base = f"{prefix}{s.picture}. Motion: {s.cause}."
+        subj_tag = beats[idx]["subject"] if idx < len(beats) else s.id
         prompt_packs.append({
             "shot_id": s.id,
             "seconds": s.seconds,
+            "subject_tag": subj_tag,
             "engines": {
                 "wan": f"{base} Consistent natural lighting, physically motivated movement.",
                 "ltx": f"{base} Smooth continuous camera tracking, crisp motion.",
-                "flux_keyframe": f"Opening still frame: {s.picture}. Balanced composition, clear subject separation.",
-                "procedural": s.params,
-                "threejs": {"scene_hint": s.params.get("subject_tag", s.id), "fps": validated.fps},
+                "flux_keyframe": f"Opening still frame: {prefix}{s.picture}. Balanced composition, clear subject separation.",
+                "procedural": s.params if s.engine == "procedural" else {"effect": beats[idx]["effect"] if idx < len(beats) else "nebula"},
+                "canvas2d": s.params if s.engine == "canvas2d" else (style_pack.canvas2d_params if style_pack else {"mode": "flat_infographic"}),
+                "threejs": {"scene_hint": subj_tag, "fps": validated.fps},
             },
         })
     return {"role": "Shot Producer", "brief": validated.model_dump(mode="json"), "prompt_packs": prompt_packs}
@@ -313,6 +421,8 @@ def ideate(
     seconds: float | None = None,
     fps: int = 24,
     use_llm: bool = False,
+    style: str = "",
+    aspect: AspectName | None = None,
 ) -> dict[str, Any]:
     """Run the 4-role creative ideation pipeline and return brief, hook_axes, and storyboard_pack."""
     if not topic.strip():
@@ -321,18 +431,23 @@ def ideate(
         raise ValueError(f"unknown track {track!r}; choose {', '.join(TRACK_SPECS)}")
     if fmt not in ("short", "long"):
         raise ValueError("format must be 'short' or 'long'")
+    if aspect is not None and aspect not in ASPECT_SIZES:
+        raise ValueError(f"unknown aspect {aspect!r}; choose {', '.join(ASPECT_SIZES)}")
+    style_pack = get_style(style) if style.strip() else None
     dur = seconds if seconds is not None else (120.0 if fmt == "long" else 24.0)
     if dur < 8.0 or dur > 3600.0:
         raise ValueError("seconds must be between 8 and 3600")
 
-    director = _director_plan(topic, track, fmt, dur, fps)
+    director = _director_plan(topic, track, fmt, dur, fps, style_pack=style_pack, aspect=aspect)
     hooks = _hook_strategist(topic, track, director["suite"])
     script = _screenwriter(topic, director, hooks, use_llm=use_llm)
-    producer = _shot_producer(director, hooks, script)
+    producer = _shot_producer(director, hooks, script, style_pack=style_pack)
     return {
         "topic": topic.strip(),
         "track": track,
         "format": fmt,
+        "style": style_pack.id if style_pack else "",
+        "aspect": director["aspect"],
         "roles": ["Director", "Hook Strategist", "Screenwriter", "Shot Producer"],
         "director": {k: v for k, v in director.items() if k != "beats"},
         "hook_strategy": {k: v for k, v in hooks.items() if k != "axes"},
@@ -349,13 +464,15 @@ def main(argv=None) -> int:
     ap.add_argument("--topic", required=True, help="video subject or story premise")
     ap.add_argument("--track", choices=tuple(TRACK_SPECS), default="explainer_edu")
     ap.add_argument("--format", dest="fmt", choices=("short", "long"), default="short")
+    ap.add_argument("--style", default="", help="optional StylePack id or alias (e.g. blockbuster, stick_whiteboard, anime_cel)")
+    ap.add_argument("--aspect", choices=tuple(ASPECT_SIZES), default=None, help="override aspect ratio (9:16, 16:9, 1:1)")
     ap.add_argument("--seconds", type=float, default=None, help="target runtime in seconds (default: 24 for short, 120 for long)")
     ap.add_argument("--fps", type=int, default=24)
     ap.add_argument("--use-llm", action="store_true", help="optionally draft shot descriptions via LocalLLMRouter")
     ap.add_argument("--out", type=Path, required=True, help="output folder for brief.json, hook_axes.json, storyboard_pack.json")
     a = ap.parse_args(argv)
     try:
-        pack = ideate(a.topic, track=a.track, fmt=a.fmt, seconds=a.seconds, fps=a.fps, use_llm=a.use_llm)
+        pack = ideate(a.topic, track=a.track, fmt=a.fmt, seconds=a.seconds, fps=a.fps, use_llm=a.use_llm, style=a.style, aspect=a.aspect)
         a.out.mkdir(parents=True, exist_ok=True)
         brief_path = a.out / "brief.json"
         atomic_write_json(brief_path, pack["brief"])
@@ -371,6 +488,8 @@ def main(argv=None) -> int:
         "out": str(a.out),
         "track": pack["track"],
         "format": pack["format"],
+        "style": pack["style"],
+        "aspect": pack["aspect"],
         "hooks": len(pack["brief"]["hooks"]),
         "shots": len(pack["brief"]["shots"]),
         "hook_axes": list(pack["hook_axes"]),

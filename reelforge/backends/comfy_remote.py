@@ -248,6 +248,16 @@ class ComfyRemoteBackend(RenderBackend):
     def workflow(self, job: JobSpec) -> dict:
         return build_workflow(job)
 
+    def rights(self, job: JobSpec) -> dict[str, str] | None:
+        if job.kind == "image" and not job.params.get("files"):
+            return {
+                "model": "FLUX.1-schnell",
+                "license_id": "Apache-2.0",
+                "license_url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+                "commercial_use": "allowed",
+            }
+        return None
+
     def plan(self, job: JobSpec) -> RenderResult:
         self.check(job)
         return RenderResult(job_id=job.id, backend=self.name, status="planned", metadata={"workflow": build_workflow(job)})
