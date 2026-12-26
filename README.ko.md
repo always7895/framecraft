@@ -22,17 +22,17 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 GitHub 태그 릴리스에서 `reelforge`를 바로 설치합니다(Python 3.11+ 및 `git` 필요):
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.2.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.2.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
 
-ReelForge v3.1.0(구 FrameCraft)은 충돌 없는 `reelforge` 패키지명과 CLI를 사용하며, 기존 `~/.framecraft` 영수증/원장을 자동 마이그레이션하고 기존 `FRAMECRAFT_*` 환경 변수도 하위 호환으로 지원합니다. 모든 산출물은 기본적으로 `HOLD` 상태로 유지되며 `--approve-publish` 없이는 게시되지 않습니다. 조회수는 보장하지 않으며 모든 예측 필드는 `UNVERIFIED`로 표기됩니다.
+ReelForge v3.2.0(구 FrameCraft)은 충돌 없는 `reelforge` 패키지명과 CLI를 사용하며, 기존 `~/.framecraft` 영수증/원장을 자동 마이그레이션하고 기존 `FRAMECRAFT_*` 환경 변수도 하위 호환으로 지원합니다. 모든 산출물은 기본적으로 `HOLD` 상태로 유지되며 `--approve-publish` 없이는 게시되지 않습니다. 조회수는 보장하지 않으며 모든 예측 필드는 `UNVERIFIED`로 표기됩니다.
 
 ![기획부터 업로드 패키지까지 8단계 파이프라인 아키텍처](docs/demos/demo_pipeline_architecture.png)
 
-## v3.1.0 멀티 스타일 제작, 순수 CPU `canvas2d` 및 스타일 인식 QA
+## v3.2.0 멀티 스타일 제작, 순수 CPU `canvas2d` 및 스타일 인식 QA
 
 ![순수 CPU에서 결정론적으로 렌더링한 7개 핵심 StylePack 쇼케이스](docs/assets/styles_showcase.png)
 

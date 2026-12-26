@@ -41,7 +41,8 @@ class Asset(Quiet, Rights):
     caveat: str = ""       # what the licence does not cover, for stock footage
     parents: tuple[str, ...] = ()
     motion_evidence: str = ""  # "synthetic": the motion was computed over a still picture, such as a slow push-in. Empty: nothing is claimed
-    NEW: ClassVar[frozenset[str]] = frozenset({"caveat", "motion_evidence"})
+    consent_recorded: bool | None = None  # explicit biometric consent audit flag for voice cloning or face lip-sync
+    NEW: ClassVar[frozenset[str]] = frozenset({"caveat", "motion_evidence", "consent_recorded"})
 
 
 class Provenance(Versioned):

@@ -48,8 +48,9 @@ def test_ideation_with_styles_populates_brief_foley_safe_area_and_lints(tmp_path
     assert len(b["foley"]) >= 5
     for cue in b["foley"]:
         ShotFoley.model_validate(cue)
+    expected_engine = "canvas2d" if style_id in ("motion_2d", "stick_whiteboard") else "auto"
     for shot in (*b["hooks"], *b["shots"]):
-        assert shot["engine"] == "canvas2d"
+        assert shot["engine"] == expected_engine
         Canvas2DSpec(**shot["params"])
 
     brief_path = tmp_path / f"{style_id}_brief.json"

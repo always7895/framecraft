@@ -165,10 +165,10 @@ class KokoroSubprocessTTSProvider(TTSProvider):
 class Engine:
     """A speech program that loads its model once and answers one JSON line per request until it is closed."""
 
-    def __init__(self, cmd: list[str], name: str):
+    def __init__(self, cmd: list[str], name: str, *, env: dict[str, str] | None = None):
         self.name, self.log, self.lines = name, tempfile.TemporaryFile(), queue.Queue()
         try:
-            self.process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
+            self.process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, env=env)
         except OSError as e:
             self.log.close()
             raise BackendError(f"{name}: cannot start the program: {type(e).__name__}") from e
@@ -251,7 +251,9 @@ class BreezyVoiceTTSProvider(TTSProvider):
             raise BackendError(f"{self.name}: speaks Mandarin and English, and the text has {other!r}; use another provider for this language")
         with _engine_lock:
             if _engine is None or _engine.process.poll() is not None:
-                _engine = Engine([str(voice_setup.python()), "-I", str(BREEZY_RUNNER), str(voice_setup.root() / "model")], self.name)
+                from reelforge import memory
+                child_env = ({**os.environ, "REELFORGE_MEMORY_PROFILE": "low"} if memory.low() else None)
+                _engine = Engine([str(voice_setup.python()), "-I", str(BREEZY_RUNNER), str(voice_setup.root() / "model")], self.name, env=child_env)
                 _engine.answer()  # it is ready
             _engine.ask({"text": text, "voice": voice or DEFAULT_VOICE, "speed": speed, "out": str(out)})
 

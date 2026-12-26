@@ -13,7 +13,9 @@ All view/retention projections remain strictly `UNVERIFIED`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Literal
@@ -76,6 +78,37 @@ ARCHETYPES: dict[Archetype, list[dict[str, Any]]] = {
 }
 
 
+_CJK_RX = re.compile(r"[\u4e00-\u9fff]")
+_ROLE_ZH: dict[str, str] = {
+    "hook_interrupt": "破題視覺定格",
+    "pain_tension": "痛點場景推進",
+    "twist_reveal": "核心轉折揭示",
+    "rapid_proof_1": "關鍵證據特寫",
+    "rapid_proof_2": "實測動作驗證",
+    "payoff_loop": "收束畫面回扣",
+    "contrarian_hook": "反直覺開場",
+    "false_belief": "常見誤區對照",
+    "evidence_flip": "機制實證翻轉",
+    "side_by_side": "左右對比實景",
+    "takeaway_loop": "重點總結定格",
+    "contrast_hook": "前後反差開場",
+    "micro_trigger": "微觀觸發細節",
+    "reaction_3d": "結構變化展示",
+    "sensory_craft": "工藝質感特寫",
+    "after_payoff": "最終成果定格",
+    "asmr_hook": "沉浸環境開場",
+    "texture_macro": "原料質感微距",
+    "kinetic_pour": "流體動態傾注",
+    "precision_science": "精準結構呈現",
+    "ritual_serve": "日常使用時刻",
+    "pack_hero": "主體視覺收尾",
+}
+
+
+def _is_cjk(text: str) -> bool:
+    return bool(_CJK_RX.search(text))
+
+
 def build_viral_blueprint(
     topic: str,
     *,
@@ -112,13 +145,17 @@ def build_viral_blueprint(
     raw_frames[-1] = max(fps, raw_frames[-1] + diff)
     durs = [round(f / fps, 4) for f in raw_frames]
 
-    short_topic = " ".join(topic.strip().split()[:6])
-    card_a = hook_a_card.strip() or f"{short_topic}?"
-    card_b = hook_b_card.strip() or f"Wait: {short_topic}"
+    cjk = _is_cjk(topic)
+    short_topic = topic.strip()[:16] if cjk else " ".join(topic.strip().split()[:6])
+    card_a = hook_a_card.strip() or (f"為何關鍵在{short_topic}？" if cjk else f"{short_topic}?")
+    card_b = hook_b_card.strip() or (f"看清細節：{short_topic}" if cjk else f"Wait: {short_topic}")
     if card_a == card_b:
-        card_b = f"Look closer: {short_topic}"
+        card_b = f"再看一次：{short_topic}" if cjk else f"Look closer: {short_topic}"
 
     def make_shot(idx: int, beat: dict[str, Any], dur: float, card_text: str) -> dict[str, Any]:
+        role_zh = _ROLE_ZH.get(beat["role"], "核心畫面")
+        pic = f"{short_topic}的{role_zh}實景畫面，主體聚焦於結構與光影細節" if cjk else f"{beat['role'].replace('_', ' ').title()} frame of {short_topic} ({beat['subject']})"
+        cause = f"鏡頭穩定推進並呈現{role_zh}的自然物理動態" if cjk else f"Physical motion driven by {beat['role'].replace('_', ' ')} progression across {beat['subject']}"
         if style_pack is not None:
             tr_kind = style_pack.transitions[(idx - 1) % len(style_pack.transitions)] if (idx in (1, 3) and style_pack.transitions) else None
             params = dict(style_pack.canvas2d_params)
@@ -126,11 +163,12 @@ def build_viral_blueprint(
                 params["title"] = card_text[:60]
             elif style_pack.canvas2d_mode == "manga_motion":
                 params["speech_text"] = card_text[:40]
+            shot_engine = "canvas2d" if style_pack.ai_upgrade == "never" else "auto"
             return {
-                "picture": f"{beat['role'].replace('_', ' ').title()} frame of {short_topic} ({beat['subject']})",
-                "cause": f"Physical motion driven by {beat['role'].replace('_', ' ')} progression across {beat['subject']}",
+                "picture": pic,
+                "cause": cause,
                 "seconds": dur,
-                "engine": "canvas2d",
+                "engine": shot_engine,
                 "camera": style_pack.camera,
                 "cadence": style_pack.cadence,
                 "card": card_text,
@@ -139,8 +177,8 @@ def build_viral_blueprint(
                 **({"transition": {"kind": tr_kind, "frames": 6}} if tr_kind else {}),
             }
         return {
-            "picture": f"{beat['role'].replace('_', ' ').title()} frame of {short_topic} ({beat['subject']})",
-            "cause": f"Physical motion driven by {beat['role'].replace('_', ' ')} progression across {beat['subject']}",
+            "picture": pic,
+            "cause": cause,
             "seconds": dur,
             "engine": "procedural",
             "card": card_text,
@@ -155,7 +193,7 @@ def build_viral_blueprint(
         make_shot(0, hook_beat, durs[0], card_b),
     ]
     body_shots = [
-        make_shot(i, b, d, f"{b['role'].replace('_', ' ').title()}")
+        make_shot(i, b, d, _ROLE_ZH.get(b["role"], b["role"].replace("_", " ").title()) if cjk else f"{b['role'].replace('_', ' ').title()}")
         for i, (b, d) in enumerate(zip(beats[1:], durs[1:]), 1)
     ]
 
@@ -191,7 +229,8 @@ def build_viral_blueprint(
             })
         at_f += nf
 
-    slug = "".join(c if c.isalnum() else "-" for c in topic.lower()).strip("-")[:32] or "viral-short"
+    ascii_slug = "".join(c if (c.isascii() and c.isalnum()) else "-" for c in topic.lower()).strip("-")[:24]
+    slug = ascii_slug or f"viral-{hashlib.sha256(topic.encode('utf-8')).hexdigest()[:6]}"
     brief_dict: dict[str, Any] = {
         "schema_version": 1,
         "id": slug,

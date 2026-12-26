@@ -22,10 +22,10 @@ The same clips and words, edited twice. On the left nobody checks, and three def
 Install `reelforge` directly from its tagged release on GitHub (requires `git`):
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.2.0"
 ```
 
-ReelForge v3.1.0 (formerly FrameCraft) uses the clean `reelforge` package and CLI name, automatically migrating historical `~/.framecraft` receipts/ledgers and honoring legacy `FRAMECRAFT_*` environment variables as fallback. `reelforge doctor` checks your environment, FFmpeg, face detector, and backends.
+ReelForge v3.2.0 (formerly FrameCraft) uses the clean `reelforge` package and CLI name, automatically migrating historical `~/.framecraft` receipts/ledgers and honoring legacy `FRAMECRAFT_*` environment variables as fallback. `reelforge doctor` checks your environment, FFmpeg, face detector, and backends.
 
 A video production engine for any genre, from a brief to an upload package. Cloud, local and programmatic backends share one job format. The result is scheduled, assembled frame by frame, measured by hard quality gates and packed for six platforms. No local GPU is required.
 
@@ -38,7 +38,7 @@ ReelForge checks structure: a moving first 2 seconds, rhythm, readable text, sou
 Needs Python 3.11+. FFmpeg comes from your system or from the `ffmpeg` extra; `ffprobe` is used when present and not required.
 
 ```bash
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.2.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
@@ -519,7 +519,7 @@ These projects are strong at what they were built for, and ReelForge runs severa
 
 ReelForge has no graphical editor (`reelforge studio` is a viewer), no speech model in the package and a much smaller community.
 
-## v3.1.0: Multi-Style Production, Pure-CPU `canvas2d`, 2-Stage T2I->I2V & Style-Aware QA
+## v3.2.0: Multi-Style Production, Pure-CPU `canvas2d`, 2-Stage T2I->I2V & Style-Aware QA
 
 ![Seven core ReelForge StylePacks rendered deterministically on CPU with honest render_fidelity tiers](docs/assets/styles_showcase.png)
 

@@ -99,7 +99,9 @@ class Cut(Quiet):
     transition: Transition | None = None  # instead of enter; see transitions.py
     camera: Literal["locked", "moving", "2d_plate"] = "moving"  # locked: tripod/slide; 2d_plate: 2D foreground over static painted plate
     cadence: Literal[1, 2, 3] = 1  # 1: on-ones, 2: anime on-twos, 3: on-threes
-    NEW: ClassVar[frozenset[str]] = frozenset({"transition", "cadence"})
+    matte: Path | None = None  # optional grayscale foreground alpha matte video for behind_subject compositing
+    matte_sha256: str | None = Field(default=None, pattern=SHA256)
+    NEW: ClassVar[frozenset[str]] = frozenset({"transition", "cadence", "matte", "matte_sha256"})
 
     @model_validator(mode="after")
     def _start(self):
@@ -129,7 +131,8 @@ class Card(Quiet):
     highlight_color: str = Field(default="#FFC83D", pattern=HEX)  # karaoke: the word that is spoken; all others have color
     word_motion: Literal["none", "pop"] = "none"  # karaoke: pop makes the word that is spoken larger for a moment
     second_line: str = ""  # karaoke: a second language under the captions. It stands still, because nobody timed its words
-    NEW: ClassVar[frozenset[str]] = frozenset({"mode", "words", "highlight_color", "word_motion", "second_line"})
+    layer: Literal["top", "behind_subject"] = "top"  # behind_subject: decorative display title behind foreground matte; karaoke is always top
+    NEW: ClassVar[frozenset[str]] = frozenset({"mode", "words", "highlight_color", "word_motion", "second_line", "layer"})
 
     _preset = model_validator(mode="before")(preset)
 
@@ -138,6 +141,8 @@ class Card(Quiet):
         if self.mode == "karaoke":
             if not self.words or self.text or self.motion != "none":
                 raise ValueError("a karaoke card needs words, and neither text nor motion")
+            if self.layer != "top":
+                raise ValueError("karaoke accessibility captions must stay on layer='top' and cannot use behind_subject")
         elif not self.text or self.words:
             raise ValueError("a card needs text; words is for mode karaoke")
         elif self.word_motion != "none" or self.second_line:
@@ -206,6 +211,10 @@ class Timeline(Quiet, Versioned):
                 raise ValueError(f"card {a.text!r} ends before its motion does")
             if any(b.position == a.position and a.first <= b.last and b.first <= a.last for b in self.cards[i + 1:]):
                 raise ValueError(f"card {a.text!r} overlaps another card at {a.position}")
+            if a.layer == "behind_subject":
+                missing = [c.id for c in self.cuts if c.first <= a.last and a.first <= c.last and c.matte is None]
+                if missing:
+                    raise ValueError(f"card {a.text!r} uses layer='behind_subject' without Cut.matte on cuts {missing}")
         total_s = self.total_frames / self.fps
         prev_start = -1.0
         prev_end = -1.0
@@ -249,6 +258,19 @@ class Timeline(Quiet, Versioned):
             span = range(c.trim, c.trim + need)
             out += [f"{c.id}: replays frames of {i}" for i, s in used.get(c.source, []) if s.start < span.stop and span.start < s.stop]
             used.setdefault(c.source, []).append((c.id, span))
+            if c.matte is not None:
+                if not c.matte.is_file():
+                    out.append(f"{c.id}: missing matte {c.matte.name}")
+                else:
+                    if c.matte_sha256 and sha256_file(c.matte) != c.matte_sha256:
+                        out.append(f"{c.id}: matte hash mismatch {c.matte.name}")
+                    if c.matte not in facts:
+                        facts[c.matte] = probe(c.matte)
+                    minfo = facts[c.matte]
+                    if minfo["fps"] != f"{self.fps}/1":
+                        out.append(f"{c.id}: matte runs at {minfo['fps']}, timeline at {self.fps}")
+                    if c.trim + need > minfo["frames"]:
+                        out.append(f"{c.id}: matte needs source frames {c.trim}..{c.trim + need - 1}, file has {minfo['frames']}")
         out += self.look.errors() if self.look else []
         if self.audio and not self.audio.is_file():
             out.append(f"missing audio {self.audio.name}")

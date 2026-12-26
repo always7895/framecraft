@@ -22,10 +22,10 @@ reelforge autopilot examples/templates/podcast_clip/brief.json --out out/podcast
 從 GitHub 標記版本直接安裝 `reelforge`（需要 `git`）：
 
 ```bash
-pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge @ git+https://github.com/always7895/reelforge.git@v3.2.0"
 ```
 
-ReelForge v3.1.0（前身為 FrameCraft）採用無衝突的 `reelforge` 套件與指令名稱，自動一次性遷移 `~/.framecraft` 既有的收據與帳本，並保留舊版 `FRAMECRAFT_*` 環境變數向下相容。執行 `reelforge doctor` 可檢查安裝、FFmpeg、人臉偵測器與各引擎狀態。
+ReelForge v3.2.0（前身為 FrameCraft）採用無衝突的 `reelforge` 套件與指令名稱，自動一次性遷移 `~/.framecraft` 既有的收據與帳本，並保留舊版 `FRAMECRAFT_*` 環境變數向下相容。執行 `reelforge doctor` 可檢查安裝、FFmpeg、人臉偵測器與各引擎狀態。
 
 跨領域影音製作引擎，從企劃一路做到發布包。雲端、本機、程式化後端共用同一份工作規格，再排程、逐幀組裝、經品質硬閘量測，最後打包給六個平台。不強制需要本機顯示卡。
 
@@ -38,7 +38,7 @@ ReelForge 檢查的是結構：前 2 秒有沒有動、節奏、字看不看得�
 需要 Python 3.11 以上。FFmpeg 用系統現有的，或由 `ffmpeg` 選用套件提供；有 `ffprobe` 就用，沒有也能跑。
 
 ```bash
-pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.1.0"
+pip install "reelforge[ffmpeg] @ git+https://github.com/always7895/reelforge.git@v3.2.0"
 reelforge doctor
 reelforge autopilot --demo --out out/demo
 ```
@@ -519,7 +519,7 @@ my-format = "my_package:MyFormat"    # Exporter 類別，供 reelforge export --
 
 ReelForge 沒有圖形編輯介面（`reelforge studio` 只是檢視台）、套件不含語音模型，社群也小得多。
 
-## v3.1.0：多風格製作、純 CPU `canvas2d`、兩階段 T2I->I2V 與風格感知 QA
+## v3.2.0：多風格製作、純 CPU `canvas2d`、兩階段 T2I->I2V 與風格感知 QA
 
 ![七大 ReelForge 核心風格包純 CPU 確定性算圖展示，含誠實 render_fidelity 層級標記](docs/assets/styles_showcase.png)
 

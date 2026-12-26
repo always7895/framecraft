@@ -39,7 +39,20 @@ from reelforge.audio.words import Words
 from reelforge.backends import fal_video
 from reelforge.backends.base import SAFE_ID, BackendError, JobSpec, Quiet, SourceRef, StartEndFrameSpec, Versioned, cache_key
 from reelforge.backends.flow import FlowPolicy
-from reelforge.backends.registry import BACKENDS, SOURCE, backend, known, local_gpu_disabled, model, native, native_size, ready, uses_local_gpu
+from reelforge.backends.registry import (
+    BACKENDS,
+    SOURCE,
+    backend,
+    known,
+    liveportrait_license,
+    local_gpu_disabled,
+    model,
+    model_license,
+    native,
+    native_size,
+    ready,
+    uses_local_gpu,
+)
 from reelforge.backends.threejs_fx import SafeArea
 from reelforge.cache import atomic_cache_write, ffmpeg_version, parallel_preprocess
 from reelforge.media import AudioDurationMismatchError, Encoder, atomic_write_json, audio_seconds, conform, missing_colors, probe, sha256_file, sha256_json
@@ -67,6 +80,55 @@ DEMO = Path(__file__).with_name("demo_brief.json")
 # Which engine "auto" tries first for each kind of shot
 ENGINES = {"fx": ("procedural", "canvas2d", "threejs", "manim"), "scene3d": ("blender_local", "colab"),
            "video": ("comfy_remote", "swarmui", "colab", "flow", "diffusers_local", "comfy_local")}
+# Live instant video engines eligible for StylePack auto-upgrade (excludes offline-only colab when ready() is None)
+LIVE_VIDEO_ENGINES: tuple[str, ...] = ("comfy_remote", "swarmui", "fal_video", "http_job", "diffusers_local", "comfy_local")
+LIVE_T2I_ENGINES: tuple[str, ...] = ("comfy_remote", "swarmui", "comfy_local", "diffusers_local")
+
+
+class MusicSpec(Quiet):
+    """Optional AI music generation or legal local ingest specification (Quiet.NEW; defaults to None on Brief)."""
+    provider: Literal["auto", "ace_step", "diffrhythm", "suno_ingest", "udio_ingest", "http", "synth"] = "auto"
+    prompt: str = ""
+    mood: str = ""
+    lyrics: str = ""
+    instrumental: bool = True
+    source: SourceRef | None = None
+    stem_split: bool = False
+    license_tier: Literal["unknown", "basic_free", "pro", "premier"] = "unknown"
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.source and self.source.in_s:
+            raise ValueError("music.source: in_s is for clips, not for background music")
+        if self.provider in ("suno_ingest", "udio_ingest") and self.source is None:
+            raise ValueError(f"music.provider={self.provider!r} requires music.source so rights and license_tier can be audited")
+        return self
+
+
+class LipSyncSpec(Quiet):
+    """Optional audio-driven talking-head / lip-sync specification with mandatory biometric consent."""
+    enabled: bool = False
+    provider: Literal["auto", "echomimic", "infinitetalk", "liveportrait", "cloud"] = "auto"
+    audio_source: SourceRef | None = None
+    face_ref: SourceRef | None = None
+    detector: Literal["yunet", "mediapipe", "insightface"] = "yunet"
+    consent_recorded: bool = False
+
+    @model_validator(mode="after")
+    def _check(self):
+        if self.face_ref and self.face_ref.in_s:
+            raise ValueError("lipsync.face_ref: in_s is for clips, not for reference faces")
+        return self
+
+
+class EnhanceSpec(Quiet):
+    """Optional Stage 3.5 per-shot super-resolution and optical-flow VFI specification (runs before caption drawing)."""
+    upscale_provider: Literal["none", "seedvr2", "realesrgan", "cloud"] = "none"
+    target_scale: Literal[1, 2, 4] = 1
+    vfi_provider: Literal["none", "practical_rife", "cloud"] = "none"
+    target_fps: int | None = Field(default=None, ge=24, le=60)
+
+
 class BriefShot(Quiet):
     id: str | None = Field(default=None, pattern=SAFE_ID)  # filled in when empty and written to brief.json; keep it when you reorder shots
     picture: str = Field(min_length=1)
@@ -94,7 +156,13 @@ class BriefShot(Quiet):
     product: str | None = None
     cadence: Literal[1, 2, 3] = 1
     keyframe_engine: str = ""
-    NEW: ClassVar[frozenset[str]] = frozenset({"stock_query", "transition", "card_size", "fetch", "characters", "product", "cadence", "keyframe_engine"})
+    lipsync: LipSyncSpec | None = None
+    matte: bool | None = None
+    card_layer: Literal["top", "behind_subject"] = "top"
+    NEW: ClassVar[frozenset[str]] = frozenset({
+        "stock_query", "transition", "card_size", "fetch", "characters", "product", "cadence", "keyframe_engine",
+        "lipsync", "matte", "card_layer",
+    })
 
     @model_validator(mode="after")
     def _engine(self):
@@ -115,8 +183,15 @@ class BriefShot(Quiet):
 
     def asset_ids(self) -> dict[str, str]:
         """Names of the assets of this shot in provenance.json."""
-        return {"clip": self.source and self.source.asset_id or self.id, "start": self.start and self.start.asset_id or f"{self.id}-start",
-                "end": self.end and self.end.asset_id or f"{self.id}-end", "keyframe": f"{self.id}-keyframe", "model": f"{self.id}-model"}
+        out = {"clip": self.source and self.source.asset_id or self.id, "start": self.start and self.start.asset_id or f"{self.id}-start",
+               "end": self.end and self.end.asset_id or f"{self.id}-end", "keyframe": f"{self.id}-keyframe", "model": f"{self.id}-model"}
+        if self.lipsync:
+            out["lipsync"] = f"{self.id}-lipsync"
+            if self.lipsync.face_ref:
+                out["lipsync_face"] = self.lipsync.face_ref.asset_id or f"{self.id}-face"
+            if self.lipsync.audio_source:
+                out["lipsync_audio"] = self.lipsync.audio_source.asset_id or f"{self.id}-lipsync-audio"
+        return out
 
 
 class Brief(Quiet, Versioned):
@@ -145,7 +220,9 @@ class Brief(Quiet, Versioned):
     products: tuple[Product, ...] = ()
     foley: tuple[ShotFoley, ...] = ()
     brand: BrandOverlay | None = None
-    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover", "look", "characters", "chapters", "style", "safe_area", "products", "foley", "brand"})
+    music: MusicSpec | None = None
+    enhance: EnhanceSpec | None = None
+    NEW: ClassVar[frozenset[str]] = frozenset({"voiceover", "look", "characters", "chapters", "style", "safe_area", "products", "foley", "brand", "music", "enhance"})
 
     @model_validator(mode="after")
     def _check(self):
@@ -213,8 +290,9 @@ class Brief(Quiet, Versioned):
             raise ValueError(f"voiceover names unknown shots {sorted(bad)}")
         char_assets = {aid for c in self.characters for aid in c.asset_ids().values()}
         foley_assets = {f.source.asset_id or f"foley-{i}" for i, f in enumerate(self.foley) if f.source}
+        music_assets = {self.music.source.asset_id or "music"} if (self.music and self.music.source) else ({"music"} if self.music else set())
         names = [a.asset_id for a in self.assets]
-        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices} - char_assets - foley_assets:
+        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices} - char_assets - foley_assets - music_assets:
             raise ValueError(f"assets describes {sorted(bad)}, but nothing in the brief has that id")
         if len(set(names)) != len(names):
             raise ValueError("duplicate asset_id")
@@ -287,7 +365,8 @@ def from_llm(title: str) -> Brief:
 
 class Autopilot:
     def __init__(self, brief: Brief, out, *, ab: bool = False, submit: bool = False, approve_publish: bool = False, variant: Literal["A", "B"] = "A",
-                 force_republish: bool = False, draft: bool = False, encoder: str | None = None, paid: dict[str, Any] | None = None):
+                 force_republish: bool = False, draft: bool = False, encoder: str | None = None, paid: dict[str, Any] | None = None,
+                 prefer_ai: bool = False, confirm_rights: bool = False):
         """ab: make both films. variant: the film that is made when ab is off, and the one that goes into the package.
         draft: stop after small films without gates. encoder: of assemble(); libx264, or auto for a draft. paid: limits for engines that cost dollars."""
         if draft and approve_publish:
@@ -296,6 +375,7 @@ class Autopilot:
             raise ValueError("this needs two hooks in the brief")
         self.b, self.out, self.submit, self.approve, self.variant, self.force = brief, Path(out), submit, approve_publish, variant, force_republish
         self.draft, self.encoder, self.paid = draft, encoder or ("auto" if draft else hardware.SOFTWARE), paid or {}
+        self.prefer_ai, self.confirm_rights = bool(prefer_ai), bool(confirm_rights)
         self.variants = "AB" if ab else variant
         self.hooks = {v: brief.hooks["AB".index(v)] for v in self.variants}
         self.shots = {s.id: s for s in (*self.hooks.values(), *brief.shots)}
@@ -458,7 +538,10 @@ class Autopilot:
             self.timing[v] = t.model_copy(update={"voice": tuple(updated)})
             self.card_ends[v] = c_ends
         timer = Timer(self.b.voiceover)
-        timed = {k: timer.words(self.voices[k], clip) for k, clip in clips.items()}
+        try:
+            timed = {k: timer.words(self.voices[k], clip) for k, clip in clips.items()}
+        finally:
+            timer.close()
         for v, t in self.timing.items():
             if t.voice:
                 track([(x.start_s, clips[x.id]) for x in t.voice], self.total / self.b.fps, self.out / f"voiceover_{v}.wav")
@@ -563,6 +646,56 @@ class Autopilot:
                                             used={c.rights.get("source_url", "") for c in self.stock.values()})
             self.sources[k] = self.stock[k].source
 
+    def _live_video_engine(self) -> str | None:
+        """First immediately executable video backend (excludes offline Colab when ready() is None and respects --no-local-gpu)."""
+        for name in LIVE_VIDEO_ENGINES:
+            if local_gpu_disabled() and uses_local_gpu(name):
+                continue
+            if ready(name) is True:
+                return name
+        return None
+
+    def _live_t2i_engine(self, video_engine: str) -> str | None:
+        if video_engine in LIVE_T2I_ENGINES and not (local_gpu_disabled() and uses_local_gpu(video_engine)) and ready(video_engine) is True:
+            return video_engine
+        for name in LIVE_T2I_ENGINES:
+            if local_gpu_disabled() and uses_local_gpu(name):
+                continue
+            if ready(name) is True:
+                return name
+        return None
+
+    def _resolve_style_shot(self, k: str, s: BriefShot) -> BriefShot:
+        """Apply hardware-aware StylePack routing for engine='auto' without trapping offline CPU runs in Colab WAITING."""
+        pack = self.style_pack
+        if pack is None or s.engine != "auto" or s.source or s.stock_query or s.fetch:
+            return s
+        live_vid = self._live_video_engine() if self.submit else None
+        fallback_params = s.params if ("mode" in s.params) else dict(pack.canvas2d_params)
+        if pack.ai_upgrade == "hybrid_3d":
+            has_glb = bool(s.params.get("model_glb") or (isinstance(s.params.get("subject"), dict) and s.params["subject"].get("glb")))
+            if (has_glb or s.kind == "scene3d") and ready("blender_local") is True:
+                return s.model_copy(update={"kind": "scene3d", "engine": "blender_local"})
+            threejs_ok = (self.b.width, self.b.height) in ((1080, 1920), (1920, 1080), (1080, 1080))
+            if not memory.low() and threejs_ok and ready("threejs") is True:
+                return s.model_copy(update={"kind": "fx", "engine": "threejs"})
+            if live_vid is not None:
+                kf = self._live_t2i_engine(live_vid) or ""
+                self.render_fidelity = "native_ai_i2v"
+                return s.model_copy(update={"kind": "video", "engine": live_vid, "keyframe_engine": s.keyframe_engine or kf})
+            self.render_fidelity = "animatic_preview"
+            return s.model_copy(update={"kind": "fx", "engine": pack.preview_fallback, "params": fallback_params})
+        should_upgrade = (pack.ai_upgrade == "auto_i2v") or (pack.ai_upgrade == "never" and self.prefer_ai)
+        if should_upgrade and live_vid is not None:
+            kf = "" if s.start is not None else (self._live_t2i_engine(live_vid) or "")
+            self.render_fidelity = "native_ai_i2v"
+            return s.model_copy(update={"kind": "video", "engine": live_vid, "keyframe_engine": s.keyframe_engine or kf})
+        if s.kind == "video" and not self.submit:
+            return s.model_copy(update={"kind": "fx", "engine": pack.preview_fallback, "params": fallback_params})
+        if s.kind == "fx":
+            return s.model_copy(update={"engine": pack.preview_fallback, "params": fallback_params})
+        return s
+
     def route(self) -> dict:
         """First engine of the list for this kind of shot that accepts the job and is not known to be missing here."""
         try:
@@ -574,7 +707,20 @@ class Autopilot:
         for ch in self.b.characters:
             if errors := [e for x in (ch.reference_image, ch.style_anchor) if x for e in x.errors()]:
                 raise BackendError(f"character {ch.id}: {'; '.join(errors)}")
-        for k, s in self.shots.items():
+        if self.b.music and self.b.music.source:
+            if errors := self.b.music.source.errors():
+                raise BackendError(f"music: {'; '.join(errors)}")
+        for k, raw_s in list(self.shots.items()):
+            s = self._resolve_style_shot(k, raw_s)
+            self.shots[k] = s
+            # Biometric Consent Hard Gate: applies equally to commercial AND noncommercial runs for ALL face sources
+            if s.lipsync and s.lipsync.enabled:
+                if not s.lipsync.consent_recorded:
+                    raise BackendError(
+                        f"{k}: lipsync requires explicit consent_recorded=True (applies to commercial and noncommercial)"
+                    )
+                if errors := [e for x in (s.lipsync.face_ref, s.lipsync.audio_source) if x for e in x.errors()]:
+                    raise BackendError(f"{k}-lipsync: {'; '.join(errors)}")
             if errors := [e for x in (self.sources.get(k), s.start, s.end) if x for e in x.errors()]:
                 raise BackendError(f"{k}: {'; '.join(errors)}")
             if k in self.sources:
@@ -837,7 +983,8 @@ class Autopilot:
             if s.card:
                 inset = min(2, n // 8)
                 cards.append(Card(text=s.card, first=t.first + inset, last=t.last - inset, position=s.card_position, backing=s.card_style,
-                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=s.card_size or (0.085 if s is self.hooks[variant] else 0.07)))
+                                  motion=s.card_motion, motion_frames=max(2, min(8, n // 4)), size=s.card_size or (0.085 if s is self.hooks[variant] else 0.07),
+                                  layer=s.card_layer))
         voice = self.timing[variant].voice
         if voice and (look := self.b.voiceover.captions):
             c_ends = self.card_ends.get(variant, {})
@@ -951,6 +1098,7 @@ class Autopilot:
         lut = tl.look and tl.look.lut
         used = list(dict.fromkeys([
             *(c.source for c in tl.cuts),
+            *(c.matte for c in tl.cuts if c.matte),
             *([tl.audio] if tl.audio else []),
             *(c.words for c in tl.cards if c.words),
             *([lut] if isinstance(lut, Path) else []),
@@ -1017,10 +1165,26 @@ class Autopilot:
         declared, assets = {r.asset_id: r for r in self.b.assets}, {}
 
         def add(asset_id: str, path: Path | None, role: str, origin: str, *, sha256: str = "", rights: dict | None = None, **facts) -> str:
-            rights = rights or {}
-            d = {"asset_id": asset_id, **rights} | ({k: x for k, x in declared[asset_id].model_dump().items() if x} if asset_id in declared else {})
-            if rights.get("commercial_use") == "forbidden":  # such as nc_restricted of a workflow, or a source plugin: a second declaration does not lift it
-                d["commercial_use"] = "forbidden"
+            rights = dict(rights or {})
+            if "license_note" in rights:
+                note = rights.pop("license_note")
+                if note and not rights.get("caveat") and not facts.get("caveat"):
+                    rights["caveat"] = str(note)
+            decl = declared.get(asset_id)
+            d = {"asset_id": asset_id, **rights} | ({k: x for k, x in decl.model_dump().items() if x} if decl else {})
+            if rights.get("commercial_use") == "forbidden":
+                # L3 Non-Commercial hard lock: ordinary Brief.assets cannot lift 'forbidden'.
+                # Only Owner explicit --confirm-rights + written Commercial-Override:<vendor> & https:// license_url lifts it.
+                override_ok = (
+                    self.confirm_rights
+                    and decl is not None
+                    and decl.commercial_use == "allowed"
+                    and decl.license_id.startswith("Commercial-Override:")
+                    and bool(decl.license_id.removeprefix("Commercial-Override:").strip())
+                    and decl.license_url.strip().startswith("https://")
+                )
+                if not override_ok:
+                    d["commercial_use"] = "forbidden"
             new = Asset(**d, sha256=sha256 or sha256_file(path), role=role, origin=origin,
                         retrieved_at=datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="seconds") if path else "", **facts)
             if asset_id in assets and assets[asset_id].sha256 != new.sha256:
@@ -1088,6 +1252,40 @@ class Autopilot:
                 if ch.style_anchor:
                     parents.append(add(aids["style_anchor"], ch.style_anchor.path, "keyframe", "provided"))
             parents = list(dict.fromkeys(parents))
+            # Propagate shot-level lipsync inputs (separately as provided), model license & biometric consent into provenance closure
+            for t in self.timing[v].shots:
+                sh = self.shots[t.id]
+                if sh.lipsync and sh.lipsync.enabled:
+                    if sh.lipsync.detector == "insightface" or sh.lipsync.provider == "liveportrait":
+                        lic = liveportrait_license(sh.lipsync.detector)
+                    else:
+                        lic = model_license(sh.lipsync.provider)
+                    ls_parents: list[str] = []
+                    aids = sh.asset_ids()
+                    if sh.lipsync.face_ref is not None:
+                        ls_parents.append(add(aids["lipsync_face"], sh.lipsync.face_ref.path, "keyframe", "provided"))
+                    if sh.lipsync.audio_source is not None:
+                        ls_parents.append(add(aids["lipsync_audio"], sh.lipsync.audio_source.path, "audio", "provided"))
+                    parents.extend(ls_parents)
+                    parents.append(add(
+                        aids["lipsync"],
+                        self.clip(t.id),
+                        "clip",
+                        "generated",
+                        rights={"commercial_use": lic.commercial_use, "license_id": lic.license_id},
+                        provider=sh.lipsync.provider,
+                        parents=tuple(ls_parents),
+                        caveat="likeness_and_voice_consent_recorded" if sh.lipsync.consent_recorded else "",
+                        consent_recorded=sh.lipsync.consent_recorded,
+                    ))
+            if self.b.music is not None and self.b.music.source is not None:
+                m_aid = self.b.music.source.asset_id or "music"
+                if self.b.music.provider in ("suno_ingest", "udio_ingest"):
+                    m_lic = model_license("suno_pro" if self.b.music.license_tier in ("pro", "premier") else "suno_free")
+                    m_rights = {"commercial_use": m_lic.commercial_use, "license_id": m_lic.license_id}
+                else:
+                    m_rights = {"commercial_use": "unknown"}
+                parents.append(add(m_aid, self.b.music.source.path, "audio", "provided", rights=m_rights, provider=self.b.music.provider))
             parents.append(add(self.b.audio_id, self.b.audio.path, "audio", "provided") if self.b.audio else
                            add(f"score-{v}", self.out / f"score_{v}.wav", "audio", "synthesized", rights={"commercial_use": "allowed"}, provider="reelforge"))
             if (foley_stem := self.out / f"foley_{v}.wav").is_file():
@@ -1237,6 +1435,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", type=Path, default=Path("out/autopilot"))
     ap.add_argument("--ab", action="store_true", help="make both films, one per hook")
     ap.add_argument("--submit", action="store_true", help="allow engines that use a cloud account, credits or a GPU")
+    ap.add_argument("--prefer-ai", action="store_true", help="allow AI video upgrade even on native 2D StylePacks when --submit and a live video engine are active")
+    ap.add_argument("--confirm-rights", action="store_true", help="Owner-only explicit confirmation to honour Commercial-Override declarations for L3 models")
     ap.add_argument("--variant", choices=("A", "B"), default="A", help="the film to make, or with --ab the one that goes into the package")
     ap.add_argument("--approve-publish", action="store_true", help="after a run that ended with HOLD: send that very film to every platform whose token is set")
     ap.add_argument("--force-republish", action="store_true", help="send again although a receipt says this film was sent")
@@ -1269,7 +1469,7 @@ def main(argv=None) -> int:
         else:
             brief = (from_llm if a.llm else from_template)(a.template) if a.template else from_demo(a.style) if a.demo else Brief.model_validate_json(a.brief.read_bytes())
         r = Autopilot(brief, a.out, ab=a.ab, submit=a.submit, approve_publish=a.approve_publish, variant=a.variant, force_republish=a.force_republish,
-                      draft=a.draft, encoder=a.encoder, paid=fal_video.options(a)).run()
+                      draft=a.draft, encoder=a.encoder, paid=fal_video.options(a), prefer_ai=a.prefer_ai, confirm_rights=a.confirm_rights).run()
     except (BackendError, ValueError, OSError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

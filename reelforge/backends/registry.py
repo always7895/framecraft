@@ -30,6 +30,74 @@ class Model:
     commercial_use: Use = "unknown"  # of the default weights. unknown: read the model card and declare it in the brief
 
 
+@dataclass(frozen=True)
+class ModelLicense:
+    """Weight-level three-tier commercial classification (L1 Commercial-Safe / L2 Conditional / L3 Non-Commercial)."""
+    id: str
+    tier: Literal["L1", "L2", "L3"]
+    commercial_use: Use
+    license_id: str
+    note: str = ""
+
+
+MODEL_LICENSES: dict[str, ModelLicense] = {
+    # L1: Commercial-Safe (both code and official weights Apache-2.0 / MIT / BSD-3)
+    "wan_2_1": ModelLicense("wan_2_1", "L1", "allowed", "Apache-2.0", "Wan 2.1 official weights"),
+    "wan_2_2": ModelLicense("wan_2_2", "L1", "allowed", "Apache-2.0", "Wan 2.2 official weights"),
+    "flux_schnell": ModelLicense("flux_schnell", "L1", "allowed", "Apache-2.0", "FLUX.1-schnell weights"),
+    "sam2": ModelLicense("sam2", "L1", "allowed", "Apache-2.0", "Segment Anything 2 official weights"),
+    "birefnet": ModelLicense("birefnet", "L1", "allowed", "MIT", "BiRefNet segmentation weights"),
+    "seedvr2": ModelLicense("seedvr2", "L1", "allowed", "Apache-2.0", "SeedVR2 video upscaler"),
+    "practical_rife": ModelLicense("practical_rife", "L1", "allowed", "MIT", "Practical-RIFE frame interpolation"),
+    "realesrgan": ModelLicense("realesrgan", "L1", "allowed", "BSD-3-Clause", "Real-ESRGAN upscaler"),
+    "echomimic": ModelLicense("echomimic", "L1", "allowed", "Apache-2.0", "EchoMimic talking-head; requires face consent"),
+    "infinitetalk": ModelLicense("infinitetalk", "L1", "allowed", "Apache-2.0", "InfiniteTalk audio-driven lip-sync; requires face consent"),
+    "liveportrait_yunet": ModelLicense("liveportrait_yunet", "L1", "allowed", "MIT", "LivePortrait with MIT YuNet/MediaPipe detector; requires face consent"),
+    "ace_step_1_5": ModelLicense("ace_step_1_5", "L1", "allowed", "MIT", "ACE-Step 1.5 commercial-safe music generation"),
+    "diffrhythm_2": ModelLicense("diffrhythm_2", "L1", "allowed", "Apache-2.0", "DiffRhythm 2 music generation"),
+    "breezyvoice": ModelLicense("breezyvoice", "L1", "allowed", "Apache-2.0", "BreezyVoice-ONNX Mandarin TTS"),
+    "kokoro_82m": ModelLicense("kokoro_82m", "L1", "allowed", "Apache-2.0", "Kokoro-82M TTS weights"),
+    # L2: Conditional (revenue cap, regional exclusions, subscription tier, or dataset caveats)
+    "ltx_video": ModelLicense("ltx_video", "L2", "unknown", "LTX-Community", "Commercial allowed under $10M annual revenue cap"),
+    "stable_audio_open_small": ModelLicense("stable_audio_open_small", "L2", "unknown", "Stability-Community", "Commercial allowed under $1M annual revenue cap"),
+    "hunyuan_foley": ModelLicense("hunyuan_foley", "L2", "unknown", "Tencent-Hunyuan-Community", "Regional commercial exclusions apply (EU/UK/KR)"),
+    "demucs_htdemucs": ModelLicense(
+        "demucs_htdemucs", "L2", "unknown", "MIT-code/MUSDB18-HQ-weights",
+        "Code is MIT; pretrained htdemucs weights trained on non-commercial MUSDB18-HQ",
+    ),
+    "chatterbox": ModelLicense("chatterbox", "L2", "unknown", "MIT", "Verify voice reference consent before commercial use"),
+    "suno_pro": ModelLicense("suno_pro", "L2", "unknown", "Suno-Pro-Premier", "Owner must hold active Pro/Premier subscription during generation and declare in Brief.assets"),
+    # L3: Non-Commercial (hard-locked commercial_use='forbidden')
+    "matanyone": ModelLicense("matanyone", "L3", "forbidden", "S-Lab-1.0", "NTU S-Lab License 1.0 is strictly non-commercial; use sam2 + birefnet for commercial projects"),
+    "matanyone2": ModelLicense("matanyone2", "L3", "forbidden", "S-Lab-1.0", "NTU S-Lab License 1.0 is strictly non-commercial; use sam2 + birefnet for commercial projects"),
+    "mmaudio": ModelLicense("mmaudio", "L3", "forbidden", "CC-BY-NC-4.0-weights", "Code is MIT but official MMAudio weights are CC BY-NC 4.0 (non-commercial)"),
+    "tangoflux": ModelLicense("tangoflux", "L3", "forbidden", "CC-BY-NC-SA-4.0", "Trained on WavCaps non-commercial subset"),
+    "flux_dev": ModelLicense("flux_dev", "L3", "forbidden", "FLUX.1-dev-NC", "Non-commercial weights; use flux_schnell for commercial projects"),
+    "liveportrait_insightface": ModelLicense(
+        "liveportrait_insightface", "L3", "forbidden", "InsightFace-NC",
+        "Bundled InsightFace buffalo_l detector is non-commercial; switch detector to yunet or mediapipe",
+    ),
+    "f5_tts": ModelLicense("f5_tts", "L3", "forbidden", "CC-BY-NC-4.0-weights", "Default F5-TTS pretrained weights are CC BY-NC 4.0"),
+    "suno_free": ModelLicense("suno_free", "L3", "forbidden", "Suno-Basic-Free", "Suno Basic/Free outputs are strictly non-commercial"),
+}
+
+
+def model_license(name: str) -> ModelLicense:
+    """Lookup weight-level commercial license classification; unknown models default to L2 unknown."""
+    key = name.strip().lower().replace("-", "_").replace(".", "_")
+    if key in MODEL_LICENSES:
+        return MODEL_LICENSES[key]
+    return ModelLicense(key or "unknown", "L2", "unknown", "", "Model license not in built-in registry; verify model card")
+
+
+def liveportrait_license(detector: str = "yunet") -> ModelLicense:
+    """LivePortrait is L1 commercial-safe only when locked to yunet or mediapipe (never InsightFace)."""
+    det = detector.strip().lower()
+    if det in ("yunet", "mediapipe"):
+        return MODEL_LICENSES["liveportrait_yunet"]
+    return MODEL_LICENSES["liveportrait_insightface"]
+
+
 _WAN = Model(16, 4, "Apache-2.0", "https://huggingface.co/Wan-AI", "allowed")
 _COMFY = {"wan": _WAN, "ltx": Model(32, 8), "cogvideox": Model(16, 4)}
 
