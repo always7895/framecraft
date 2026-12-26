@@ -109,3 +109,65 @@ def cross(before: np.ndarray, frame: np.ndarray, t: Transition, n: int) -> np.nd
     b_z = cv2.warpAffine(before, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1.0 + 0.30 * e), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
     f_z = cv2.warpAffine(frame, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1.0 + 0.30 * (1.0 - e)), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
     return cv2.addWeighted(b_z, 1.0 - e, f_z, e, 0)
+
+
+def own_matte(matte: np.ndarray, t: Transition, n: int) -> np.ndarray:
+    """Apply exact spatial geometry of own() transitions to a 2D uint8 grayscale matte (no brightness warp)."""
+    left, (h, w) = (1 - n / t.frames) ** 2, matte.shape[:2]
+    if t.kind in ("flash", "dip_dark"):
+        return matte
+    if t.kind == "zoom":
+        return cv2.warpAffine(matte, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1 + 0.4 * left), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    if t.kind == "glitch_cut":
+        env = math.sin(math.pi * (n + 1) / (t.frames + 1))
+        out = matte.copy()
+        bands = 5
+        band_h = max(1, h // bands)
+        base_shift = max(2, round(0.055 * w * env))
+        for k in range(bands):
+            y0 = k * band_h
+            y1 = h if k == bands - 1 else (k + 1) * band_h
+            sign = 1 if (k + n) % 2 == 0 else -1
+            shift = sign * max(1, round(base_shift * (0.5 + 0.5 * ((k % 3) + 1) / 3.0)))
+            out[y0:y1] = np.roll(matte[y0:y1], shift, axis=1)
+        return out
+    # whip: horizontal shift + motion blur matching own()
+    moved = cv2.warpAffine(matte, np.float32([[1, 0, 0.6 * w * left], [0, 1, 0]]), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    return cv2.blur(moved, (1 + 2 * round(0.06 * w * left), 1))
+
+
+def cross_matte(
+    before: np.ndarray,
+    matte: np.ndarray,
+    t: Transition,
+    n: int,
+    *,
+    video_frame: np.ndarray | None = None,
+) -> np.ndarray:
+    """Apply exact spatial geometry of cross() transitions to 2D uint8 grayscale mattes."""
+    part = (n + 1) / (t.frames + 1)
+    h, w = matte.shape[:2]
+    if t.kind == "dissolve":
+        return cv2.addWeighted(before, 1 - part, matte, part, 0)
+    if t.kind == "slide":
+        x = round(w * (1 - part) ** 2)
+        return np.concatenate([before[:, w - x:], matte[:, :w - x]], axis=1)
+    if t.kind == "slide_cover":
+        x = round(w * (1 - part) ** 2)
+        return np.concatenate([before[:, :x], matte[:, :w - x]], axis=1)
+    if t.kind == "luma_wipe":
+        if video_frame is not None:
+            luma = cv2.cvtColor(video_frame, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        else:
+            luma = matte.astype(np.float32) / 255.0
+        ramp = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
+        key = 0.85 * luma + 0.15 * ramp
+        soft = 0.2
+        lo = (1.0 - part) * (1.0 + soft) - soft
+        alpha = np.clip((key - lo) / soft, 0.0, 1.0)
+        return np.rint(before.astype(np.float32) * (1.0 - alpha) + matte.astype(np.float32) * alpha).astype(np.uint8)
+    # match_zoom
+    e = part * part * (3.0 - 2.0 * part)
+    b_z = cv2.warpAffine(before, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1.0 + 0.30 * e), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    f_z = cv2.warpAffine(matte, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1.0 + 0.30 * (1.0 - e)), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    return cv2.addWeighted(b_z, 1.0 - e, f_z, e, 0)

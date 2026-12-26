@@ -32,13 +32,17 @@ from reelforge import hardware
 from reelforge.audio.words import Word, Words, glue, join
 from reelforge.backends.base import SHA256, Quiet, Versioned
 from reelforge.backends.threejs_fx import HEX, SafeArea, rgb
-from reelforge.media import DRAFT, EncodeError, Encoder, contrast, decode, luminance, probe, sha256_file, software
+from reelforge.media import DRAFT, EncodeError, Encoder, contrast, decode, is_media, luminance, probe, sha256_file, software
 
 from .grade import Look, graded
-from .transitions import Transition, cross, own
+from .transitions import Transition, cross, cross_matte, own, own_matte
 
 MIN_CONTRAST = 4.5  # on the finished film
 TARGET_CONTRAST = 5.2  # before encoding: yuv420p H.264 costs small text about 0.2 to 0.5, thin strokes up to 0.7
+BEHIND_SUBJECT_MIN_VISIBLE = 0.60       # p10 total unoccluded glyph area across settled frames
+BEHIND_SUBJECT_MIN_LINE_VISIBLE = 0.50  # p10 per-line unoccluded glyph area (blocks multi-line amputation)
+BEHIND_SUBJECT_VISIBLE_ALPHA = 0.35     # foreground alpha below which a glyph pixel counts as visible
+BEHIND_SUBJECT_PURE_BG_ALPHA = 0.10     # strictly unoccluded pure-background glyph core for WCAG contrast
 FONTS = ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
          "C:/Windows/Fonts/msjhbd.ttc", "C:/Windows/Fonts/msjh.ttc", "C:/Windows/Fonts/msyh.ttc", "/System/Library/Fonts/PingFang.ttc",
          "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/STHeiti Medium.ttc")
@@ -246,6 +250,9 @@ class Timeline(Quiet, Versioned):
             if not c.source.is_file():
                 out.append(f"{c.id}: missing {c.source.name}")
                 continue
+            if not is_media(c.source):
+                out.append(f"{c.id}: invalid media {c.source.name}")
+                continue
             if c.sha256 and sha256_file(c.source) != c.sha256:
                 out.append(f"{c.id}: hash mismatch {c.source.name}")
             if c.source not in facts:
@@ -261,6 +268,8 @@ class Timeline(Quiet, Versioned):
             if c.matte is not None:
                 if not c.matte.is_file():
                     out.append(f"{c.id}: missing matte {c.matte.name}")
+                elif not is_media(c.matte):
+                    out.append(f"{c.id}: invalid matte {c.matte.name}")
                 else:
                     if c.matte_sha256 and sha256_file(c.matte) != c.matte_sha256:
                         out.append(f"{c.id}: matte hash mismatch {c.matte.name}")
@@ -578,18 +587,71 @@ class CardLayer:
         t = np.minimum(above, below)
         return np.broadcast_to((t * t * (3 - 2 * t)).astype(np.float32)[:, None], (h, w))
 
-    def worst(self, frame_bgr: np.ndarray, alpha: float, index: int | None = None) -> float:
+    def measure_behind_visibility(self, alpha_fg: np.ndarray, index: int | None = None) -> tuple[float, list[float]]:
+        """Measure (total_visible_ratio, per_line_visible_ratios) of glyph pixels where foreground alpha < 0.35."""
+        m = self.mask_at(index)
+        vis_mask = alpha_fg < BEHIND_SUBJECT_VISIBLE_ALPHA
+        core_all = m.text > 0.5
+        total_px = int(core_all.sum())
+        total_ratio = float((core_all & vis_mask).sum() / total_px) if total_px > 0 else 0.0
+        line_ratios: list[float] = []
+        for x0, y0, x1, y1 in self.lines:
+            lc = core_all[y0:y1, x0:x1]
+            lpx = int(lc.sum())
+            if lpx > 0:
+                line_ratios.append(float((lc & vis_mask[y0:y1, x0:x1]).sum() / lpx))
+        if not line_ratios:
+            line_ratios = [total_ratio]
+        return total_ratio, line_ratios
+
+    def worst(self, frame_bgr: np.ndarray, alpha: float, index: int | None = None, alpha_fg: np.ndarray | None = None) -> float | None:
         """Lowest contrast of any character-wide window of any line. Ignores the 2% of the background closest to the text
-        colour; the gate on the film ignores 5%, so a small bright spot cannot pass here and fail there. Karaoke: the worse of both colours."""
+        colour; the gate on the film ignores 5%, so a small bright spot cannot pass here and fail there. Karaoke: the worse of both colours.
+        When `alpha_fg` is supplied (layer='behind_subject'), contrast is evaluated on ALL visible glyph pixels
+        (`alpha_fg < BEHIND_SUBJECT_VISIBLE_ALPHA = 0.35`) using the actual foreground-blended sandwich colors, closing
+        the `[0.10, 0.35)` translucent dead zone. Returns None when a single frame has 0 visible glyph core pixels."""
         texts, m = [luminance(c) for c in self.colors], self.mask_at(index)
         low, seen = np.inf, False
         q = 0.98 if self.under == 0 else 0.02
+        vis_all = (alpha_fg < BEHIND_SUBJECT_VISIBLE_ALPHA) if alpha_fg is not None else None
         for (x0, y0, x1, y1), window in zip(self.lines, self.windows):
             x0, y0, x1, y1 = max(x0 - self.rim, 0), max(y0 - self.rim, 0), x1 + self.rim, y1 + self.rim
+            frame_rgb = frame_bgr[y0:y1, x0:x1, ::-1].astype(np.float32)
             solid = alpha * m.backing[y0:y1, x0:x1, None] if self.card.backing == "outline" else alpha  # the others are solid wherever they are measured
-            bg = np.rint(frame_bgr[y0:y1, x0:x1, ::-1] * (1 - solid) + self.under * solid).astype(np.uint8)
-            lum = luminance(bg)
+            bg_card_rgb = frame_rgb * (1.0 - solid) + self.under * solid
             zone = m.zone[y0:y1, x0:x1]
+            if alpha_fg is not None:
+                fg = np.clip(alpha_fg[y0:y1, x0:x1], 0.0, 1.0)[..., None]
+                # Actual sandwich-composited background luminance: F_final_bg = fg * F_graded + (1 - fg) * bg_card
+                eff_bg = np.rint(fg * frame_rgb + (1.0 - fg) * bg_card_rgb).astype(np.uint8)
+                lum = luminance(eff_bg)
+                vis = vis_all[y0:y1, x0:x1]
+                core_vis = (m.text[y0:y1, x0:x1] > 0.98) & vis
+                zone_vis = zone & vis
+                # Effective sandwich-composited ink luminance for each text color
+                ink_lums = [luminance(np.rint(fg * frame_rgb + (1.0 - fg) * c.astype(np.float32)).astype(np.uint8)) for c in self.colors]
+                for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
+                    cw = core_vis[:, x:x + window]
+                    if not cw.any():
+                        continue
+                    zw = zone_vis[:, x:x + window]
+                    part = lum[:, x:x + window][zw]
+                    if not part.size:
+                        part = lum[:, x:x + window][zone[:, x:x + window]]
+                    if not part.size:
+                        return 0.0
+                    seen = True
+                    idx_f = q * (part.size - 1)
+                    lo_i = int(idx_f)
+                    hi_i = min(lo_i + 1, part.size - 1)
+                    p = np.partition(part, (lo_i, hi_i))
+                    ground = float(p[lo_i]) + (float(p[hi_i]) - float(p[lo_i])) * (idx_f - lo_i)
+                    for il in ink_lums:
+                        ink_med = float(np.median(il[:, x:x + window][cw]))
+                        low = min(low, float(contrast(ink_med, ground)))
+                continue
+            bg = np.rint(bg_card_rgb).astype(np.uint8)
+            lum = luminance(bg)
             for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
                 part = lum[:, x:x + window][zone[:, x:x + window]]
                 n = part.size
@@ -601,7 +663,9 @@ class CardLayer:
                     p = np.partition(part, (lo, hi))
                     ground = float(p[lo]) + (float(p[hi]) - float(p[lo])) * (idx_f - lo)
                     low = min(low, *(float(contrast(t, ground)) for t in texts))
-        return low if seen else 0.0
+        if not seen:
+            return None if alpha_fg is not None else 0.0
+        return low
 
     def solve(self, frames) -> float:
         """Raise alpha until all frames pass. One value for the whole card, so the backing never flickers. Returns the final contrast.
@@ -619,6 +683,21 @@ class CardLayer:
         self.alpha, self._still = step * 0.05, None
         self._mixed.clear()
         return min(self.worst(f, self.alpha, i) for i, f in enumerate(again(), self.card.first))
+
+    def draw_behind(self, frame: np.ndarray, alpha_fg: np.ndarray, index: int | None = None, *, orig_fg: np.ndarray | None = None) -> None:
+        """Sandwich compositor for layer='behind_subject': F_final = alpha_fg * F_graded + (1 - alpha_fg) * _over(F_graded, card)."""
+        lit = self.mask_at(index).lit
+        if lit != self._lit:
+            self._lit, self._still = lit, None
+        if index is None or index >= self.card.settled:
+            self._still = self._still or self._mix(1.0, self.crop, lit)
+            now = self._still
+        else:
+            now = self._mix(1 - (1 - (index - self.card.first + 1) / (self.card.motion_frames + 1)) ** 3, self.crop, lit)
+        fg_src = (orig_fg if orig_fg is not None else frame)[self.crop]
+        bg_card = _over(frame[self.crop], now)
+        fg = np.clip(alpha_fg[self.crop], 0.0, 1.0)[..., None]
+        frame[self.crop] = np.rint(fg * fg_src.astype(np.float32) + (1.0 - fg) * bg_card.astype(np.float32)).astype(np.uint8)
 
     def draw(self, frame: np.ndarray, index: int | None = None) -> None:
         """index: master frame, for the entry motion and the spoken word. None draws the settled card."""
@@ -717,6 +796,56 @@ def _joined(tl: Timeline, first: int, last: int):
             old.close()
         if n != b - a + 1:
             raise RuntimeError(f"{c.id}: decoded {n} frames, expected {b - a + 1}")
+
+
+def _matte_frames(tl: Timeline, first: int = 0, last: int | None = None):
+    """Stream (master index, float32 alpha_fg in [0..1] or None) aligned 1:1 with _joined(), matching spatial transitions."""
+    end = tl.total_frames - 1 if last is None else last
+    for k, c in enumerate(tl.cuts):
+        a, b = max(c.first, first), min(c.last, end)
+        if a > b:
+            continue
+        count = b - a + 1
+        if c.matte is None:
+            for idx in range(a, b + 1):
+                yield idx, None
+            continue
+        n, t, old, vid_trans = 0, c.transition, None, None
+        trans_left = max(0, (t.frames - (a - c.first)) if t else 0)
+        if t and t.handle and trans_left > 0:
+            p, skip = tl.cuts[k - 1], a - c.first
+            if p.matte is not None:
+                old = decode(p.matte, tl.width, tl.height, start=p.trim + p.frames + skip, count=min(count, trans_left), gray=True, fit="cover")
+            if t.kind == "luma_wipe":
+                vid_trans = decode(c.source, tl.width, tl.height, start=c.trim + skip, count=min(count, trans_left), fit="cover")
+        for g in decode(c.matte, tl.width, tl.height, start=c.trim + a - c.first, count=count, gray=True, fit="cover"):
+            at = a + n - c.first
+            if t and at < t.frames:
+                if t.handle:
+                    if old is not None:
+                        before = next(old, None)
+                        if before is None:
+                            raise RuntimeError(f"{tl.cuts[k - 1].id}: no matte frames left for the {t.kind} into {c.id}")
+                    else:
+                        before = np.zeros_like(g)
+                    vf = next(vid_trans, None) if vid_trans is not None else None
+                    m = cross_matte(before, g, t, at, video_frame=vf)
+                else:
+                    m = own_matte(g, t, at)
+            elif c.enter == "punch" and at < 7:
+                left = max(0.0, 1 - at / 7) ** 2
+                h, w = g.shape[:2]
+                m = cv2.warpAffine(g, cv2.getRotationMatrix2D((w / 2, h / 2), 0, 1 + 0.1 * left), (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+            else:
+                m = g
+            yield a + n, (m.astype(np.float32) / 255.0)
+            n += 1
+        if old:
+            old.close()
+        if vid_trans:
+            vid_trans.close()
+        if n != count:
+            raise RuntimeError(f"{c.id}: matte decoded {n} frames, expected {count}")
 
 
 def _frames(tl: Timeline, first: int = 0, last: int | None = None, font: str | None = None):
@@ -851,14 +980,20 @@ def _solve_cards_streaming(tl: Timeline, font: str | None) -> tuple[list, list[d
 
     Only keeps active CardLayer objects resident while card.first <= i <= card.last, reducing hundreds of karaoke
     FFmpeg spawns down to 1 linear decode pass (+ 1 encode pass in _write) with contrast accuracy <= 0.05.
+    For layer='behind_subject', enforces dual hard gates:
+      1. Visible unoccluded glyph area (alpha_fg < 0.35): p10 >= 60% overall AND >= 50% per individual line.
+      2. Unoccluded pure-background glyph core (alpha_fg < 0.10): WCAG contrast >= TARGET_CONTRAST (5.2 -> >= 4.5 encoded).
     """
     groups: list[tuple[Card, list[tuple[Card, tuple[Word, ...]]]]] = [(card, captions(card, tl.fps)) for card in tl.cards]
     entries: list[tuple[int, Card, tuple[Word, ...]]] = [(gi, part, words) for gi, (_, parts) in enumerate(groups) for part, words in parts]
     if not entries:
         return [], []
+    has_behind = any(part.layer == "behind_subject" for _, part, _ in entries)
     steps = [20 if part.backing == "outline" else 0 for _, part, _ in entries]
     lows = [math.inf] * len(entries)
     texts = [""] * len(entries)
+    behind_vis: dict[int, list[float]] = {idx: [] for idx, (_, part, _) in enumerate(entries) if part.layer == "behind_subject"}
+    behind_line_vis: dict[int, list[list[float]]] = {idx: [] for idx in behind_vis}
     active_layers: dict[int, CardLayer] = {}
     min_first = 0 if (tl.look and tl.look.match_cuts) else min(part.first for _, part, _ in entries)
     max_last = max(part.last for _, part, _ in entries)
@@ -866,7 +1001,13 @@ def _solve_cards_streaming(tl: Timeline, font: str | None) -> tuple[list, list[d
     for idx, (_, part, _) in enumerate(entries):
         starts.setdefault(part.first, []).append(idx)
     frame_stream = _frames(tl, min_first, max_last, font) if tl.brand else _frames(tl, min_first, max_last)
+    matte_iter = _matte_frames(tl, min_first, max_last) if has_behind else None
     for i, f in frame_stream:
+        mf = None
+        if matte_iter is not None:
+            mi, mf = next(matte_iter)
+            if mi != i:
+                raise RuntimeError(f"matte frame index {mi} drifted from video frame {i}")
         for idx in starts.get(i, ()):
             _, part, words = entries[idx]
             layer = CardLayer(part, tl, font, words)
@@ -876,22 +1017,59 @@ def _solve_cards_streaming(tl: Timeline, font: str | None) -> tuple[list, list[d
         for idx, layer in active_layers.items():
             _, part, words = entries[idx]
             step = steps[idx]
-            c = layer.worst(f, step * 0.05, i)
+            if part.layer == "behind_subject":
+                if mf is None:
+                    raise ValueError(f"card {layer.shown!r} uses layer='behind_subject' on frame {i} without matte")
+                if i < part.settled:
+                    if i >= part.last:
+                        done.append(idx)
+                    continue
+                tot_v, line_vs = layer.measure_behind_visibility(mf, i)
+                behind_vis[idx].append(tot_v)
+                behind_line_vis[idx].append(line_vs)
+                c = layer.worst(f, step * 0.05, i, alpha_fg=mf)
+                if c is None:
+                    # Single settled frame 100% occluded by moving subject; p10 visibility gate governs duration
+                    if i >= part.last:
+                        done.append(idx)
+                    continue
+            else:
+                c = layer.worst(f, step * 0.05, i)
             bumped = False
-            while c < TARGET_CONTRAST:
+            while c is not None and c < TARGET_CONTRAST:
                 step += 1
                 if step > 20:
                     also = f" and highlight {part.highlight_color}" if words else ""
                     raise ValueError(f"card {layer.shown!r} cannot reach contrast {TARGET_CONTRAST} with color {part.color}{also}"
+                                     + ("; unoccluded visible glyph area too small or low contrast" if part.layer == "behind_subject" else "")
                                      + ("; the outline is too thin to stand alone, use a larger size or another backing" if part.backing == "outline" and layer.thin else ""))
-                c = layer.worst(f, step * 0.05, i)
+                c = layer.worst(f, step * 0.05, i, alpha_fg=mf if part.layer == "behind_subject" else None)
                 bumped = True
             steps[idx] = step
-            lows[idx] = c if bumped else min(lows[idx], c)
+            if c is not None:
+                lows[idx] = c if bumped else min(lows[idx], c)
             if i >= part.last:
                 done.append(idx)
         for idx in done:
             del active_layers[idx]
+    behind_metrics: dict[int, dict[str, float]] = {}
+    for idx, vis_list in behind_vis.items():
+        if not vis_list:
+            raise ValueError(f"card {texts[idx]!r} behind_subject has no settled frames to verify visibility")
+        total_p10 = float(np.percentile(vis_list, 10))
+        if total_p10 < BEHIND_SUBJECT_MIN_VISIBLE:
+            raise ValueError(
+                f"card {texts[idx]!r} behind_subject visible area p10={total_p10:.1%} is below minimum {BEHIND_SUBJECT_MIN_VISIBLE:.0%}"
+            )
+        per_line_series = list(zip(*behind_line_vis[idx])) if behind_line_vis[idx] else []
+        min_line_p10 = min((float(np.percentile(s, 10)) for s in per_line_series), default=total_p10)
+        if min_line_p10 < BEHIND_SUBJECT_MIN_LINE_VISIBLE:
+            raise ValueError(
+                f"card {texts[idx]!r} behind_subject per-line visible area p10={min_line_p10:.1%} is below minimum {BEHIND_SUBJECT_MIN_LINE_VISIBLE:.0%}"
+            )
+        if not math.isfinite(lows[idx]):
+            raise ValueError(f"card {texts[idx]!r} behind_subject had no measurable visible glyph contrast across settled frames")
+        behind_metrics[idx] = {"visible_p10": round(total_p10, 3), "line_visible_p10": round(min_line_p10, 3)}
     todo, report = [], []
     cursor = 0
     for card, parts in groups:
@@ -903,8 +1081,12 @@ def _solve_cards_streaming(tl: Timeline, font: str | None) -> tuple[list, list[d
         at_max = [lows[idx] for idx in idxs if steps[idx] == max_step]
         low = min(at_max) if at_max else min(lows[idx] for idx in idxs)
         todo += [(entries[idx][1], entries[idx][2], alpha) for idx in idxs]
-        report.append({"text": " / ".join(texts[idx] for idx in idxs), "contrast": round(low, 2), "backing": round(alpha, 2), "style": card.backing}
-                      | ({"mode": "karaoke", "captions": len(parts)} if card.mode == "karaoke" else {}))
+        row = {"text": " / ".join(texts[idx] for idx in idxs), "contrast": round(low, 2), "backing": round(alpha, 2), "style": card.backing}
+        if card.mode == "karaoke":
+            row |= {"mode": "karaoke", "captions": len(parts)}
+        if card.layer == "behind_subject" and idxs[0] in behind_metrics:
+            row |= {"layer": "behind_subject", **behind_metrics[idxs[0]]}
+        report.append(row)
     return todo, report
 
 
@@ -938,10 +1120,17 @@ def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
                 old.unlink()
     # a run that is stopped leaves the finished film of the last one alone, and two runs into one folder do not share the unfinished one
     part = out.with_name(f"{out.stem}.{uuid.uuid4().hex[:8]}.part{out.suffix}")
+    has_behind = any(card.layer == "behind_subject" for card, _, _ in todo)
     try:
         with Encoder(part, tl.width, tl.height, tl.fps, audio=tl.audio, frames=tl.total_frames, loop_audio=tl.audio_loop, codec=codec) as enc:
             frame_stream = _frames(tl, 0, None, font) if tl.brand else _frames(tl)
+            matte_iter = _matte_frames(tl, 0, tl.total_frames - 1) if has_behind else None
             for i, f in frame_stream:
+                mf = None
+                if matte_iter is not None:
+                    mi, mf = next(matte_iter)
+                    if mi != i:
+                        raise RuntimeError(f"matte frame index {mi} drifted from video frame {i}")
                 active = [k for k, (card, _, _) in enumerate(todo) if card.first <= i <= card.last]
                 for k in [k for k in layers if k not in active]:
                     del layers[k]
@@ -952,6 +1141,20 @@ def _write(tl: Timeline, out, font: str | None, todo: list, codec) -> None:
                             card, words, alpha = todo[k]
                             layers[k] = CardLayer(card, tl, font, words)
                             layers[k].alpha = alpha
+                    behind_ks = [k for k in active if todo[k][0].layer == "behind_subject"]
+                    top_ks = [k for k in active if todo[k][0].layer != "behind_subject"]
+                    if behind_ks:
+                        if mf is None:
+                            raise RuntimeError(f"missing matte on frame {i} for behind_subject card")
+                        # Draw all behind_subject cards onto one background layer, then composite foreground ONCE
+                        # (avoids double-blending translucent foreground pixels when two behind_subject crops overlap)
+                        base_graded = f.copy()
+                        bg_layer = f.copy()
+                        for k in behind_ks:
+                            layers[k].draw(bg_layer, i)
+                        fg = np.clip(mf, 0.0, 1.0)[..., None]
+                        f = np.rint(fg * base_graded.astype(np.float32) + (1.0 - fg) * bg_layer.astype(np.float32)).astype(np.uint8)
+                    for k in top_ks:
                         layers[k].draw(f, i)
                 enc.write(f.tobytes())
         try:

@@ -173,6 +173,7 @@ def to_remotion_props(tl: Timeline, *, voice: Path | None = None, bed: Path | No
             "backing": card.backing,
             "wordMotion": card.word_motion,
             "mode": card.mode,
+            "layer": card.layer,
         }
         for card in tl.cards
     ]
@@ -194,6 +195,14 @@ def to_remotion_props(tl: Timeline, *, voice: Path | None = None, bed: Path | No
     }
     if tl.look and tl.look.grain > 0:
         lost.append("look.grain requires a Remotion noise overlay component to match FFmpeg film grain")
+    if tl.look and tl.look.lut:
+        lost.append("look.lut is passed as metadata; apply LUT shader/filter in Remotion")
+    if any(c.transition for c in tl.cuts):
+        lost.append("cut transitions are exported as metadata and render as hard cuts in default ReelForgeShort")
+    if any(card.layer == "behind_subject" for card in tl.cards):
+        lost.append("behind_subject matte sandwich compositing is flattened to top overlay in default ReelForgeShort")
+    if any(card.mode == "karaoke" for card in tl.cards):
+        lost.append("karaoke word-level pop/highlight timings require separate words.json rendering in Remotion")
     return props, lost
 
 
