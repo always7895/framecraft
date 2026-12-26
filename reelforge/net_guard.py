@@ -87,8 +87,19 @@ def _resolve_and_connect(host: str, port: int, timeout: float | None, source_add
     raise last_err or OSError(f"connection failed for {host}:{port}")
 
 
+def _validate_host_ips(host: str, port: int, *, allow_local: bool) -> None:
+    """Resolve and validate every IP of host against SSRF/metadata/private IP rules."""
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    if not infos:
+        raise OSError(f"could not resolve {host}")
+    for _, _, _, _, sa in infos:
+        validate_ip(sa[0], allow_local=allow_local)
+
+
 class SafeHTTPConnection(http.client.HTTPConnection):
     def connect(self) -> None:
+        if self._tunnel_host:
+            _validate_host_ips(self._tunnel_host, self._tunnel_port or 80, allow_local=False)
         self.sock = _resolve_and_connect(self.host, self.port, self.timeout, self.source_address)
         if self._tunnel_host:
             self._tunnel()
@@ -96,6 +107,8 @@ class SafeHTTPConnection(http.client.HTTPConnection):
 
 class SafeHTTPSConnection(http.client.HTTPSConnection):
     def connect(self) -> None:
+        if self._tunnel_host:
+            _validate_host_ips(self._tunnel_host, self._tunnel_port or 443, allow_local=False)
         sock = _resolve_and_connect(self.host, self.port, self.timeout, self.source_address)
         if self._tunnel_host:
             self.sock = sock

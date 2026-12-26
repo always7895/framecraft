@@ -67,6 +67,7 @@ MODEL_LICENSES: dict[str, ModelLicense] = {
     ),
     "chatterbox": ModelLicense("chatterbox", "L2", "unknown", "MIT", "Verify voice reference consent before commercial use"),
     "suno_pro": ModelLicense("suno_pro", "L2", "unknown", "Suno-Pro-Premier", "Owner must hold active Pro/Premier subscription during generation and declare in Brief.assets"),
+    "udio_pro": ModelLicense("udio_pro", "L2", "unknown", "Udio-Standard-Pro", "Owner must hold active Udio paid subscription during generation and declare in Brief.assets"),
     # L3: Non-Commercial (hard-locked commercial_use='forbidden')
     "matanyone": ModelLicense("matanyone", "L3", "forbidden", "S-Lab-1.0", "NTU S-Lab License 1.0 is strictly non-commercial; use sam2 + birefnet for commercial projects"),
     "matanyone2": ModelLicense("matanyone2", "L3", "forbidden", "S-Lab-1.0", "NTU S-Lab License 1.0 is strictly non-commercial; use sam2 + birefnet for commercial projects"),
@@ -79,6 +80,7 @@ MODEL_LICENSES: dict[str, ModelLicense] = {
     ),
     "f5_tts": ModelLicense("f5_tts", "L3", "forbidden", "CC-BY-NC-4.0-weights", "Default F5-TTS pretrained weights are CC BY-NC 4.0"),
     "suno_free": ModelLicense("suno_free", "L3", "forbidden", "Suno-Basic-Free", "Suno Basic/Free outputs are strictly non-commercial"),
+    "udio_free": ModelLicense("udio_free", "L3", "forbidden", "Udio-Free", "Udio Free tier outputs are strictly non-commercial"),
 }
 
 

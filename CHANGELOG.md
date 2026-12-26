@@ -2,6 +2,14 @@
 
 ## 繁體中文
 
+### v3.3.0
+
+- **統一冪等雲端續傳帳本與 47 平台直連（`reelforge/backends/cloud_ledger.py`, `http_job.py`）**：抽離共用 `CloudJobLedger`（預寫式 `submitting` + `worker_instance_id` + `request_sha256` 換網址續傳 `/reelforge/receipts/<sha256>`，防 Colab Pro／RunPod 重連重複派工與重複扣款）；`HttpJobBackend` 支援首尾鎖幀／角色參考圖傳送與 `HttpJobBackend.for_platform()` 一鍵對接內建 47 個雲端 API 平台。
+- **開源商用配樂、分軌與合規 Suno／Udio 匯入（`reelforge/audio/music_adapters.py`）**：新增 L1 商用安全 `ACEStepMusicAdapter`（MIT）、`DiffRhythmMusicAdapter`（Apache-2.0）、L2 條件式 `DemucsStemAdapter` 與零爬蟲／零 Cookie 竊取的 `ingest_music_export()`（自動 SHA-256 鎖定、`beatsync.find_beats()` 節拍偵測、40 ms 循環淡出，且 `basic_free`/未標示硬鎖 `"forbidden"`）。
+- **音訊驅動口型對嘴適配器（`reelforge/post/lipsync_adapters.py`）**：新增 `EchoMimicAdapter`（L1 Apache-2.0）、`InfiniteTalkAdapter`（L1 Apache-2.0）、`LivePortraitAdapter`（鎖 MIT `YuNet`/`MediaPipe` 為 L1，`InsightFace` 硬鎖 L3 `"forbidden"`），強制 `consent_recorded=True` 生物特徵同意鎖並自動跑 `lip_sync_gate` 驗收。
+- **Google Colab 免費 T4 批次包 vs 付費 Pro HTTPS Worker 雙軌隔離（`reelforge colab-pack` / `colab-import`）**：新增 `colab_free_t4_batch.ipynb`（經 CI 靜態掃描保證零 Tunnel、零保活、逐鏡原子 `.part` + receipt 斷線續傳、完畢自動 `runtime.unassign()`）與 `colab_pro_https_worker.ipynb`（僅綁 `127.0.0.1` + 256-bit CSPRNG Bearer Token + `hmac.compare_digest`）；`colab-import` 防護 Zip Slip 路徑遍歷並驗簽 SHA-256。
+- **Google Flow 閉環修復與 CAPTCHA 即停契約（`reelforge/backends/flow.py`）**：新增 `FlowBackend.resume()` 核銷餘額並釋放專案鎖、支援 `kind="image"`、`StagedFlowTransport` 人工登入安全工作台，以及遇登入牆／CAPTCHA 或點數漂移立即寫入 `FlowHalted` 停機零重試。
+
 ### v3.2.0
 
 - **宣告式多模態服務註冊表與 47 平台雲端／網路目錄（`reelforge/providers.py`）**：新增 `~/.reelforge/providers.yaml` 宣告式註冊表與 5 道資安硬鎖（遞迴封鎖明文密鑰與常見前綴、禁止自訂 headers／URL userinfo／query 參數、白名單 `api_key_env`、載入階段即攔截雲端 Metadata／RFC1918／非 loopback 私有 IP、`--no-local-gpu` 強制健康檢查驗證且拒絕偽造 `accelerator: cpu`）；內建涵蓋 47 個主流雲端／網路 AI 平台規格（Kling、Runway、Luma、Hailuo、Seedance、Veo、Flow、Sora、Vidu、PixVerse、Wan DashScope、Hunyuan、HeyGen、Hedra、D-ID、fal.ai、Replicate、RunPod、Modal、HF、ComfyDeploy、RunningHub、Colab Free/Pro、Kaggle、Lightning AI、FLUX、Ideogram、Recraft、Stability、Midjourney、Suno、Udio、Mureka、ElevenLabs、Fish Audio、Cartesia、OpenAI、Anthropic、Gemini、OpenRouter、DeepSeek、Groq、Together、Fireworks、Pexels、Pixabay、Freesound）。
@@ -248,6 +256,20 @@
 - 五組 Skills、單一指令入口 `framecraft`、涵蓋壓縮包的隱私掃描。
 
 ## English
+
+### v3.3.0
+
+- **Unified Idempotent Cloud Ledger & 47-Platform Direct Factory (`reelforge/backends/cloud_ledger.py`, `http_job.py`)**: Extracted shared `CloudJobLedger` (write-ahead `submitting` state + `worker_instance_id` + `request_sha256` URL-rotation receipt resume via `/reelforge/receipts/<sha256>` preventing duplicate billing on Colab Pro / RunPod reconnects); `HttpJobBackend.for_platform()` connects built-in cloud APIs with pinned official origins, start/end keyframe & character reference payloads, and strict positive `--max-usd` budget locks.
+- **Commercial-Safe AI Music, Stem Separation & ToS-Safe Suno/Udio Ingest (`reelforge/audio/music_adapters.py`)**: Added L1 commercial-safe `ACEStepMusicAdapter` (MIT), `DiffRhythmMusicAdapter` (Apache-2.0), L2 `DemucsStemAdapter` (`MUSDB18-HQ` caveat recorded in provenance), and zero-scraping local `ingest_music_export()` (SHA-256 locking, `beatsync.find_beats()`, 40 ms loop fade, and `basic_free`/unlabeled hard-locked `"forbidden"`).
+- **Audio-Driven Lip-Sync Adapters (`reelforge/post/lipsync_adapters.py`)**: Added `EchoMimicAdapter` (L1), `InfiniteTalkAdapter` (L1), and `LivePortraitAdapter` (L1 MIT `YuNet`/`MediaPipe`, universal L3 `"forbidden"` lock on `InsightFace` across all adapters), mandatory `consent_recorded=True`, and per-shot isolated-voice `lip_sync_gate` checks.
+- **Colab Free T4 Offline Batch vs Paid Pro HTTPS Worker Isolation (`reelforge colab-pack` / `colab-import`)**: Added `colab_free_t4_batch.ipynb` (CI-verified zero tunnels, zero keep-alive, atomic `.part` + receipt resume, `runtime.unassign()`) and `colab_pro_https_worker.ipynb` (`127.0.0.1`-only + 256-bit CSPRNG Bearer Token + `hmac.compare_digest` + strict SHA-256 receipt path validation); `colab-import` defends against Zip Slip, symlinks, and Zip Bombs while verifying SHA-256 and media containers.
+- **Google Flow Resume Closure & Immediate CAPTCHA Halt (`reelforge/backends/flow.py`)**: Added `FlowBackend.resume()` reconciling credits and releasing busy locks, `kind="image"` support, `StagedFlowTransport` with stale-balance protection (`FlowNotReady`), and immediate `FlowHalted` persistence on CAPTCHA/login walls or credit drift.
+
+### v3.2.0
+
+- **Declarative Multi-Modal Provider Registry & 47-Platform Cloud Catalog (`reelforge/providers.py`)**: Added `~/.reelforge/providers.yaml` with 5 security locks (recursive secret rejection, forbidden custom headers / URL userinfo / query strings, whitelisted `api_key_env`, load-time metadata/RFC1918/private-IP rejection, and mandatory `--no-local-gpu` health probe verification) plus 47 built-in cloud/web AI platform profiles.
+- **Weight-Level L1/L2/L3 License Gates & Biometric Consent Chain**: Classified open-source weights into L1 commercial-safe, L2 conditional, and L3 `"forbidden"` (`MMAudio`, `F5-TTS`, `MatAnyone`, `InsightFace`), enforced `consent_recorded=True` on all `lipsync` shots regardless of `intended_use`, and restricted L3 override strictly to Owner `--confirm-rights` + `Commercial-Override:<vendor>` + `https://` URL.
+- **Hardware-Adaptive `StylePack` Routing & Tier 0 3 GB Offline Streaming**: Decoupled `StylePack` via `ai_upgrade` (`never` / `auto_i2v` / `hybrid_3d`), added native CJK offline templates & ASCII `Brief.id`, and upgraded `breezy_runner.py` (5-stage ONNX + `memmap`), `asr.py` (single persistent JSONL worker `tiny+int8`), and `audio_master.py` (5s `float64` bit-exact streaming).
 
 ### v3.1.0
 

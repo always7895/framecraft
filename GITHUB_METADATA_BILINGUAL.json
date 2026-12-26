@@ -30,16 +30,16 @@
     ]
   },
   "release": {
-    "tag": "v3.2.0",
+    "tag": "v3.3.0",
     "target": "main",
-    "title": "ReelForge v3.2.0",
+    "title": "ReelForge v3.3.0",
     "draft": false,
     "prerelease": false,
     "assets": [
-      "dist/reelforge-v3.2.0.zip",
-      "dist/reelforge-v3.2.0.tar.gz",
+      "dist/reelforge-v3.3.0.zip",
+      "dist/reelforge-v3.3.0.tar.gz",
       "dist/SHA256SUMS.txt"
     ],
-    "notes": "## 繁體中文\n\nv3.2.0（M1 全硬體安全底座與 47 平台雲端目錄：宣告式 `providers.yaml` 五道資安硬鎖、L1/L2/L3 權重商用授權與生物特徵同意鏈、`StylePack` 硬體自適應路由、Tier 0 3GB 極限離線串流，嚴守 5 核心依賴與 6 MCP 工具）\n\n- 宣告式 `~/.reelforge/providers.yaml` 與 47 個主流雲端／網路 AI 平台規格（Kling、Runway、Luma、Hailuo、Seedance、Veo、Flow、Sora、Vidu、PixVerse、Wan DashScope、Hunyuan、HeyGen、Hedra、fal、Replicate、RunPod、Modal、HF、ComfyDeploy、RunningHub、Colab Free/Pro、Kaggle、FLUX、Ideogram、Recraft、Midjourney、Suno、Udio、ElevenLabs、Fish Audio、OpenAI、Anthropic、Gemini、OpenRouter、DeepSeek 等）。\n- 權重級 L1/L2/L3 授權三級閘門（`MMAudio`／`F5-TTS`／`MatAnyone`／`InsightFace` 硬鎖 `forbidden`）＋ 全來源 `lipsync` 生物特徵同意鎖。\n- Tier 0 3GB RAM 極限離線：`breezy_runner` 5 階段逐模載入釋放 + `memmap`、`asr` 單一常駐子行程 `tiny+int8`、`audio_master` 5 秒串流分塊、繁中離線企劃模板。\n\n## English\n\nv3.2.0 (M1 Universal Hardware Security Foundation & 47-Platform Cloud Catalog: declarative `providers.yaml` with 5 security locks, L1/L2/L3 weight license tiers & biometric consent gate, hardware-adaptive `StylePack` routing, Tier 0 3GB streaming offline audio, strictly 5 core PyPI deps & 6 MCP tools)\n\n- Declarative `~/.reelforge/providers.yaml` with 5 security locks + 47 built-in cloud/web AI platform profiles.\n- Weight-level L1/L2/L3 commercial license classification (`MMAudio`, `F5-TTS`, `MatAnyone`, `InsightFace` hard-locked `forbidden`) + mandatory biometric `consent_recorded=True`.\n- Tier 0 3GB RAM streaming: 5-stage `breezy_runner` ONNX + `memmap`, single persistent JSONL Whisper child (`tiny+int8`), 5s streaming `audio_master`, CJK offline planners. All outputs default to `HOLD`; forecasts remain `UNVERIFIED`.\n"
+    "notes": "## 繁體中文\n\nv3.3.0（M2 雲端全平台統一串接、開源商用配樂／對嘴、Colab 免費與付費雙軌隔離、Google Flow 閉環與 CAPTCHA 即停契約）\n\n- 統一冪等 `CloudJobLedger` 與 `HttpJobBackend.for_platform()`：支援 47 平台直連、首尾鎖幀／角色參考圖傳送、防零成本參數繞過 `--max-usd` 與換網址 `/reelforge/receipts/<sha256>` 零重複派工續傳。\n- 開源商用配樂與對嘴適配器：ACE-Step 1.5（L1 MIT）、DiffRhythm 2（L1 Apache-2.0）、Demucs（L2 標註 `MUSDB18-HQ`）、零爬蟲 Suno／Udio 匯入，以及 EchoMimic／InfiniteTalk／LivePortrait（鎖 MIT YuNet，全適配器封鎖非商用 `InsightFace`）與逐鏡隔音軌 `lip_sync_gate`。\n- Google Colab 免費 T4 批次包（`colab-pack`／`colab-import`，零 Tunnel、零保活、防 Zip Bomb／Zip Slip）與付費 Pro HTTPS Worker 雙軌隔離；Google Flow `resume()` 核銷餘額與 CAPTCHA 即停。\n\n## English\n\nv3.3.0 (M2 Unified Cloud Ledger & 47-Platform Adapters, Commercial-Safe AI Music & Lip-Sync, Colab Free/Pro Dual-Track Isolation, and Google Flow Resume/CAPTCHA-Halt Contract)\n\n- Unified idempotent `CloudJobLedger` + `HttpJobBackend.for_platform()` for 47 cloud platforms with start/end frame & character reference payloads, strict positive `--max-usd` lock, origin-pinned tokens, and URL-rotation receipt resume.\n- Commercial-safe AI music (`ACEStepMusicAdapter`, `DiffRhythmMusicAdapter`, `DemucsStemAdapter`, zero-scraping Suno/Udio `ingest_music_export`) and audio-driven lip-sync (`EchoMimic`, `InfiniteTalk`, `LivePortrait` with YuNet L1 & universal InsightFace L3 lock) plus isolated-voice per-shot `lip_sync_gate`.\n- ToS-safe Colab Free T4 offline batch (`colab-pack` / `colab-import` with bounded Zip Bomb & Zip Slip defenses) vs Paid Pro HTTPS Worker isolation, plus `FlowBackend.resume()` and immediate `FlowHalted` on CAPTCHA/credit drift. All outputs default to `HOLD`; forecasts remain `UNVERIFIED`.\n"
   }
 }

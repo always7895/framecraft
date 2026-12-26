@@ -1133,10 +1133,42 @@ class Autopilot:
                 first, second = both.submit(vqa_gate.run_gate, film, limits, None, tl), both.submit(structure_gate.run_gate, film, policy, tl)
                 tech, kept = first.result(), second.result()
             opening = hook_gate.run_gate(film, tl, self.words(v) if self.timing[v].voice else None)
+            ls_report = None
+            ls_shots = [t for t in self.timing[v].shots if self.shots[t.id].lipsync and self.shots[t.id].lipsync.enabled]
+            if ls_shots:
+                from reelforge.qa import lip_sync_gate
+                voice_wav = self.out / f"voiceover_{v}.wav"
+                per_shot: dict[str, dict] = {}
+                agg_fails: list[str] = []
+                agg_warns: list[str] = []
+                for t in ls_shots:
+                    sh = self.shots[t.id]
+                    start_s = t.first / self.b.fps
+                    dur_s = t.frames / self.b.fps
+                    if self.timing[v].voice and voice_wav.is_file():
+                        sr = lip_sync_gate.run_gate(film, audio_path=voice_wav, start_s=start_s, duration_s=dur_s)
+                    elif sh.lipsync and sh.lipsync.audio_source is not None and sh.lipsync.audio_source.path.is_file():
+                        sr = lip_sync_gate.run_gate(self.clip(t.id), audio_path=sh.lipsync.audio_source.path)
+                    else:
+                        sr = lip_sync_gate.run_gate(film, start_s=start_s, duration_s=dur_s)
+                    per_shot[t.id] = sr
+                    agg_fails.extend(f"shot {t.id}: {x}" for x in sr.get("fails", ()))
+                    if sr.get("status") == "SKIPPED_NO_FACE":
+                        agg_warns.append(f"shot {t.id}: lip-sync enabled but SKIPPED_NO_FACE (no talking face detected in shot span)")
+                ls_report = {
+                    "verdict": "FAIL" if agg_fails else "PASS",
+                    "shots": per_shot,
+                    "fails": agg_fails,
+                    "warnings": agg_warns,
+                }
             visual_report.draw(film, tech, kept, self.out / f"report_{v}.png", title=f"{self.b.meta.title} [{v}]", limits=limits)
+            ls_fails = list(ls_report.get("fails", ())) if ls_report else []
+            ls_warns = list(ls_report.get("warnings", ())) if ls_report else []
             return {"film": film.name, **{k: made[k] for k in ("sha256", "cards", "encoder_used", "fallback_reason", "reused")},
-                       "technical": tech, "structure": kept, "opening": opening,
-                       "fails": [*tech["fails"], *kept["fails"], *opening["fails"]], "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"]]}
+                    "technical": tech, "structure": kept, "opening": opening,
+                    **({"lip_sync": ls_report} if ls_report is not None else {}),
+                    "fails": [*tech["fails"], *kept["fails"], *opening["fails"], *ls_fails],
+                    "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"], *ls_warns]}
 
         with ThreadPoolExecutor(at_once) as pool:
             films = dict(pool.map(one, self.variants))
@@ -1280,12 +1312,27 @@ class Autopilot:
                     ))
             if self.b.music is not None and self.b.music.source is not None:
                 m_aid = self.b.music.source.asset_id or "music"
-                if self.b.music.provider in ("suno_ingest", "udio_ingest"):
+                if self.b.music.provider == "suno_ingest":
                     m_lic = model_license("suno_pro" if self.b.music.license_tier in ("pro", "premier") else "suno_free")
+                    m_rights = {"commercial_use": m_lic.commercial_use, "license_id": m_lic.license_id}
+                elif self.b.music.provider == "udio_ingest":
+                    m_lic = model_license("udio_pro" if self.b.music.license_tier in ("pro", "premier") else "udio_free")
                     m_rights = {"commercial_use": m_lic.commercial_use, "license_id": m_lic.license_id}
                 else:
                     m_rights = {"commercial_use": "unknown"}
                 parents.append(add(m_aid, self.b.music.source.path, "audio", "provided", rights=m_rights, provider=self.b.music.provider))
+            if self.b.music is not None and self.b.music.stem_split:
+                dm_lic = model_license("demucs_htdemucs")
+                dm_src = self.b.music.source.path if self.b.music.source is not None else (self.b.audio.path if self.b.audio else self.out / f"score_{v}.wav")
+                parents.append(add(
+                    f"music-stem-split-{v}",
+                    dm_src if dm_src.is_file() else None,
+                    "audio",
+                    "generated",
+                    sha256=sha256_file(dm_src) if dm_src.is_file() else hashlib.sha256(b"demucs_htdemucs").hexdigest(),
+                    rights={"commercial_use": dm_lic.commercial_use, "license_id": dm_lic.license_id, "caveat": dm_lic.note},
+                    provider="demucs_htdemucs",
+                ))
             parents.append(add(self.b.audio_id, self.b.audio.path, "audio", "provided") if self.b.audio else
                            add(f"score-{v}", self.out / f"score_{v}.wav", "audio", "synthesized", rights={"commercial_use": "allowed"}, provider="reelforge"))
             if (foley_stem := self.out / f"foley_{v}.wav").is_file():

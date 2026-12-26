@@ -132,6 +132,12 @@ def _dispatch(argv: list[str]) -> int:
     if argv and argv[0] == "calibrate":
         from reelforge.qa.viral_benchmark import main_calibrate
         return main_calibrate(argv[1:])
+    if argv and argv[0] == "colab-pack":
+        from reelforge.backends.colab import main_pack
+        return main_pack(argv[1:])
+    if argv and argv[0] == "colab-import":
+        from reelforge.backends.colab import main_import
+        return main_import(argv[1:])
     if argv and argv[0] in TOOLS:
         return importlib.import_module(f"reelforge.{TOOLS[argv[0]]}").main(argv[1:])
     # imported here, so that "reelforge doctor" still runs when OpenCV or another dependency is broken
