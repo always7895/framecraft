@@ -185,6 +185,8 @@ class BriefShot(Quiet):
         """Names of the assets of this shot in provenance.json."""
         out = {"clip": self.source and self.source.asset_id or self.id, "start": self.start and self.start.asset_id or f"{self.id}-start",
                "end": self.end and self.end.asset_id or f"{self.id}-end", "keyframe": f"{self.id}-keyframe", "model": f"{self.id}-model"}
+        if self.matte or self.card_layer == "behind_subject":
+            out["matte"] = f"{self.id}-matte"
         if self.lipsync:
             out["lipsync"] = f"{self.id}-lipsync"
             if self.lipsync.face_ref:
@@ -291,8 +293,19 @@ class Brief(Quiet, Versioned):
         char_assets = {aid for c in self.characters for aid in c.asset_ids().values()}
         foley_assets = {f.source.asset_id or f"foley-{i}" for i, f in enumerate(self.foley) if f.source}
         music_assets = {self.music.source.asset_id or "music"} if (self.music and self.music.source) else ({"music"} if self.music else set())
+        enhance_assets = (
+            ({f"enhance-{self.enhance.upscale_provider}"} if self.enhance.upscale_provider != "none" else set())
+            | ({f"enhance-{self.enhance.vfi_provider}"} if self.enhance.vfi_provider != "none" else set())
+            | {"enhance-upscale", "enhance-vfi"}
+        ) if self.enhance else set()
         names = [a.asset_id for a in self.assets]
-        if bad := set(names) - {x for s in shots for x in s.asset_ids().values()} - {self.audio_id} - {v.asset_id for v in voices} - char_assets - foley_assets - music_assets:
+        known_assets = (
+            {x for s in shots for x in s.asset_ids().values()}
+            | {self.audio_id}
+            | {v.asset_id for v in voices}
+            | char_assets | foley_assets | music_assets | enhance_assets
+        )
+        if bad := set(names) - known_assets:
             raise ValueError(f"assets describes {sorted(bad)}, but nothing in the brief has that id")
         if len(set(names)) != len(names):
             raise ValueError("duplicate asset_id")
@@ -947,6 +960,11 @@ class Autopilot:
             vram.release_local_gpu()
         done = light_done + heavy_done
         waiting |= {k: why for k, why in done if why}
+        for k, s in self.shots.items():
+            if s.matte or s.card_layer == "behind_subject":
+                matte_p = clips / f"{self.twin.get(k, k)}.matte.mp4"
+                if not matte_p.is_file():
+                    waiting[f"{k}-matte"] = f"matting: generate foreground alpha matte (e.g. SAM 2 + BiRefNet) and put it at clips/{matte_p.name}"
         row = {"engines": self.engine, "rendered": [*kf_rendered, *(k for k, why in done if not why)], "waiting": waiting}
         if waiting:
             return row | {"status": Status.WAITING, "error_code": ErrorCode.CLIP_MISSING}
@@ -1290,6 +1308,40 @@ class Autopilot:
             # Propagate shot-level lipsync inputs (separately as provided), model license & biometric consent into provenance closure
             for t in self.timing[v].shots:
                 sh = self.shots[t.id]
+                matte_p = self.out / "clips" / f"{self.twin.get(t.id, t.id)}.matte.mp4"
+                if (sh.matte or sh.card_layer == "behind_subject") and matte_p.is_file():
+                    matte_sha = sha256_file(matte_p)
+                    sidecar_p = matte_p.with_suffix(".matte.json")
+                    m_rights: dict[str, Any] = {"commercial_use": "unknown"}
+                    m_origin = "provided"
+                    m_provider = "provided"
+                    if sidecar_p.is_file():
+                        try:
+                            sc = json.loads(sidecar_p.read_text(encoding="utf-8"))
+                        except (OSError, ValueError):
+                            sc = {}
+                        if isinstance(sc, dict) and sc.get("sha256") == matte_sha and isinstance(sc.get("rights"), dict):
+                            sc_rights = sc["rights"]
+                            m_provider = str(sc.get("provider") or "matting")
+                            # Re-verify built-in license registry so L3 MatAnyone cannot be downgraded by forged sidecar
+                            reg_lic = model_license(m_provider)
+                            is_nc = sc_rights.get("commercial_use") == "forbidden" or reg_lic.commercial_use == "forbidden"
+                            eff_use = "forbidden" if is_nc else str(sc_rights.get("commercial_use") or reg_lic.commercial_use)
+                            m_rights = {
+                                "commercial_use": eff_use,
+                                "license_id": str(sc_rights.get("license_id") or reg_lic.license_id),
+                                "caveat": str(sc_rights.get("caveat") or reg_lic.note),
+                            }
+                            m_origin = "generated"
+                    parents.append(add(
+                        sh.asset_ids().get("matte", f"{sh.id}-matte"),
+                        matte_p,
+                        "clip",
+                        m_origin,
+                        sha256=matte_sha,
+                        rights=m_rights,
+                        provider=m_provider,
+                    ))
                 if sh.lipsync and sh.lipsync.enabled:
                     if sh.lipsync.detector == "insightface" or sh.lipsync.provider == "liveportrait":
                         lic = liveportrait_license(sh.lipsync.detector)
@@ -1312,6 +1364,31 @@ class Autopilot:
                         parents=tuple(ls_parents),
                         caveat="likeness_and_voice_consent_recorded" if sh.lipsync.consent_recorded else "",
                         consent_recorded=sh.lipsync.consent_recorded,
+                    ))
+            if self.b.enhance is not None:
+                if self.b.enhance.upscale_provider != "none":
+                    up_prov = self.b.enhance.upscale_provider
+                    up_lic = model_license(up_prov)
+                    parents.append(add(
+                        "enhance-upscale",
+                        None,
+                        "clip",
+                        "generated",
+                        sha256=hashlib.sha256(f"enhance-upscale:{up_prov}:{self.b.enhance.target_scale}".encode()).hexdigest(),
+                        rights={"commercial_use": up_lic.commercial_use, "license_id": up_lic.license_id, "caveat": up_lic.note},
+                        provider=up_prov,
+                    ))
+                if self.b.enhance.vfi_provider != "none":
+                    vfi_prov = self.b.enhance.vfi_provider
+                    vfi_lic = model_license(vfi_prov)
+                    parents.append(add(
+                        "enhance-vfi",
+                        None,
+                        "clip",
+                        "generated",
+                        sha256=hashlib.sha256(f"enhance-vfi:{vfi_prov}:{self.b.enhance.target_fps}".encode()).hexdigest(),
+                        rights={"commercial_use": vfi_lic.commercial_use, "license_id": vfi_lic.license_id, "caveat": vfi_lic.note},
+                        provider=vfi_prov,
                     ))
             if self.b.music is not None and self.b.music.source is not None:
                 m_aid = self.b.music.source.asset_id or "music"

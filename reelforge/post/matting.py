@@ -15,6 +15,7 @@ matting outputs atomically via `.part` + `is_media()` + `verify_matte()` before 
 from __future__ import annotations
 
 import base64
+import binascii
 import ipaddress
 import json
 import os
@@ -26,8 +27,10 @@ from typing import Any
 
 from reelforge import net_guard
 from reelforge.backends.base import BackendError
+from reelforge.backends.http_job import mask_secret
 from reelforge.backends.registry import local_gpu_disabled, model_license
-from reelforge.media import is_media, probe, sha256_file
+from reelforge.media import atomic_write_json, is_media, probe, sha256_file
+from reelforge.providers import API_KEY_ENV_RX
 
 MAX_MATTE_BYTES = 512 * 1024 * 1024  # 512 MiB safety bound
 
@@ -114,20 +117,25 @@ class _HTTPMatteAdapter:
 
     def __init__(self, endpoint: str, *, api_key_env: str = "", timeout_s: float = 180.0):
         self.endpoint, self.is_loopback = _validate_safe_url(endpoint, label=self.provider_id)
-        self.api_key_env = api_key_env.strip()
+        env_name = api_key_env.strip()
+        if env_name and not API_KEY_ENV_RX.fullmatch(env_name):
+            raise BackendError(f"{self.provider_id}: invalid api_key_env {env_name!r} (must match API key whitelist)")
+        self.api_key_env = env_name
         self.timeout_s = float(timeout_s)
 
     def _rights(self) -> dict[str, str]:
         raise NotImplementedError
 
+    def _token(self) -> str:
+        return os.environ.get(self.api_key_env, "").strip() if self.api_key_env else ""
+
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "application/octet-stream, video/mp4, application/json"}
-        if self.api_key_env:
-            tok = os.environ.get(self.api_key_env, "").strip()
-            if tok:
-                if self.endpoint.startswith("http://"):
-                    raise BackendError(f"{self.provider_id}: refusing to send bearer token over plain HTTP")
-                headers["Authorization"] = f"Bearer {tok}"
+        tok = self._token()
+        if tok:
+            if self.endpoint.startswith("http://"):
+                raise BackendError(f"{self.provider_id}: refusing to send bearer token over plain HTTP")
+            headers["Authorization"] = f"Bearer {tok}"
         return headers
 
     def extract_matte(
@@ -139,16 +147,21 @@ class _HTTPMatteAdapter:
         subject_prompt: str = "foreground main subject",
         extra_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if self.is_loopback and local_gpu_disabled():
+            raise BackendError(f"{self.provider_id}: local loopback worker blocked while --no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1 is active")
         vp = Path(video_path)
         if not vp.is_file() or not is_media(vp):
             raise BackendError(f"{self.provider_id}: invalid source clip {vp.name}")
+        if vp.stat().st_size > MAX_MATTE_BYTES:
+            raise BackendError(f"{self.provider_id}: source clip exceeds {MAX_MATTE_BYTES} byte limit")
         payload = {
+            **(extra_params or {}),
             "provider": self.provider_id,
             "subject_prompt": subject_prompt,
             "video_sha256": sha256_file(vp),
             "video_base64": base64.b64encode(vp.read_bytes()).decode("ascii"),
-            **(extra_params or {}),
         }
+        tok = self._token()
         req = urllib.request.Request(
             f"{self.endpoint}{self.route_path}",
             data=json.dumps(payload).encode("utf-8"),
@@ -160,20 +173,39 @@ class _HTTPMatteAdapter:
                 raw = resp.read(MAX_MATTE_BYTES + 1)
                 ctype = (resp.headers.get("Content-Type") or "").lower()
         except Exception as e:
-            raise BackendError(f"{self.provider_id}: matte request failed: {e}") from e
+            safe_msg = mask_secret(str(e), tok)
+            raise BackendError(f"{self.provider_id}: matte request failed: {safe_msg}") from None
         if len(raw) > MAX_MATTE_BYTES:
             raise BackendError(f"{self.provider_id}: matte response exceeds {MAX_MATTE_BYTES} byte limit")
         if "application/json" in ctype:
-            obj = json.loads(raw.decode("utf-8"))
+            try:
+                obj = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                raise BackendError(f"{self.provider_id}: invalid JSON response: {e}") from None
+            if not isinstance(obj, dict):
+                raise BackendError(f"{self.provider_id}: JSON response must be an object")
             b64 = obj.get("matte_base64") or obj.get("output_base64")
             if not isinstance(b64, str) or not b64:
                 raise BackendError(f"{self.provider_id}: JSON response missing matte_base64")
-            raw = base64.b64decode(b64)
+            try:
+                raw = base64.b64decode(b64, validate=True)
+            except (binascii.Error, ValueError) as e:
+                raise BackendError(f"{self.provider_id}: invalid base64 matte payload: {e}") from None
         meta = _write_verified_matte(raw, vp, dest, fps=fps)
+        rights = self._rights()
+        # Persist content-addressed provenance sidecar so Autopilot.provenance() preserves L1/L3 rights closure
+        sidecar = Path(dest).with_suffix(".matte.json")
+        atomic_write_json(sidecar, {
+            "provider": self.provider_id,
+            "sha256": meta["sha256"],
+            "rights": rights,
+            "status": "HOLD",
+        })
         return {
             "provider": self.provider_id,
             "path": str(Path(dest)),
-            "rights": self._rights(),
+            "sidecar": str(sidecar),
+            "rights": rights,
             "status": "HOLD",
             **meta,
         }

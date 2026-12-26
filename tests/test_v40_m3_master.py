@@ -303,3 +303,153 @@ def test_remotion_props_schema_alignment_and_zero_core_dependency_bloat(tmp_path
     assert cache_key("procedural", j, None) == "ab53146feccefead17c24ff57e30d076aa4aa60ea0b7bd5218dd2bfd4c4dabb3"
     meta = json.loads((ROOT / "GITHUB_METADATA_BILINGUAL.json").read_text(encoding="utf-8"))
     assert meta["release"]["tag"] == "v4.0.0"
+
+
+# 5. Carbon High M3 Red-Team Regression Suite (All 8 MUST-FIX Items)
+def test_carbon_m3_red_team_regressions(tmp_path, monkeypatch):
+    from reelforge.media import sha256_file
+    from reelforge.pipeline.autopilot import DEMO, Autopilot, Brief, EnhanceSpec
+    from reelforge.post.master_assembler import _matte_frames
+    from reelforge.post.transitions import Transition
+
+    # MUST-FIX #1: Translucent [0.10, 0.35) dead-zone + pinhole attack CANNOT slip white-on-white through
+    w, h = 360, 640
+    bg_white = []
+    m_trans = []
+    for i in range(24):
+        fr = np.full((h, w, 3), (250, 250, 250), dtype=np.uint8)
+        cv2.rectangle(fr, ((i * 10) % w, 0), (min(w - 1, ((i * 10) % w) + 24), 48), (180, 180, 180), -1)
+        mm = np.full((h, w, 3), 52, dtype=np.uint8)  # alpha_fg = 52/255 = 0.204 inside [0.10, 0.35)
+        fr[250:290, 40:95] = (10, 10, 10)
+        mm[250:290, 40:95] = 0
+        bg_white.append(fr)
+        m_trans.append(mm)
+    vp_t = _write_video(tmp_path / "trans_clip.mp4", bg_white)
+    mp_t = _write_video(tmp_path / "trans_matte.mp4", m_trans)
+    tl_t = Timeline(
+        width=w, height=h, fps=24, total_frames=24,
+        cuts=(Cut(id="c1", first=0, last=23, source=vp_t, matte=mp_t),),
+        cards=(Card(text="LINE ONE\nGHOST TWO", first=0, last=23, position="center", size=0.10, color="#FFFFFF", backing="box", layer="behind_subject"),),
+    )
+    out_t = tmp_path / "trans_out.mp4"
+    rep_t = assemble(tl_t, out_t)
+    # Solver MUST add real dark backing (> 0) for line 2 rather than leaving backing=0.0!
+    assert rep_t["cards"][0]["backing"] > 0.5
+    tc_t = structure_gate.text_contrast(out_t, tl_t)
+    assert tc_t["center"] is not None and tc_t["center"] >= 4.5
+    # And feeding the unrendered white clip to structure_gate MUST fail contrast (< 4.5)
+    tc_raw = structure_gate.text_contrast(vp_t, tl_t)
+    assert tc_raw["center"] is not None and tc_raw["center"] < 2.0
+
+    # MUST-FIX #2: Single-frame moving-subject walk-by (1/24 occluded) + motion="rise" entry occlusion MUST NOT false-fail
+    walk_bg, walk_m = [], []
+    for i in range(24):
+        fr = np.full((h, w, 3), (18, 22, 28), dtype=np.uint8)
+        cv2.rectangle(fr, ((i * 12) % w, 0), (min(w - 1, ((i * 12) % w) + 24), 48), (90, 100, 115), -1)
+        mm = np.full((h, w, 3), 255 if i in (0, 12) else 0, dtype=np.uint8)
+        walk_bg.append(fr)
+        walk_m.append(mm)
+    vp_w = _write_video(tmp_path / "walk.mp4", walk_bg)
+    mp_w = _write_video(tmp_path / "walk_m.mp4", walk_m)
+    tl_w = Timeline(
+        width=w, height=h, fps=24, total_frames=24,
+        cuts=(Cut(id="c1", first=0, last=23, source=vp_w, matte=mp_w),),
+        cards=(Card(text="WALK BY", first=0, last=23, position="center", size=0.10, motion="rise", motion_frames=4, layer="behind_subject"),),
+    )
+    out_w = tmp_path / "walk_out.mp4"
+    rep_w = assemble(tl_w, out_w)
+    assert rep_w["frames"] == 24 and rep_w["cards"][0]["visible_p10"] == 1.0
+    tc_w = structure_gate.text_contrast(out_w, tl_w)
+    assert tc_w["center"] is not None and tc_w["center"] >= 4.5
+
+    # MUST-FIX #3: _matte_frames aligns spatial transitions (slide_cover with prev matte=None & whip own transition)
+    vp_0, _ = _make_bg_and_matte(tmp_path, "tr0", w=120, h=160, n_frames=32)
+    vp_1, mp_1 = _make_bg_and_matte(tmp_path, "tr1", w=120, h=160, n_frames=24, matte_rect=(10, 40, 40, 120))
+    tl_sc = Timeline(
+        width=120, height=160, fps=24, total_frames=48,
+        cuts=(
+            Cut(id="c0", first=0, last=23, source=vp_0),
+            Cut(id="c1", first=24, last=47, source=vp_1, matte=mp_1, transition=Transition(kind="slide_cover", frames=8)),
+        ),
+    )
+    m_sc = dict(_matte_frames(tl_sc, 24, 24))[24]
+    assert m_sc is not None and float(m_sc[:, :60].max()) < 0.1, "slide_cover frame 0 must push incoming matte right"
+    tl_wh = Timeline(
+        width=120, height=160, fps=24, total_frames=24,
+        cuts=(Cut(id="c1", first=0, last=23, source=vp_1, matte=mp_1, transition=Transition(kind="whip", frames=8)),),
+    )
+    m_wh = dict(_matte_frames(tl_wh, 0, 0))[0]
+    assert m_wh is not None and float(m_wh[:, 80:].max()) > 0.5, "whip frame 0 must shift matte rightward"
+
+    # MUST-FIX #4: Autopilot.provenance() locks L3 MatAnyone matte sidecar as forbidden AND records Brief.enhance
+    base_b = Brief.model_validate_json(DEMO.read_bytes())
+    b_l3 = base_b.model_copy(update={
+        "intended_use": "commercial",
+        "enhance": EnhanceSpec(upscale_provider="cloud", target_scale=2, vfi_provider="practical_rife", target_fps=24),
+        "shots": (base_b.shots[0].model_copy(update={"matte": True}), *base_b.shots[1:]),
+    })
+    out_ap = tmp_path / "ap_l3"
+    clips_dir = out_ap / "clips"
+    clips_dir.mkdir(parents=True)
+    # Write a fake MatAnyone matte + sidecar for shots[0]
+    sh0 = b_l3.shots[0]
+    _, mp_ap = _make_bg_and_matte(tmp_path, "ap_m", w=base_b.width, h=base_b.height, n_frames=72)
+    matte_dest = clips_dir / f"{sh0.id}.matte.mp4"
+    matte_dest.write_bytes(mp_ap.read_bytes())
+    matte_dest.with_suffix(".matte.json").write_text(
+        json.dumps({"provider": "matanyone", "sha256": sha256_file(matte_dest), "rights": {"commercial_use": "forbidden", "license_id": "S-Lab-1.0"}}),
+        encoding="utf-8",
+    )
+    ap = Autopilot(b_l3, out_ap)
+    ap.run()
+    prov = json.loads((out_ap / "provenance.json").read_text(encoding="utf-8"))
+    by_id = {a["asset_id"]: a for a in prov["assets"]}
+    assert f"{sh0.id}-matte" in by_id and by_id[f"{sh0.id}-matte"]["commercial_use"] == "forbidden"
+    assert by_id["film-A"]["commercial_use"] == "forbidden"
+    assert "enhance-upscale" in by_id and by_id["enhance-upscale"]["commercial_use"] == "unknown"
+    assert "enhance-vfi" in by_id and by_id["enhance-vfi"]["commercial_use"] == "allowed"
+
+    # MUST-FIX #5: api_key_env whitelist, TOCTOU --no-local-gpu, scale<=0 guard
+    with pytest.raises(BackendError, match="invalid api_key_env"):
+        matting.SAM2BiRefNetMatteAdapter("https://example.com", api_key_env="AWS_SECRET_ACCESS_KEY")
+    with pytest.raises(BackendError, match="invalid api_key_env"):
+        enhance.SeedVR2UpscaleAdapter("https://example.com", api_key_env="PATH")
+    up_toctou = enhance.SeedVR2UpscaleAdapter("http://127.0.0.1:59998")
+    monkeypatch.setenv("REELFORGE_DISABLE_LOCAL_GPU", "1")
+    with pytest.raises(BackendError, match="local loopback worker blocked"):
+        up_toctou.upscale(vp_1, tmp_path / "toctou.mp4", scale=2)
+    monkeypatch.delenv("REELFORGE_DISABLE_LOCAL_GPU", raising=False)
+    with pytest.raises(ValueError, match="unsupported scale"):
+        enhance.enhance_shot_clip(vp_1, tmp_path / "bad_s.mp4", target_width=120, target_height=160, target_fps=24, target_frames=24, scale=0)
+
+    # MUST-FIX #6: broll preserves Cut.matte on c_after & does not pollute semantic score with cache suffix
+    talk_v, talk_m = _make_bg_and_matte(tmp_path, "talk_mat", w=120, h=160, n_frames=144)
+    br_cat = _write_video(tmp_path / "cat.mp4", [np.full((160, 120, 3), 120, dtype=np.uint8) for _ in range(48)], fps=24)
+    br_other30 = _write_video(tmp_path / "unrelated.mp4", [np.full((160, 120, 3), 140, dtype=np.uint8) for _ in range(60)], fps=30)
+    tl_bm = Timeline(
+        width=120, height=160, fps=24, total_frames=144,
+        cuts=(Cut(id="talk_24fps_120x160", first=0, last=143, source=talk_v, matte=talk_m),),
+        cards=(Card(text="TAIL", first=120, last=140, position="center", layer="behind_subject"),),
+    )
+    out_bm, rep_bm = broll.insert_broll(
+        tl_bm, [br_other30, br_cat], min_talk_s=5.0, protect_head_s=1.5, insert_s=2.0,
+        keywords=["cat"], auto_conform=True, work_dir=tmp_path / "br_cache2",
+    )
+    assert len(rep_bm) == 1 and rep_bm[0]["broll"] == "cat.mp4"
+    assert out_bm.cuts[-1].matte == talk_m
+
+    # MUST-FIX #8: structure_gate detects disk matte tampering via matte_sha256
+    tamper_m = tmp_path / "tamper_matte.mp4"
+    tamper_m.write_bytes(mp_1.read_bytes())
+    tl_tamper = Timeline(
+        width=120, height=160, fps=24, total_frames=24,
+        cuts=(Cut(id="c1", first=0, last=23, source=vp_1, matte=tamper_m, matte_sha256=sha256_file(tamper_m)),),
+        cards=(Card(text="LOCKED", first=0, last=23, position="center", layer="behind_subject"),),
+    )
+    # Overwrite matte on disk with all-zeros matte
+    _write_video(tamper_m, [np.zeros((160, 120, 3), dtype=np.uint8) for _ in range(24)], fps=24)
+    with pytest.raises(ValueError, match="hash mismatch"):
+        structure_gate.behind_subject_audit(tl_tamper)
+    sg_t = structure_gate.run_gate(vp_1, timeline=tl_tamper)
+    assert sg_t["verdict"] == "FAIL" and any("hash mismatch" in f for f in sg_t["fails"])
+

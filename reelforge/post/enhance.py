@@ -16,6 +16,7 @@ Architectural invariants:
 from __future__ import annotations
 
 import base64
+import binascii
 import ipaddress
 import json
 import os
@@ -27,8 +28,10 @@ from typing import Any
 
 from reelforge import net_guard
 from reelforge.backends.base import BackendError
+from reelforge.backends.http_job import mask_secret
 from reelforge.backends.registry import local_gpu_disabled, model_license
 from reelforge.media import conform, is_media, probe, sha256_file
+from reelforge.providers import API_KEY_ENV_RX
 
 MAX_ENHANCE_BYTES = 512 * 1024 * 1024  # 512 MiB safety bound
 
@@ -92,7 +95,10 @@ class _HTTPEnhanceAdapter:
 
     def __init__(self, endpoint: str, *, api_key_env: str = "", timeout_s: float = 240.0):
         self.endpoint, self.is_loopback = _validate_safe_url(endpoint, label=self.provider_id)
-        self.api_key_env = api_key_env.strip()
+        env_name = api_key_env.strip()
+        if env_name and not API_KEY_ENV_RX.fullmatch(env_name):
+            raise BackendError(f"{self.provider_id}: invalid api_key_env {env_name!r} (must match API key whitelist)")
+        self.api_key_env = env_name
         self.timeout_s = float(timeout_s)
 
     def rights(self) -> dict[str, str]:
@@ -104,26 +110,34 @@ class _HTTPEnhanceAdapter:
             "caveat": lic.note,
         }
 
+    def _token(self) -> str:
+        return os.environ.get(self.api_key_env, "").strip() if self.api_key_env else ""
+
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "application/octet-stream, video/mp4, application/json"}
-        if self.api_key_env:
-            tok = os.environ.get(self.api_key_env, "").strip()
-            if tok:
-                if self.endpoint.startswith("http://"):
-                    raise BackendError(f"{self.provider_id}: refusing to send bearer token over plain HTTP")
-                headers["Authorization"] = f"Bearer {tok}"
+        tok = self._token()
+        if tok:
+            if self.endpoint.startswith("http://"):
+                raise BackendError(f"{self.provider_id}: refusing to send bearer token over plain HTTP")
+            headers["Authorization"] = f"Bearer {tok}"
         return headers
 
-    def _post_clip(self, source: Path, dest: Path, params: dict[str, Any]) -> dict[str, Any]:
+    def _post_clip(self, source: Path, dest: Path, params: dict[str, Any], *, require_same_frames: bool = False) -> dict[str, Any]:
+        if self.is_loopback and local_gpu_disabled():
+            raise BackendError(f"{self.provider_id}: local loopback worker blocked while --no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1 is active")
         src = Path(source)
         if not src.is_file() or not is_media(src):
             raise BackendError(f"{self.provider_id}: invalid source clip {src.name}")
+        if src.stat().st_size > MAX_ENHANCE_BYTES:
+            raise BackendError(f"{self.provider_id}: source clip exceeds {MAX_ENHANCE_BYTES} byte limit")
+        src_info = probe(src)
         payload = {
+            **params,
             "provider": self.provider_id,
             "source_sha256": sha256_file(src),
             "video_base64": base64.b64encode(src.read_bytes()).decode("ascii"),
-            **params,
         }
+        tok = self._token()
         req = urllib.request.Request(
             f"{self.endpoint}{self.route_path}",
             data=json.dumps(payload).encode("utf-8"),
@@ -135,17 +149,31 @@ class _HTTPEnhanceAdapter:
                 raw = resp.read(MAX_ENHANCE_BYTES + 1)
                 ctype = (resp.headers.get("Content-Type") or "").lower()
         except Exception as e:
-            raise BackendError(f"{self.provider_id}: enhance request failed: {e}") from e
+            safe_msg = mask_secret(str(e), tok)
+            raise BackendError(f"{self.provider_id}: enhance request failed: {safe_msg}") from None
         if len(raw) > MAX_ENHANCE_BYTES:
             raise BackendError(f"{self.provider_id}: response exceeds {MAX_ENHANCE_BYTES} byte limit")
         if "application/json" in ctype:
-            obj = json.loads(raw.decode("utf-8"))
+            try:
+                obj = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                raise BackendError(f"{self.provider_id}: invalid JSON response: {e}") from None
+            if not isinstance(obj, dict):
+                raise BackendError(f"{self.provider_id}: JSON response must be an object")
             b64 = obj.get("video_base64") or obj.get("output_base64")
             if not isinstance(b64, str) or not b64:
                 raise BackendError(f"{self.provider_id}: JSON response missing video_base64")
-            raw = base64.b64decode(b64)
+            try:
+                raw = base64.b64decode(b64, validate=True)
+            except (binascii.Error, ValueError) as e:
+                raise BackendError(f"{self.provider_id}: invalid base64 video payload: {e}") from None
         out = _write_verified_video(raw, dest)
         info = probe(out)
+        if require_same_frames and int(info["frames"]) < int(src_info["frames"]):
+            out.unlink(missing_ok=True)
+            raise BackendError(
+                f"{self.provider_id}: upscaled clip dropped frames (got {info['frames']}, source had {src_info['frames']})"
+            )
         return {
             "provider": self.provider_id,
             "path": str(out),
@@ -169,7 +197,7 @@ class SeedVR2UpscaleAdapter(_HTTPEnhanceAdapter):
     def upscale(self, source: Path, dest: Path, *, scale: int = 2) -> dict[str, Any]:
         if scale not in (1, 2, 4):
             raise ValueError(f"seedvr2: unsupported scale {scale!r}, choose 1, 2 or 4")
-        return self._post_clip(source, dest, {"scale": scale})
+        return self._post_clip(source, dest, {"scale": scale}, require_same_frames=True)
 
 
 class RealESRGANUpscaleAdapter(_HTTPEnhanceAdapter):
@@ -182,7 +210,7 @@ class RealESRGANUpscaleAdapter(_HTTPEnhanceAdapter):
     def upscale(self, source: Path, dest: Path, *, scale: int = 2) -> dict[str, Any]:
         if scale not in (1, 2, 4):
             raise ValueError(f"realesrgan: unsupported scale {scale!r}, choose 1, 2 or 4")
-        return self._post_clip(source, dest, {"scale": scale})
+        return self._post_clip(source, dest, {"scale": scale}, require_same_frames=True)
 
 
 class PracticalRIFEAdapter(_HTTPEnhanceAdapter):
@@ -217,6 +245,10 @@ def enhance_shot_clip(
       1. Zero cross-cut optical-flow ghosting can occur.
       2. Final frame count is strictly conserved (`probe(dest)['frames'] == target_frames`).
     """
+    if scale not in (1, 2, 4):
+        raise ValueError(f"enhance_shot_clip: unsupported scale {scale!r}, choose 1, 2 or 4")
+    if target_frames < 1:
+        raise ValueError(f"enhance_shot_clip: target_frames must be >= 1, got {target_frames}")
     src = Path(source)
     out = Path(dest)
     if not src.is_file() or not is_media(src):

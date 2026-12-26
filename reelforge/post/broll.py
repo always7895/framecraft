@@ -21,30 +21,42 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from reelforge.media import atomic_write_json, conform, probe, sha256_file
+from reelforge.cache import atomic_cache_write
+from reelforge.media import atomic_write_json, conform, is_media, probe, sha256_file
 from reelforge.post.master_assembler import Cut, Timeline
 
 VIDEO_EXT = frozenset({".mp4", ".mov", ".mkv", ".webm"})
 _ASCII_TOK = re.compile(r"[a-z0-9]{2,}")
-_CJK_RUN = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]{2,}")
+_CJK_RUN = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
+_CAMEL_BOUND = re.compile(r"([a-z0-9])([A-Z])")
 
 
-def _semantic_tokens(text: str) -> set[str]:
-    """Extract lowercase ASCII tokens and CJK bigrams/runs for lightweight zero-dependency semantic B-Roll matching."""
-    low = text.lower()
+def _semantic_tokens(text: str, *, allow_single_cjk: bool = False) -> set[str]:
+    """Extract lowercase ASCII tokens (splitting CamelCase) and CJK bigrams/runs for lightweight semantic B-Roll matching."""
+    expanded = _CAMEL_BOUND.sub(r"\1 \2", text)
+    low = expanded.lower()
     toks = set(_ASCII_TOK.findall(low))
     for run in _CJK_RUN.findall(low):
-        toks.add(run)
-        for i in range(len(run) - 1):
-            toks.add(run[i:i + 2])
+        if len(run) >= 2:
+            toks.add(run)
+            for i in range(len(run) - 1):
+                toks.add(run[i:i + 2])
+            if allow_single_cjk:
+                toks.update(run)
+        elif allow_single_cjk:
+            toks.add(run)
     return toks
 
 
-def _semantic_score(clip_path: Path, query_tokens: set[str]) -> int:
-    if not query_tokens:
+def _semantic_score(orig_clip_path: Path, query_tokens: set[str], single_cjk_keywords: set[str] | None = None) -> int:
+    if not query_tokens and not single_cjk_keywords:
         return 0
-    clip_toks = _semantic_tokens(clip_path.stem.replace("_", " ").replace("-", " "))
-    return len(clip_toks & query_tokens)
+    stem = orig_clip_path.stem.replace("_", " ").replace("-", " ")
+    clip_toks = _semantic_tokens(stem, allow_single_cjk=bool(single_cjk_keywords))
+    score = len(clip_toks & query_tokens)
+    if single_cjk_keywords:
+        score += len(set(stem) & single_cjk_keywords)
+    return score
 
 
 def insert_broll(
@@ -61,26 +73,32 @@ def insert_broll(
 ) -> tuple[Timeline, list[dict]]:
     """Replace middle windows of long talking cuts with B-Roll clips while conserving total_frames and lip-sync.
 
-    Optional semantic scoring matches `keywords` / `transcript_text` against B-Roll filenames.
-    When `auto_conform=True`, clips whose FPS differs from `tl.fps` are conformed automatically instead of skipped.
+    Optional semantic scoring matches `keywords` / `transcript_text` against original B-Roll filenames.
+    When `auto_conform=True`, clips whose FPS differs from `tl.fps` are atomically conformed instead of skipped.
     """
     if min_talk_s <= 0 or protect_head_s < 0 or insert_s <= 0:
         raise ValueError("min_talk_s and insert_s must be positive, protect_head_s non-negative")
     seen_resolved: set[Path] = set()
     want_fps = f"{tl.fps}/1"
     pool: list[Path] = []
+    orig_paths: dict[Path, Path] = {}
     broll_frames: dict[Path, int] = {}
     conformed_flags: dict[Path, bool] = {}
     cache_dir = Path(work_dir) if work_dir is not None else (Path(tempfile.gettempdir()) / "reelforge_broll_conform")
     for raw_p in broll_clips:
         p = Path(raw_p)
-        if not p.is_file():
+        if not p.is_file() or not is_media(p):
             continue
         rp = p.resolve()
         if rp in seen_resolved:
             continue
         seen_resolved.add(rp)
-        info = probe(p)
+        try:
+            info = probe(p)
+        except Exception:
+            continue
+        if int(info.get("width", 0)) <= 0 or int(info.get("height", 0)) <= 0 or int(info.get("frames", 0)) < 2:
+            continue
         use_p = p
         was_conformed = False
         if info.get("fps") != want_fps:
@@ -93,16 +111,22 @@ def insert_broll(
             key = sha256_file(p)[:12]
             conformed_p = cache_dir / f"{p.stem}.{key}.{tl.width}x{tl.height}_{tl.fps}fps.mp4"
             if not conformed_p.is_file():
-                conform(p, conformed_p, tl.width, tl.height, tl.fps, est_frames, in_s=0.0, hold=True)
+                atomic_cache_write(
+                    conformed_p,
+                    lambda tmp, src=p, n=est_frames: conform(src, tmp, tl.width, tl.height, tl.fps, n, in_s=0.0, hold=True),
+                )
             info = probe(conformed_p)
             use_p = conformed_p
             was_conformed = True
         pool.append(use_p)
+        orig_paths[use_p] = p
         broll_frames[use_p] = int(info["frames"])
         conformed_flags[use_p] = was_conformed
     if not pool:
         return tl, []
+    single_cjk_kw = {k.strip() for k in (keywords or ()) if len(k.strip()) == 1 and _CJK_RUN.fullmatch(k.strip())}
     base_query = _semantic_tokens(" ".join(keywords or ()) + " " + transcript_text)
+    behind_spans = [(card.first, card.last) for card in tl.cards if card.layer == "behind_subject"]
     min_talk_f = max(3, round(min_talk_s * tl.fps))
     head_f = max(1, round(protect_head_s * tl.fps))
     want_f = max(2, round(insert_s * tl.fps))
@@ -119,10 +143,10 @@ def insert_broll(
             continue
         cut_query = base_query | _semantic_tokens(c.id.replace("_", " ").replace("-", " "))
         best_idx = 0
-        if cut_query:
+        if cut_query or single_cjk_kw:
             best_score = -1
             for idx_c, cand in enumerate(available):
-                sc = _semantic_score(cand, cut_query)
+                sc = _semantic_score(orig_paths[cand], cut_query, single_cjk_kw)
                 if sc > best_score:
                     best_score = sc
                     best_idx = idx_c
@@ -135,10 +159,16 @@ def insert_broll(
         if max_broll < max(2, round(0.5 * tl.fps)):
             new_cuts.append(c)
             continue
-        available.pop(best_idx)
         # Center the B-Roll window inside the eligible span
         spare = c.frames - lead_f - tail_min - max_broll
         before_f = lead_f + spare // 2
+        br_first = c.first + before_f
+        br_last = br_first + max_broll - 1
+        # Never insert matte-less B-Roll over a behind_subject card span (preserves Timeline._conserve invariant)
+        if any(a <= br_last and br_first <= b for a, b in behind_spans):
+            new_cuts.append(c)
+            continue
+        available.pop(best_idx)
 
         c_before = c.model_copy(update={
             "id": f"{c.id}_a",
@@ -155,34 +185,34 @@ def insert_broll(
             enter="cut",
             camera="moving",
         )
-        # CRITICAL lip-sync invariant: skip over the exact N frames covered by B-Roll
-        c_after = Cut(
-            id=f"{c.id}_b",
-            first=c_broll.last + 1,
-            last=c.last,
-            source=c.source,
-            trim=c.trim + before_f + max_broll,
-            enter="cut",
-            camera=c.camera,
-        )
+        # CRITICAL lip-sync invariant: skip over the exact N frames covered by B-Roll while preserving matte/cadence/sha256
+        c_after = c.model_copy(update={
+            "id": f"{c.id}_b",
+            "first": c_broll.last + 1,
+            "last": c.last,
+            "trim": c.trim + before_f + max_broll,
+            "enter": "cut",
+            "transition": None,
+        })
         assert c_before.frames + c_broll.frames + c_after.frames == c.frames
         assert c_after.last == c.last
         # Ensure original source still covers handle_next after c_after
         if handle_next > 0 and c_after.trim + c_after.frames + handle_next != c.trim + c.frames + handle_next:
             raise AssertionError("source end alignment drifted")
         new_cuts.extend((c_before, c_broll, c_after))
+        orig_p = orig_paths[clip_path]
         report.append({
             "cut_id": c.id,
-            "broll": clip_path.name,
+            "broll": orig_p.name,
             "first": c_broll.first,
             "last": c_broll.last,
             "frames": max_broll,
             "resumed_trim": c_after.trim,
-            "semantic_score": _semantic_score(clip_path, cut_query),
+            "semantic_score": _semantic_score(orig_p, cut_query, single_cjk_kw),
             "auto_conformed": conformed_flags.get(clip_path, False),
         })
 
-    out_tl = tl.model_copy(update={"cuts": tuple(new_cuts)})
+    out_tl = Timeline.model_validate(tl.model_dump(mode="python") | {"cuts": tuple(new_cuts)})
     return out_tl, report
 
 

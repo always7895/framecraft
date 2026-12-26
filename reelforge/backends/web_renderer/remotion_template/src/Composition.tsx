@@ -19,6 +19,7 @@ export type ReelForgeSequence = {
   durationInFrames: number;
   src: string;
   startFrom: number;
+  transition?: Record<string, unknown> | null;
   camera?: string;
 };
 
@@ -32,6 +33,16 @@ export type ReelForgeOverlay = {
   backing?: string;
   wordMotion?: string;
   mode?: string;
+  layer?: "top" | "behind_subject";
+};
+
+export type ReelForgeStems = {
+  voice?: string | null;
+  voiceover?: string | null;
+  bed?: string | null;
+  foley?: string | null;
+  music?: string | null;
+  [role: string]: string | null | undefined;
 };
 
 export type ReelForgeTimelineProps = {
@@ -41,13 +52,10 @@ export type ReelForgeTimelineProps = {
   height: number;
   fps: number;
   durationInFrames: number;
+  look?: Record<string, unknown> | null;
   sequences: ReelForgeSequence[];
   overlays?: ReelForgeOverlay[];
-  stems?: {
-    voice?: string | null;
-    bed?: string | null;
-    foley?: string | null;
-  };
+  stems?: ReelForgeStems;
   subtitles?: string | null;
 };
 
@@ -121,23 +129,27 @@ const ReelForgeOverlayCard: React.FC<{ overlay: ReelForgeOverlay }> = ({ overlay
   );
 };
 
-const ReelForgeTimeline: React.FC<ReelForgeTimelineProps> = ({ sequences, overlays = [], stems }) => (
-  <AbsoluteFill style={{ background: "#000000" }}>
-    {sequences.map((seq) => (
-      <Sequence key={seq.id} from={seq.from} durationInFrames={seq.durationInFrames}>
-        {seq.src ? <OffthreadVideo src={seq.src} startFrom={seq.startFrom} /> : null}
-      </Sequence>
-    ))}
-    {overlays.map((ov, idx) => (
-      <Sequence key={`ov-${idx}`} from={ov.from} durationInFrames={ov.durationInFrames}>
-        {ov.text ? <ReelForgeOverlayCard overlay={ov} /> : null}
-      </Sequence>
-    ))}
-    {stems?.bed ? <Audio src={stems.bed} /> : null}
-    {stems?.foley ? <Audio src={stems.foley} /> : null}
-    {stems?.voice ? <Audio src={stems.voice} /> : null}
-  </AbsoluteFill>
-);
+const ReelForgeTimeline: React.FC<ReelForgeTimelineProps> = ({ sequences, overlays = [], stems }) => {
+  const voiceSrc = stems?.voice ?? stems?.voiceover ?? null;
+  const bedSrc = stems?.bed ?? stems?.music ?? null;
+  return (
+    <AbsoluteFill style={{ background: "#000000" }}>
+      {sequences.map((seq) => (
+        <Sequence key={seq.id} from={seq.from} durationInFrames={seq.durationInFrames}>
+          {seq.src ? <OffthreadVideo src={seq.src} startFrom={seq.startFrom} /> : null}
+        </Sequence>
+      ))}
+      {overlays.map((ov, idx) => (
+        <Sequence key={`ov-${idx}`} from={ov.from} durationInFrames={ov.durationInFrames}>
+          {ov.text ? <ReelForgeOverlayCard overlay={ov} /> : null}
+        </Sequence>
+      ))}
+      {bedSrc ? <Audio src={bedSrc} /> : null}
+      {stems?.foley ? <Audio src={stems.foley} /> : null}
+      {voiceSrc ? <Audio src={voiceSrc} /> : null}
+    </AbsoluteFill>
+  );
+};
 
 const defaults: ThreeFxProps = {
   seed: 20260101,

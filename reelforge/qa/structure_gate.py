@@ -20,11 +20,11 @@ import numpy as np
 from pydantic import Field
 
 from reelforge.backends.base import Strict
-from reelforge.media import contrast, decode, luminance, probe, run, tool
+from reelforge.media import contrast, decode, is_media, luminance, probe, run, sha256_file, tool
 from reelforge.post.master_assembler import (
     BEHIND_SUBJECT_MIN_LINE_VISIBLE,
     BEHIND_SUBJECT_MIN_VISIBLE,
-    BEHIND_SUBJECT_PURE_BG_ALPHA,
+    BEHIND_SUBJECT_VISIBLE_ALPHA,
     MIN_CONTRAST,
     CardLayer,
     Timeline,
@@ -198,8 +198,34 @@ def sync(cuts: list[int], sounds: list[int], total: int, tol: int) -> dict:
             "missed": [c for c in cuts if c not in hits]}
 
 
+def _verify_matte_sources(tl: Timeline) -> list[str]:
+    """Verify every Cut.matte referenced by behind_subject cards: existence, valid media, SHA-256 lock, FPS & frames."""
+    errs: list[str] = []
+    facts: dict[Path, dict] = {}
+    for k, c in enumerate(tl.cuts):
+        if c.matte is None:
+            continue
+        if not c.matte.is_file() or not is_media(c.matte):
+            errs.append(f"behind_subject matte {c.id}: missing or invalid media {c.matte.name}")
+            continue
+        if c.matte_sha256 and sha256_file(c.matte) != c.matte_sha256:
+            errs.append(f"behind_subject matte {c.id}: hash mismatch {c.matte.name}")
+            continue
+        if c.matte not in facts:
+            facts[c.matte] = probe(c.matte)
+        minfo = facts[c.matte]
+        if minfo["fps"] != f"{tl.fps}/1":
+            errs.append(f"behind_subject matte {c.id}: matte runs at {minfo['fps']}, timeline at {tl.fps}")
+        need = c.frames + tl.handle(k)
+        if c.trim + need > int(minfo["frames"]):
+            errs.append(f"behind_subject matte {c.id}: needs {c.trim + need} frames, file has {minfo['frames']}")
+    return errs
+
+
 def behind_subject_audit(tl: Timeline, font: str | None = None) -> list[dict]:
     """Audit all layer='behind_subject' cards for p10 total (>=60%) and per-line (>=50%) unoccluded glyph visibility."""
+    if matte_errs := _verify_matte_sources(tl):
+        raise ValueError("; ".join(matte_errs))
     results: list[dict] = []
     for card, words in (x for c in tl.cards if c.layer == "behind_subject" for x in captions(c, tl.fps)):
         layer = CardLayer(card, tl, font, words)
@@ -231,10 +257,14 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
     """Lowest contrast per layer (top, center, bottom), measured on the finished film. None: layer not used.
 
     The card spec gives the glyph shapes; both colours are read from the film, so a card that was never drawn fails too.
-    For layer='behind_subject', contrast is measured strictly on unoccluded pure-background glyph core (alpha_fg < 0.10).
+    For layer='behind_subject', contrast is measured on ALL visible glyph windows (`alpha_fg < 0.35`, closing the
+    `[0.10, 0.35)` translucent dead zone) across settled frames that have visible glyphs.
     A film with karaoke cards adds karaoke_text and karaoke_highlight: the lowest contrast of each of the two text colours, and with
     word_motion pop karaoke_pop: the lowest of the frames in which a word is larger."""
     out: dict[str, float | None] = {"top": None, "center": None, "bottom": None}
+    if any(c.layer == "behind_subject" for c in tl.cards):
+        if matte_errs := _verify_matte_sources(tl):
+            raise ValueError("; ".join(matte_errs))
 
     def note(key: str, low: float) -> None:
         low = round(low, 2) if np.isfinite(low) else 0.0
@@ -246,40 +276,53 @@ def text_contrast(video, tl: Timeline, font: str | None = None) -> dict[str, flo
         rim = layer.rim
         is_behind = card.layer == "behind_subject"
         matte_iter = _matte_frames(tl, card.settled, card.last) if is_behind else None
+        measured_any_behind_frame = not is_behind
         for i, f in enumerate(decode(video, tl.width, tl.height, start=card.settled, count=card.last - card.settled + 1), card.settled):
-            pure_bg_all = None
+            vis_all = None
             if matte_iter is not None:
                 _, mf = next(matte_iter)
-                pure_bg_all = (mf < BEHIND_SUBJECT_PURE_BG_ALPHA) if mf is not None else np.zeros((tl.height, tl.width), bool)
+                vis_all = (mf < BEHIND_SUBJECT_VISIBLE_ALPHA) if mf is not None else np.zeros((tl.height, tl.width), bool)
             m = layer.mask_at(i)
             lit = np.zeros(m.text.shape, bool)
             if m.lit is not None:
                 lit[layer.spots[m.lit]] = True
-            seen_behind_frame = not is_behind
             for (x0, y0, x1, y1), window in zip(layer.lines, layer.windows):
                 x0, y0, x1, y1 = max(x0 - rim, 0), max(y0 - rim, 0), x1 + rim, y1 + rim
                 lum = luminance(f[y0:y1, x0:x1, ::-1])
-                core, back = m.text[y0:y1, x0:x1] > 0.98, m.zone[y0:y1, x0:x1]
-                if pure_bg_all is not None:
-                    pbg = pure_bg_all[y0:y1, x0:x1]
-                    core = core & pbg
-                    back = back & pbg
+                core, back_all = m.text[y0:y1, x0:x1] > 0.98, m.zone[y0:y1, x0:x1]
+                back = back_all
+                if vis_all is not None:
+                    vis = vis_all[y0:y1, x0:x1]
+                    core = core & vis
+                    back = back_all & vis
                 here = lit[y0:y1, x0:x1]
                 if is_behind and not core.any():
                     continue
                 inks = {k: np.median(lum[on]) for k, on in (("text", core & ~here), ("highlight", core & here)) if on.any()} or {"text": 0.5}
+                line_measured = False
                 for x in range(0, max(1, x1 - x0 - window // 2), max(1, window // 2)):
                     if is_behind and not core[:, x:x + window].any():
                         continue
                     part = lum[:, x:x + window][back[:, x:x + window]]
+                    if is_behind and not part.size:
+                        part = lum[:, x:x + window][back_all[:, x:x + window]]
                     if part.size:
-                        seen_behind_frame = True
+                        line_measured = True
+                        measured_any_behind_frame = True
                         ground = np.percentile(part, 95 if layer.under == 0 else 5)
                         for k, ink in inks.items():
-                            lows[k] = min(lows[k], value := float(contrast(ink, ground)))
+                            win_inks = (
+                                {k: float(np.median(lum[:, x:x + window][core[:, x:x + window]]))}
+                                if (is_behind and k == "text" and core[:, x:x + window].any())
+                                else {k: ink}
+                            )
+                            lows[k] = min(lows[k], value := float(contrast(win_inks[k], ground)))
                             lows["pop"] = min(lows["pop"], value) if m.popped else lows["pop"]
-            if not seen_behind_frame:
-                lows["text"] = 0.0
+                if is_behind and not line_measured:
+                    lows["text"] = 0.0
+                    measured_any_behind_frame = True
+        if not measured_any_behind_frame:
+            lows["text"] = 0.0
         note(card.position, min(lows.values()))
         if words:
             for k, low in lows.items():
@@ -362,16 +405,21 @@ def run_gate(video, policy: StructurePolicy | None = None, timeline: Timeline | 
     else:
         unmeasured.append("sync: no audio" if not info["channels"] else "sync: no cuts")
     if timeline and timeline.cards:
-        r["contrast"] = text_contrast(video, timeline, font)
-        fails += [f"contrast: {k.replace('_', ' ')} layer {v}, minimum {MIN_CONTRAST}" for k, v in r["contrast"].items() if v is not None and v < MIN_CONTRAST]
-        if any(c.layer == "behind_subject" for c in timeline.cards):
-            bs = behind_subject_audit(timeline, font)
-            r["behind_subject"] = bs
-            for item in bs:
-                if item["visible_p10"] < BEHIND_SUBJECT_MIN_VISIBLE:
-                    fails.append(f"behind_subject: {item['text']!r} visible area p10={item['visible_p10']:.1%}, minimum {BEHIND_SUBJECT_MIN_VISIBLE:.0%}")
-                if item["line_visible_p10"] < BEHIND_SUBJECT_MIN_LINE_VISIBLE:
-                    fails.append(f"behind_subject: {item['text']!r} per-line visible area p10={item['line_visible_p10']:.1%}, minimum {BEHIND_SUBJECT_MIN_LINE_VISIBLE:.0%}")
+        has_behind = any(c.layer == "behind_subject" for c in timeline.cards)
+        matte_errs = _verify_matte_sources(timeline) if has_behind else []
+        if matte_errs:
+            fails += matte_errs
+        else:
+            r["contrast"] = text_contrast(video, timeline, font)
+            fails += [f"contrast: {k.replace('_', ' ')} layer {v}, minimum {MIN_CONTRAST}" for k, v in r["contrast"].items() if v is not None and v < MIN_CONTRAST]
+            if has_behind:
+                bs = behind_subject_audit(timeline, font)
+                r["behind_subject"] = bs
+                for item in bs:
+                    if item["visible_p10"] < BEHIND_SUBJECT_MIN_VISIBLE:
+                        fails.append(f"behind_subject: {item['text']!r} visible area p10={item['visible_p10']:.1%}, minimum {BEHIND_SUBJECT_MIN_VISIBLE:.0%}")
+                    if item["line_visible_p10"] < BEHIND_SUBJECT_MIN_LINE_VISIBLE:
+                        fails.append(f"behind_subject: {item['text']!r} per-line visible area p10={item['line_visible_p10']:.1%}, minimum {BEHIND_SUBJECT_MIN_LINE_VISIBLE:.0%}")
     else:
         unmeasured.append("contrast: needs a timeline with cards")
     return r | {"fails": fails, "warnings": warnings, "unmeasured": unmeasured, "verdict": "FAIL" if fails else "INCOMPLETE" if unmeasured else "PASS", "forecast": dict(FORECAST)}
