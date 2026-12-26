@@ -2,6 +2,14 @@
 
 ## 繁體中文
 
+### v3.3.0
+
+- **統一冪等雲端續傳帳本與 47 平台直連（`reelforge/backends/cloud_ledger.py`, `http_job.py`）**：抽離共用 `CloudJobLedger`（預寫式 `submitting` + `worker_instance_id` + `request_sha256` 換網址續傳 `/reelforge/receipts/<sha256>`，防 Colab Pro／RunPod 重連重複派工與重複扣款）；`HttpJobBackend` 支援首尾鎖幀／角色參考圖傳送與 `HttpJobBackend.for_platform()` 一鍵對接內建 47 個雲端 API 平台。
+- **開源商用配樂、分軌與合規 Suno／Udio 匯入（`reelforge/audio/music_adapters.py`）**：新增 L1 商用安全 `ACEStepMusicAdapter`（MIT）、`DiffRhythmMusicAdapter`（Apache-2.0）、L2 條件式 `DemucsStemAdapter` 與零爬蟲／零 Cookie 竊取的 `ingest_music_export()`（自動 SHA-256 鎖定、`beatsync.find_beats()` 節拍偵測、40 ms 循環淡出，且 `basic_free`/未標示硬鎖 `"forbidden"`）。
+- **音訊驅動口型對嘴適配器（`reelforge/post/lipsync_adapters.py`）**：新增 `EchoMimicAdapter`（L1 Apache-2.0）、`InfiniteTalkAdapter`（L1 Apache-2.0）、`LivePortraitAdapter`（鎖 MIT `YuNet`/`MediaPipe` 為 L1，`InsightFace` 硬鎖 L3 `"forbidden"`），強制 `consent_recorded=True` 生物特徵同意鎖並自動跑 `lip_sync_gate` 驗收。
+- **Google Colab 免費 T4 批次包 vs 付費 Pro HTTPS Worker 雙軌隔離（`reelforge colab-pack` / `colab-import`）**：新增 `colab_free_t4_batch.ipynb`（經 CI 靜態掃描保證零 Tunnel、零保活、逐鏡原子 `.part` + receipt 斷線續傳、完畢自動 `runtime.unassign()`）與 `colab_pro_https_worker.ipynb`（僅綁 `127.0.0.1` + 256-bit CSPRNG Bearer Token + `hmac.compare_digest`）；`colab-import` 防護 Zip Slip 路徑遍歷並驗簽 SHA-256。
+- **Google Flow 閉環修復與 CAPTCHA 即停契約（`reelforge/backends/flow.py`）**：新增 `FlowBackend.resume()` 核銷餘額並釋放專案鎖、支援 `kind="image"`、`StagedFlowTransport` 人工登入安全工作台，以及遇登入牆／CAPTCHA 或點數漂移立即寫入 `FlowHalted` 停機零重試。
+
 ### v3.2.0
 
 - **宣告式多模態服務註冊表與 47 平台雲端／網路目錄（`reelforge/providers.py`）**：新增 `~/.reelforge/providers.yaml` 宣告式註冊表與 5 道資安硬鎖（遞迴封鎖明文密鑰與常見前綴、禁止自訂 headers／URL userinfo／query 參數、白名單 `api_key_env`、載入階段即攔截雲端 Metadata／RFC1918／非 loopback 私有 IP、`--no-local-gpu` 強制健康檢查驗證且拒絕偽造 `accelerator: cpu`）；內建涵蓋 47 個主流雲端／網路 AI 平台規格（Kling、Runway、Luma、Hailuo、Seedance、Veo、Flow、Sora、Vidu、PixVerse、Wan DashScope、Hunyuan、HeyGen、Hedra、D-ID、fal.ai、Replicate、RunPod、Modal、HF、ComfyDeploy、RunningHub、Colab Free/Pro、Kaggle、Lightning AI、FLUX、Ideogram、Recraft、Stability、Midjourney、Suno、Udio、Mureka、ElevenLabs、Fish Audio、Cartesia、OpenAI、Anthropic、Gemini、OpenRouter、DeepSeek、Groq、Together、Fireworks、Pexels、Pixabay、Freesound）。

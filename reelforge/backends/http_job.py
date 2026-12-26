@@ -30,9 +30,11 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from reelforge.media import sha256_file, sha256_json
 from reelforge.net_guard import build_safe_opener, is_local
 
 from .base import BackendError, JobSpec, RenderBackend, RenderResult
+from .cloud_ledger import CloudJobLedger, probe_worker_instance_id, probe_worker_receipt
 from .registry import local_gpu_disabled
 
 DEFAULT_API_KEY_ENV = "REELFORGE_HTTP_JOB_API_KEY"
@@ -85,6 +87,8 @@ class HttpJobBackend(RenderBackend):
         opener: Callable[..., Any] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        ledger: CloudJobLedger | None = None,
+        worker_instance_id: str = "",
     ):
         self.out_dir = Path(out_dir)
         self.submit_url = (submit_url if submit_url is not None else os.environ.get("REELFORGE_HTTP_JOB_SUBMIT_URL", "")).strip()
@@ -106,6 +110,31 @@ class HttpJobBackend(RenderBackend):
         self._open = opener or build_safe_opener().open
         self._sleep = sleep
         self._clock = clock
+        self.ledger = ledger or CloudJobLedger(self.out_dir / "cloud_ledger.json")
+        self.worker_instance_id = worker_instance_id.strip()
+
+    @classmethod
+    def for_platform(cls, platform_id: str, out_dir: Path, **kwargs: Any) -> HttpJobBackend:
+        """Instantiate an idempotent budget-locked HttpJobBackend from the 47-platform KNOWN_CLOUD_PLATFORMS catalog."""
+        from reelforge.providers import KNOWN_CLOUD_PLATFORMS
+        key = platform_id.strip().lower()
+        if key not in KNOWN_CLOUD_PLATFORMS:
+            raise ValueError(f"unknown cloud platform {platform_id!r}")
+        prof = KNOWN_CLOUD_PLATFORMS[key]
+        if prof.integration_mode in ("staged_ingest", "batch_notebook"):
+            raise ValueError(f"platform {platform_id!r} uses {prof.integration_mode} (not direct HTTP queue): {prof.tos_note}")
+        base = kwargs.pop("base_url", None) or prof.default_base_url
+        if not base:
+            raise ValueError(f"platform {platform_id!r} needs an explicit base_url (e.g. your Modal/Colab Pro HTTPS endpoint)")
+        submit_path = kwargs.pop("submit_path", "/v1/jobs")
+        status_path = kwargs.pop("status_path", "/v1/jobs/{job_id}")
+        return cls(
+            out_dir,
+            submit_url=base.rstrip("/") + "/" + submit_path.lstrip("/"),
+            status_url_template=base.rstrip("/") + "/" + status_path.lstrip("/"),
+            api_key_env=kwargs.pop("api_key_env", None) or prof.api_key_env or DEFAULT_API_KEY_ENV,
+            **kwargs,
+        )
 
     def _token(self) -> str:
         """Read API key strictly from environment variables (never hardcoded or persisted)."""
@@ -153,9 +182,35 @@ class HttpJobBackend(RenderBackend):
             "num_frames": job.num_frames,
             "seed": job.seed,
         }
+        if job.frames is not None:
+            frames_d: dict[str, Any] = {"start_sha256": job.frames.start_sha256, "start_name": job.frames.start.name}
+            if job.frames.end is not None:
+                frames_d["end_sha256"] = job.frames.end_sha256
+                frames_d["end_name"] = job.frames.end.name
+            payload["frames"] = frames_d
+        if job.refs:
+            payload["refs"] = [
+                {"name": r.path.name, "sha256": r.sha256 or (sha256_file(r.path) if r.path.is_file() else "")}
+                for r in job.refs
+            ]
         if isinstance(extra := job.params.get("payload"), dict):
             payload["input"] = extra
         return payload
+
+    def _wire_payload(self, job: JobSpec) -> dict[str, Any]:
+        """Expand content-addressed frames/refs to base64 right before network dispatch (kept out of workflow hash)."""
+        body = self.workflow(job)
+        if job.frames is not None and job.frames.start.is_file():
+            body["start_image_b64"] = base64.b64encode(job.frames.start.read_bytes()).decode("ascii")
+            if job.frames.end is not None and job.frames.end.is_file():
+                body["end_image_b64"] = base64.b64encode(job.frames.end.read_bytes()).decode("ascii")
+        if job.refs:
+            body["ref_images_b64"] = [
+                base64.b64encode(r.path.read_bytes()).decode("ascii")
+                for r in job.refs
+                if r.path.is_file()
+            ]
+        return body
 
     def estimate_report(self, job: JobSpec) -> dict[str, Any]:
         est = self.estimate_cost(job)
@@ -238,6 +293,28 @@ class HttpJobBackend(RenderBackend):
         same_host = urllib.parse.urlsplit(url).netloc == urllib.parse.urlsplit(self.submit_url).netloc
         return self._request("GET", url, body=None, send_auth=same_host)
 
+    def _origin(self) -> str:
+        u = urllib.parse.urlsplit(self.submit_url)
+        return f"{u.scheme}://{u.netloc}"
+
+    def _auth_headers(self) -> dict[str, str]:
+        tok = self._token()
+        if tok and self.submit_url.startswith(("https://", "http://127.0.0.1", "http://localhost")):
+            return {"Authorization": f"{self.auth_scheme} {tok}" if self.auth_scheme else tok}
+        return {}
+
+    def _write_output(self, job: JobSpec, raw: bytes) -> Path:
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        ext = ".png" if job.kind == "image" else ".mp4"
+        out = self.out_dir / f"{job.id}{ext}"
+        part = out.with_name(f"{out.name}.part")
+        try:
+            part.write_bytes(raw)
+            os.replace(part, out)
+        finally:
+            part.unlink(missing_ok=True)
+        return out
+
     def submit(self, job: JobSpec, *, dry_run: bool | None = None) -> RenderResult:
         self.check(job)
         est = self.estimate_cost(job)
@@ -256,22 +333,93 @@ class HttpJobBackend(RenderBackend):
         if self.status_url_template:
             self._validate_url(self.status_url_template.format(job_id="probe"), "status_url_template")
 
-        res = self._json_request("POST", self.submit_url, self.workflow(job))
+        wf = self.workflow(job)
+        req_hash = sha256_json(wf)
+        origin = self._origin()
+        auth_h = self._auth_headers()
+        worker_id = self.worker_instance_id or probe_worker_instance_id(origin, opener=self._open, headers=auth_h)
+
+        # Resume check: if this request was already submitted (even under a rotated Colab Pro / RunPod URL),
+        # query /reelforge/receipts/<request_sha256> on the current worker before ever re-submitting.
+        prev = self.ledger.find(job_id=job.id, project=job.project, request_sha256=req_hash, worker_instance_id=worker_id)
+        if prev is not None and prev.get("status") in ("submitting", "submitted", "succeeded"):
+            receipt = probe_worker_receipt(origin, req_hash, opener=self._open, headers=auth_h)
+            if receipt is not None:
+                st = str(receipt.get("status", "")).strip().lower()
+                if st in ("succeeded", "completed", "done"):
+                    raw = self._fetch_output(receipt)
+                    if not raw:
+                        raise BackendError(f"http_job: resumed job {job.id} returned empty output")
+                    out = self._write_output(job, raw)
+                    self.ledger.update(prev["id"], status="succeeded", output_sha256=sha256_file(out), endpoint_host=urllib.parse.urlsplit(origin).netloc)
+                    return RenderResult(
+                        job_id=job.id,
+                        backend=self.name,
+                        status="succeeded",
+                        outputs=(out,),
+                        metadata={
+                            "remote_id": str(receipt.get("job_id") or prev.get("remote_id") or req_hash[:12]),
+                            "resumed": True,
+                            "worker_instance_id": worker_id,
+                            "estimated_usd": str(est),
+                            "max_usd": str(self.max_usd),
+                            "api_key_env": self.api_key_env,
+                        },
+                    )
+                if st in ("queued", "running", "pending", "processing"):
+                    remote_id = str(receipt.get("job_id") or prev.get("remote_id") or "").strip()
+                    if remote_id:
+                        status_url = self._resolve_status_url(remote_id, receipt)
+                        return self._poll_to_finish(job, prev["id"], remote_id, status_url, est, worker_id, resumed=True)
+
+        entry = self.ledger.begin(
+            backend=self.name,
+            job_id=job.id,
+            project=job.project,
+            request_payload=wf,
+            usd=est,
+            max_usd=self.max_usd,
+            worker_instance_id=worker_id,
+            endpoint_host=urllib.parse.urlsplit(origin).netloc,
+        )
+
+        wire = self._wire_payload(job)
+        wire["request_sha256"] = req_hash
+        try:
+            res = self._json_request("POST", self.submit_url, wire)
+        except BackendError:
+            raise
         remote_id = str(res.get("job_id") or res.get("id") or res.get("request_id") or "").strip()
         if not remote_id:
+            self.ledger.update(entry["id"], status="rejected")
             raise BackendError("http_job: submit endpoint did not return a job_id / id / request_id")
 
         status_url = self._resolve_status_url(remote_id, res)
         self._validate_url(status_url, "status_url")
+        self.ledger.update(entry["id"], status="submitted", remote_id=remote_id, status_url=status_url)
+        return self._poll_to_finish(job, entry["id"], remote_id, status_url, est, worker_id, initial_state=res, resumed=False)
 
+    def _poll_to_finish(
+        self,
+        job: JobSpec,
+        entry_id: str,
+        remote_id: str,
+        status_url: str,
+        est: Decimal,
+        worker_id: str,
+        *,
+        initial_state: dict[str, Any] | None = None,
+        resumed: bool = False,
+    ) -> RenderResult:
         deadline = self._clock() + self.timeout_s
-        state = res
+        state = initial_state if initial_state is not None else self._json_request("GET", status_url)
         while True:
             st = str(state.get("status", "")).strip().lower()
             if st in ("succeeded", "completed", "done"):
                 break
             if st in ("failed", "error", "canceled", "cancelled"):
                 detail = mask_secret(str(state.get("error") or state.get("detail") or st), self._token())
+                self.ledger.update(entry_id, status="failed")
                 raise BackendError(f"http_job: remote job {remote_id} failed: {detail}")
             if self._clock() >= deadline:
                 raise BackendError(f"http_job: remote job {remote_id} timed out after {self.timeout_s:g} s")
@@ -281,15 +429,8 @@ class HttpJobBackend(RenderBackend):
         raw = self._fetch_output(state)
         if not raw:
             raise BackendError(f"http_job: remote job {remote_id} returned empty output")
-        self.out_dir.mkdir(parents=True, exist_ok=True)
-        ext = ".png" if job.kind == "image" else ".mp4"
-        out = self.out_dir / f"{job.id}{ext}"
-        part = out.with_name(f"{out.name}.part")
-        try:
-            part.write_bytes(raw)
-            os.replace(part, out)
-        finally:
-            part.unlink(missing_ok=True)
+        out = self._write_output(job, raw)
+        self.ledger.update(entry_id, status="succeeded", output_sha256=sha256_file(out))
         return RenderResult(
             job_id=job.id,
             backend=self.name,
@@ -297,6 +438,8 @@ class HttpJobBackend(RenderBackend):
             outputs=(out,),
             metadata={
                 "remote_id": remote_id,
+                "resumed": resumed,
+                "worker_instance_id": worker_id,
                 "estimated_usd": str(est),
                 "max_usd": str(self.max_usd),
                 "api_key_env": self.api_key_env,

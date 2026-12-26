@@ -16,7 +16,7 @@ from typing import Protocol
 
 from pydantic import Field
 
-from reelforge.media import atomic_write_json
+from reelforge.media import atomic_write_json, is_media, sha256_file
 
 from .base import BackendError, JobSpec, RenderBackend, RenderResult, Strict
 
@@ -34,7 +34,11 @@ class FlowPolicy(Strict):
 
 
 class FlowHalted(BackendError):
-    """The ledger does not explain the balance. Nothing is sent until a person calls clear_halt()."""
+    """The ledger does not explain the balance, or a login/CAPTCHA wall was hit. Nothing is sent until a person calls clear_halt()."""
+
+
+class FlowChallengeError(FlowHalted):
+    """Raised when a Flow transport encounters a login wall or CAPTCHA; halts immediately with zero automatic retry."""
 
 
 class FlowNotReady(BackendError):
@@ -136,6 +140,13 @@ class FlowGate:
             s.update(halted=None, balance=balance, balance_day=self.day(self.clock()), owed=0, uncertain=0)
             self.save(s)
 
+    def halt(self, reason: str) -> None:
+        """Persist an immediate HALT state (e.g. login wall, CAPTCHA, or account alert) blocking all future sends."""
+        with self.locked():
+            s = self.load()
+            s["halted"] = reason.strip() or "halted by transport"
+            self.save(s)
+
     def release(self, project: str, job_id: str) -> None:
         """Call when the remote job has finished, so the project may send its next one."""
         with self.locked():
@@ -158,7 +169,13 @@ class FlowGate:
             at = next_slot(self.policy, [(x["t"], x["cost"] > 0) for x in s["sends"]], paid, now)
             if at > now:
                 raise FlowNotReady(f"next slot in {at - now:.0f} s", at)
-            self.reconcile(s, transport.read_balance())
+            try:
+                bal = transport.read_balance()
+            except FlowChallengeError as e:
+                s["halted"] = f"challenge halted before send: {e}"
+                self.save(s)
+                raise FlowHalted(s["halted"]) from None
+            self.reconcile(s, bal)
             if s["balance"] < cost:
                 self.save(s)
                 raise BackendError(f"balance {s['balance']} is below cost {cost}")
@@ -167,15 +184,46 @@ class FlowGate:
             s["busy"][job.project] = job.id
             s["uncertain"] = cost
             self.save(s)
-            remote = transport.send(payload)
+            try:
+                remote = transport.send(payload)
+            except FlowChallengeError as e:
+                s["halted"] = f"challenge halted during send: {e}"
+                self.save(s)
+                raise FlowHalted(s["halted"]) from None
             s["owed"], s["uncertain"] = cost, 0
             self.save(s)
             return remote, cost
 
 
+class StagedFlowTransport:
+    """ToS-safe human-in-the-loop Flow transport: writes staged request files to outbox/ and reads human-logged
+    balance receipts & downloaded clips from inbox/. Never drives browsers, scrapes cookies, or bypasses CAPTCHA."""
+
+    def __init__(self, outbox: Path, inbox: Path):
+        self.outbox, self.inbox = Path(outbox), Path(inbox)
+
+    def read_balance(self) -> int:
+        receipt = self.inbox / "balance.json"
+        if not receipt.is_file():
+            raise FlowNotReady(f"write current Flow balance to {receipt.name} (e.g. {{\"balance\": 100}})")
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        if data.get("captcha") or data.get("login_required") or data.get("challenge"):
+            raise FlowChallengeError("human reported login wall or CAPTCHA in Flow; stopping immediately")
+        bal = data.get("balance")
+        if not isinstance(bal, int) or isinstance(bal, bool) or bal < 0:
+            raise BackendError(f"{receipt.name}: balance must be a non-negative integer")
+        return bal
+
+    def send(self, payload: dict) -> str:
+        self.outbox.mkdir(parents=True, exist_ok=True)
+        job_id = str(payload["job_id"])
+        atomic_write_json(self.outbox / f"{job_id}.request.json", payload)
+        return f"staged:{job_id}"
+
+
 class FlowBackend(RenderBackend):
     name = "flow"
-    kinds = frozenset({"video", "image_edit"})
+    kinds = frozenset({"video", "image", "image_edit"})
 
     def __init__(self, gate: FlowGate, transport: FlowTransport | None = None):
         self.gate, self.transport = gate, transport
@@ -191,8 +239,16 @@ class FlowBackend(RenderBackend):
         return out
 
     def payload(self, job: JobSpec) -> dict:
-        p = {"job_id": job.id, "kind": job.kind, "prompt": job.prompt, "credits": self.gate.policy.cost(job.kind),
-             "aspect": "9:16" if job.height > job.width else "16:9"}
+        p = {
+            "job_id": job.id,
+            "kind": job.kind,
+            "prompt": job.prompt,
+            "seed": job.seed,
+            "num_frames": job.num_frames,
+            "fps": job.fps,
+            "credits": self.gate.policy.cost(job.kind),
+            "aspect": "9:16" if job.height > job.width else ("1:1" if job.width == job.height else "16:9"),
+        }
         if job.edit_from:
             p |= {"edit_from": str(job.edit_from), "edit_from_sha256": job.edit_from_sha256}
         if job.frames:
@@ -208,7 +264,26 @@ class FlowBackend(RenderBackend):
 
     def submit(self, job: JobSpec) -> RenderResult:
         if self.transport is None:
-            raise BackendError("no FlowTransport configured; plan() works offline")
+            raise BackendError("no FlowTransport configured; plan() works offline or pass StagedFlowTransport")
         self.check(job)
         remote, cost = self.gate.send(job, self.payload(job), self.transport)
         return RenderResult(job_id=job.id, backend=self.name, status="submitted", credits_spent=cost, metadata={"remote_id": remote})
+
+    def resume(self, job: JobSpec, artifact: Path, new_balance: int) -> RenderResult:
+        """Complete a previously submitted Flow job: verify artifact, reconcile credits, and release project lock."""
+        art = Path(artifact)
+        if not art.is_file():
+            raise FileNotFoundError(f"missing delivered Flow artifact {art.name}")
+        if job.kind == "video" and not is_media(art):
+            raise ValueError(f"{art.name} is not a valid video container")
+        self.gate.observe(new_balance)
+        s = self.gate.load()
+        if s["busy"].get(job.project) == job.id:
+            self.gate.release(job.project, job.id)
+        return RenderResult(
+            job_id=job.id,
+            backend=self.name,
+            status="succeeded",
+            outputs=(art,),
+            metadata={"sha256": sha256_file(art), "balance": new_balance, "state": self.gate.state()},
+        )

@@ -1133,10 +1133,18 @@ class Autopilot:
                 first, second = both.submit(vqa_gate.run_gate, film, limits, None, tl), both.submit(structure_gate.run_gate, film, policy, tl)
                 tech, kept = first.result(), second.result()
             opening = hook_gate.run_gate(film, tl, self.words(v) if self.timing[v].voice else None)
+            ls_report = None
+            if any(self.shots[t.id].lipsync and self.shots[t.id].lipsync.enabled for t in self.timing[v].shots):
+                from reelforge.qa import lip_sync_gate
+                ls_report = lip_sync_gate.run_gate(film)
             visual_report.draw(film, tech, kept, self.out / f"report_{v}.png", title=f"{self.b.meta.title} [{v}]", limits=limits)
+            ls_fails = list(ls_report.get("fails", ())) if ls_report else []
+            ls_warns = list(ls_report.get("warnings", ())) if ls_report else []
             return {"film": film.name, **{k: made[k] for k in ("sha256", "cards", "encoder_used", "fallback_reason", "reused")},
-                       "technical": tech, "structure": kept, "opening": opening,
-                       "fails": [*tech["fails"], *kept["fails"], *opening["fails"]], "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"]]}
+                    "technical": tech, "structure": kept, "opening": opening,
+                    **({"lip_sync": ls_report} if ls_report is not None else {}),
+                    "fails": [*tech["fails"], *kept["fails"], *opening["fails"], *ls_fails],
+                    "warnings": [*tech["warnings"], *kept["warnings"], *opening["warnings"], *ls_warns]}
 
         with ThreadPoolExecutor(at_once) as pool:
             films = dict(pool.map(one, self.variants))
