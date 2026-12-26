@@ -257,6 +257,20 @@
 
 ## English
 
+### v3.3.0
+
+- **Unified Idempotent Cloud Ledger & 47-Platform Direct Factory (`reelforge/backends/cloud_ledger.py`, `http_job.py`)**: Extracted shared `CloudJobLedger` (write-ahead `submitting` state + `worker_instance_id` + `request_sha256` URL-rotation receipt resume via `/reelforge/receipts/<sha256>` preventing duplicate billing on Colab Pro / RunPod reconnects); `HttpJobBackend.for_platform()` connects built-in cloud APIs with pinned official origins, start/end keyframe & character reference payloads, and strict positive `--max-usd` budget locks.
+- **Commercial-Safe AI Music, Stem Separation & ToS-Safe Suno/Udio Ingest (`reelforge/audio/music_adapters.py`)**: Added L1 commercial-safe `ACEStepMusicAdapter` (MIT), `DiffRhythmMusicAdapter` (Apache-2.0), L2 `DemucsStemAdapter` (`MUSDB18-HQ` caveat recorded in provenance), and zero-scraping local `ingest_music_export()` (SHA-256 locking, `beatsync.find_beats()`, 40 ms loop fade, and `basic_free`/unlabeled hard-locked `"forbidden"`).
+- **Audio-Driven Lip-Sync Adapters (`reelforge/post/lipsync_adapters.py`)**: Added `EchoMimicAdapter` (L1), `InfiniteTalkAdapter` (L1), and `LivePortraitAdapter` (L1 MIT `YuNet`/`MediaPipe`, universal L3 `"forbidden"` lock on `InsightFace` across all adapters), mandatory `consent_recorded=True`, and per-shot isolated-voice `lip_sync_gate` checks.
+- **Colab Free T4 Offline Batch vs Paid Pro HTTPS Worker Isolation (`reelforge colab-pack` / `colab-import`)**: Added `colab_free_t4_batch.ipynb` (CI-verified zero tunnels, zero keep-alive, atomic `.part` + receipt resume, `runtime.unassign()`) and `colab_pro_https_worker.ipynb` (`127.0.0.1`-only + 256-bit CSPRNG Bearer Token + `hmac.compare_digest` + strict SHA-256 receipt path validation); `colab-import` defends against Zip Slip, symlinks, and Zip Bombs while verifying SHA-256 and media containers.
+- **Google Flow Resume Closure & Immediate CAPTCHA Halt (`reelforge/backends/flow.py`)**: Added `FlowBackend.resume()` reconciling credits and releasing busy locks, `kind="image"` support, `StagedFlowTransport` with stale-balance protection (`FlowNotReady`), and immediate `FlowHalted` persistence on CAPTCHA/login walls or credit drift.
+
+### v3.2.0
+
+- **Declarative Multi-Modal Provider Registry & 47-Platform Cloud Catalog (`reelforge/providers.py`)**: Added `~/.reelforge/providers.yaml` with 5 security locks (recursive secret rejection, forbidden custom headers / URL userinfo / query strings, whitelisted `api_key_env`, load-time metadata/RFC1918/private-IP rejection, and mandatory `--no-local-gpu` health probe verification) plus 47 built-in cloud/web AI platform profiles.
+- **Weight-Level L1/L2/L3 License Gates & Biometric Consent Chain**: Classified open-source weights into L1 commercial-safe, L2 conditional, and L3 `"forbidden"` (`MMAudio`, `F5-TTS`, `MatAnyone`, `InsightFace`), enforced `consent_recorded=True` on all `lipsync` shots regardless of `intended_use`, and restricted L3 override strictly to Owner `--confirm-rights` + `Commercial-Override:<vendor>` + `https://` URL.
+- **Hardware-Adaptive `StylePack` Routing & Tier 0 3 GB Offline Streaming**: Decoupled `StylePack` via `ai_upgrade` (`never` / `auto_i2v` / `hybrid_3d`), added native CJK offline templates & ASCII `Brief.id`, and upgraded `breezy_runner.py` (5-stage ONNX + `memmap`), `asr.py` (single persistent JSONL worker `tiny+int8`), and `audio_master.py` (5s `float64` bit-exact streaming).
+
 ### v3.1.0
 
 - **7+ Honest-Tier StylePacks & Pure-CPU `canvas2d` Engine**: Added `reelforge/styles.py` (`blockbuster`, `commercial_ad`, `motion_2d`, `cgi_3d`, `anime_cel`, `stick_whiteboard`, `fresh_pastel`, `storybook_25d` plus 4 track aliases) and `reelforge styles`, each tagged with `native_cpu` / `asset_driven_cpu` / `animatic_preview`; added pure-CPU deterministic `canvas2d` (`stick_figure` with 8 Hz line boil, `manga_motion`, `ken_burns_25d`, and `flat_infographic` including 2.39:1 storyboard animatics).

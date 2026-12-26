@@ -37,14 +37,26 @@ def _smooth(x: np.ndarray, k: int = 3) -> np.ndarray:
     return np.convolve(x.astype(np.float64), kernel, mode="same")
 
 
-def _extract_speech_envelope(video: Path, total_frames: int, fps: float) -> np.ndarray:
+def _extract_speech_envelope(
+    video: Path,
+    total_frames: int,
+    fps: float,
+    *,
+    audio_path: Path | None = None,
+    start_s: float = 0.0,
+    duration_s: float | None = None,
+) -> np.ndarray:
     """Extract mono 16 kHz audio and compute per-video-frame RMS envelope."""
     sr = 16000
-    raw = run([
-        tool("ffmpeg"), "-v", "error", "-nostdin",
-        "-i", str(video), "-map", "0:a:0",
-        "-ac", "1", "-ar", str(sr), "-f", "f32le", "-",
-    ]).stdout
+    src = audio_path if audio_path is not None else video
+    cmd = [tool("ffmpeg"), "-v", "error", "-nostdin"]
+    if start_s > 0.0:
+        cmd.extend(["-ss", f"{start_s:.6f}"])
+    cmd.extend(["-i", str(src)])
+    if duration_s is not None and duration_s > 0.0:
+        cmd.extend(["-t", f"{duration_s:.6f}"])
+    cmd.extend(["-map", "0:a:0", "-ac", "1", "-ar", str(sr), "-f", "f32le", "-"])
+    raw = run(cmd).stdout
     samples = np.frombuffer(raw, "<f4").astype(np.float64)
     env = np.zeros(total_frames, dtype=np.float64)
     if samples.size == 0 or total_frames <= 0:
@@ -114,18 +126,26 @@ def run_gate(
     face_detector: Callable[[np.ndarray], list[Box]] | None = None,
     use_default_detector: bool = True,
     mouth_roi: tuple[float, float, float, float] | None = None,
+    audio_path: Path | str | None = None,
+    start_s: float = 0.0,
+    duration_s: float | None = None,
 ) -> dict[str, Any]:
-    """Run CPU lip-activity sync check on a local video file.
+    """Run CPU lip-activity sync check on a local video file (or a [start_s, start_s+duration_s] shot span).
 
     `mouth_roi`: optional normalized (x0, y0, x1, y1) box in [0..1] bypassing face detection when caller already knows ROI.
     `face_detector`: optional custom detector `(gray) -> list[(x, y, w, h)]`; if None and `use_default_detector` is True, uses OpenCV Haar.
+    `audio_path`: optional isolated speech audio track (avoids BGM masking lip-sync cross-correlation).
     """
     video = Path(video_path)
     if not video.is_file() or not is_media(video):
         raise ValueError(f"video file missing or not valid media: {video}")
+    aud = Path(audio_path) if audio_path is not None else None
+    if aud is not None and (not aud.is_file() or not is_media(aud)):
+        raise ValueError(f"audio file missing or not valid media: {aud}")
 
     info = probe(video)
-    if int(info["channels"]) <= 0:
+    audio_channels = int(probe(aud)["channels"]) if aud is not None else int(info["channels"])
+    if audio_channels <= 0:
         return {
             "video": video.name,
             "status": "SKIPPED_NO_AUDIO",
@@ -155,6 +175,8 @@ def run_gate(
     scale = min(1.0, 480.0 / max(1, max(info["width"], info["height"])))
     sw = max(32, round(info["width"] * scale / 2) * 2)
     sh = max(32, round(info["height"] * scale / 2) * 2)
+    start_f = max(0, int(round(max(0.0, start_s) * fps)))
+    end_f = start_f + max(1, int(round(duration_s * fps))) if (duration_s is not None and duration_s > 0.0) else None
 
     mouth_energy: list[float] = []
     face_hits = 0
@@ -162,7 +184,12 @@ def run_gate(
     prev_mouth: np.ndarray | None = None
     detect_stride = max(1, int(round(fps / 4.0)))
 
-    for idx, gray in enumerate(decode(video, sw, sh, gray=True)):
+    for raw_idx, gray in enumerate(decode(video, sw, sh, gray=True)):
+        if raw_idx < start_f:
+            continue
+        if end_f is not None and raw_idx >= end_f:
+            break
+        idx = raw_idx - start_f
         if mouth_roi is not None:
             rx0, ry0, rx1, ry1 = mouth_roi
             x0, y0 = max(0, int(round(rx0 * sw))), max(0, int(round(ry0 * sh)))
@@ -201,7 +228,7 @@ def run_gate(
         }
 
     m_arr = np.asarray(mouth_energy, dtype=np.float64)
-    s_arr = _extract_speech_envelope(video, n_frames, fps)
+    s_arr = _extract_speech_envelope(video, n_frames, fps, audio_path=aud, start_s=max(0.0, start_s), duration_s=duration_s)
 
     speech_active = float((s_arr > 0.015).mean()) if n_frames else 0.0
     mouth_active = float((m_arr > 1.8).mean()) if n_frames else 0.0

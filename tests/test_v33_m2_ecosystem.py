@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from reelforge import cli
+from reelforge import cli, net_guard
 from reelforge.audio.music_adapters import (
     ACEStepMusicAdapter,
     DemucsStemAdapter,
@@ -35,10 +35,11 @@ from reelforge.backends.flow import (
     FlowChallengeError,
     FlowGate,
     FlowHalted,
+    FlowNotReady,
     FlowPolicy,
     StagedFlowTransport,
 )
-from reelforge.backends.http_job import HttpJobBackend
+from reelforge.backends.http_job import BudgetLimitError, HttpJobBackend
 from reelforge.media import Encoder, sha256_file
 from reelforge.pipeline.autopilot import DEMO, Brief
 from reelforge.post import audio_master
@@ -239,6 +240,7 @@ def test_cloud_ledger_url_rotation_resume_and_platform_factory(tmp_path, monkeyp
             status_url_template=f"http://127.0.0.1:{p1}/v1/jobs/{{job_id}}",
             max_usd=Decimal("1.0"),
             allow_loopback=True,
+            worker_protocol=True,
             poll_s=0.01,
             ledger=ledger,
         )
@@ -254,6 +256,7 @@ def test_cloud_ledger_url_rotation_resume_and_platform_factory(tmp_path, monkeyp
             status_url_template=f"http://127.0.0.1:{p2}/v1/jobs/{{job_id}}",
             max_usd=Decimal("1.0"),
             allow_loopback=True,
+            worker_protocol=True,
             poll_s=0.01,
             ledger=ledger,
         )
@@ -271,7 +274,7 @@ def test_cloud_ledger_url_rotation_resume_and_platform_factory(tmp_path, monkeyp
 # 3. Music adapters (ACE-Step 1.5, DiffRhythm 2, Demucs, Suno/Udio ingest + VQA loudness/mono compliance)
 def test_music_adapters_suno_compliance_and_vqa_loudness(tmp_path):
     # Static check: music_adapters.py contains ZERO Suno/Udio web URLs or scraping
-    src_text = Path("reelforge/audio/music_adapters.py").read_text(encoding="utf-8")
+    src_text = (Path(__file__).resolve().parents[1] / "reelforge" / "audio" / "music_adapters.py").read_text(encoding="utf-8")
     assert not re.search(r"https?://[^/\s]*(?:suno|udio)", src_text, re.I)
 
     wav_src = _write_wav(tmp_path / "music_raw.wav", seconds=3.0)
@@ -404,3 +407,98 @@ def test_flow_resume_release_and_halt_on_captcha_or_drift(tmp_path):
     with pytest.raises(FlowHalted, match="credits not conserved"):
         gate.observe(10)
     assert FlowChallengeError is not None
+
+
+# 6. Carbon High M2 Red-Team Security & Correctness Regression Suite
+def test_m2_security_regressions(tmp_path, monkeypatch):
+    # (a) Zero-cost param bypass cannot evade --max-usd=0 budget lock
+    s_img = tmp_path / "s.png"
+    s_img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    zero_job = JobSpec(id="j0", project="p", kind="video", prompt="test", params={"estimated_usd": "0"})
+    b_zero = HttpJobBackend(tmp_path / "z", submit_url="https://api.klingai.com/v1/jobs", max_usd=Decimal("0.0"))
+    with pytest.raises(BudgetLimitError):
+        b_zero.submit(zero_job)
+
+    # (b) HttpJobBackend.for_platform locks official origin against credential exfiltration
+    with pytest.raises(ValueError, match="official origin"):
+        HttpJobBackend.for_platform("kling", tmp_path / "evil", submit_url="https://evil.example.com/steal")
+
+    # (c) EchoMimic + insightface is locked L3 forbidden across ALL lipsync adapters
+    aud = _write_wav(tmp_path / "v.wav", seconds=1.0)
+    clip_bytes = _write_tiny_mp4(tmp_path / "ls.mp4", frames=24, audio=aud).read_bytes()
+
+    class OKHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(len(clip_bytes)))
+            self.end_headers()
+            self.wfile.write(clip_bytes)
+
+        def log_message(self, *args):
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OKHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        res_em = EchoMimicAdapter(f"http://127.0.0.1:{srv.server_address[1]}").animate(
+            s_img, aud, tmp_path / "em.mp4", consent_recorded=True, detector="insightface"
+        )
+        assert res_em["rights"]["commercial_use"] == "forbidden"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # (d) colab-import rejects invalid SHA256 digest & non-image PNG files
+    bad_sha_zip = tmp_path / "bad_sha.zip"
+    with zipfile.ZipFile(bad_sha_zip, "w") as zf:
+        zf.writestr("deliverables.sha256.json", json.dumps({"brief_id": "x", "files": {"a.png": "not-a-sha"}}))
+        zf.writestr("outputs/a.png", b"not-an-image")
+    with pytest.raises(BackendError, match="invalid sha256"):
+        colab.import_colab_deliverables(bad_sha_zip, tmp_path / "out_bad_sha")
+
+    bad_img_bytes = b"not-a-valid-png-image"
+    import hashlib
+    bad_img_zip = tmp_path / "bad_img.zip"
+    with zipfile.ZipFile(bad_img_zip, "w") as zf:
+        zf.writestr("deliverables.sha256.json", json.dumps({"brief_id": "x", "files": {"a.png": hashlib.sha256(bad_img_bytes).hexdigest()}}))
+        zf.writestr("outputs/a.png", bad_img_bytes)
+    with pytest.raises(BackendError, match="failed image verification"):
+        colab.import_colab_deliverables(bad_img_zip, tmp_path / "out_bad_img")
+
+    # (e) FlowBackend.resume(job) 1-arg RenderBackend compat + StagedFlowTransport FlowNotReady before balance update + clear_halt clears busy
+    now = [2000.0]
+    gate = FlowGate(tmp_path / "f2.json", FlowPolicy(video_cost=24, global_gap_s=10), clock=lambda: now[0])
+    outbox, inbox = tmp_path / "ob2", tmp_path / "ib2"
+    inbox.mkdir(parents=True)
+    bal_file = inbox / "balance.json"
+    bal_file.write_text(json.dumps({"balance": 100}), encoding="utf-8")
+    tr = StagedFlowTransport(outbox, inbox)
+    fb = FlowBackend(gate, tr)
+    j1 = JobSpec(id="fl-1", project="p2", kind="video", prompt="calm sea", frames=StartEndFrameSpec.lock(s_img), params={"start_only": True})
+    fb.submit(j1)
+    # Without touching balance.json mtime, second submit MUST raise FlowNotReady instead of misreading stale balance
+    now[0] += 50.0
+    gate.clear_halt(100, "reset busy")
+    assert "p2" not in gate.load()["busy"]
+    j2 = JobSpec(id="fl-2", project="p2", kind="video", prompt="calm sea 2", frames=StartEndFrameSpec.lock(s_img), params={"start_only": True})
+    with pytest.raises(FlowNotReady, match="waiting for human to update balance.json"):
+        fb.submit(j2)
+    # Resume with 1 argument reads staged inbox clip + updated balance.json
+    import time
+    time.sleep(0.02)
+    bal_file.write_text(json.dumps({"balance": 100}), encoding="utf-8")
+    fb.submit(j2)
+    time.sleep(0.02)
+    bal_file.write_text(json.dumps({"balance": 76}), encoding="utf-8")
+    _write_tiny_mp4(inbox / "fl-2.mp4", frames=8)
+    done = fb.resume(j2)
+    assert done.status == "succeeded" and "p2" not in gate.load()["busy"]
+
+    # (f) net_guard SafeHTTPSConnection blocks HTTPS CONNECT tunnel to cloud metadata IP
+    meta_ip = ".".join(["169", "254", "169", "254"])
+    conn = net_guard.SafeHTTPSConnection("127.0.0.1", 8080)
+    conn.set_tunnel(meta_ip, 443)
+    with pytest.raises(net_guard.SSRFError):
+        conn.connect()

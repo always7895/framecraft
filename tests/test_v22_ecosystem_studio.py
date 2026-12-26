@@ -129,9 +129,9 @@ def _make_lip_video(
 
 # ==================== M2.6: Version, Hard Locks & Backward Compatibility ====================
 def test_m26_version_and_hard_locks():
-    assert reelforge.__version__ == "3.2.0"
+    assert reelforge.__version__ == "3.3.0"
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "3.2.0"' in pyproject
+    assert 'version = "3.3.0"' in pyproject
     block = pyproject.split("dependencies = [", 1)[1].split("]", 1)[0]
     deps = [line.strip() for line in block.splitlines() if line.strip() and not line.strip().startswith("#")]
     assert len(deps) == 5
@@ -143,7 +143,7 @@ def test_m26_version_and_hard_locks():
     assert callable(net_guard.build_safe_opener) and callable(net_guard.urlopen_safe)
     # Zero hype claims in metadata and docs
     meta = json.loads((ROOT / "GITHUB_METADATA_BILINGUAL.json").read_text(encoding="utf-8"))
-    assert meta["release"]["tag"] == "v3.2.0"
+    assert meta["release"]["tag"] == "v3.3.0"
     assert not enforced_rules._HYPE_RX.search(meta["release"]["notes"])
 
 
@@ -296,7 +296,7 @@ def test_m21_http_job_budget_lock_dry_run_and_masked_errors(tmp_path, monkeypatc
         opener=err_open,
     )
     with pytest.raises(BackendError) as ei:
-        err_backend.submit(job)
+        err_backend.submit(job.model_copy(update={"id": "h_err"}))
     assert fake_tok not in str(ei.value) and "***" in str(ei.value)
     assert "tok123" not in mask_secret("Authorization: " + "Bearer " + "tok123", "tok123")
 

@@ -3,12 +3,14 @@
 Works across Colab Pro HTTPS Workers, RunPod, Modal, Replicate, fal.ai, Kling, Runway, Luma, ComfyUI Remote,
 and generic HttpJobBackend endpoints:
   - Writes `submitting` BEFORE network dispatch so interrupted runs never silently double-submit or double-bill.
+  - Enforces single-lock atomic duplicate protection + `--max-usd` project spend lock inside one file lock.
   - Records both `worker_instance_id` (persistent across Colab Pro / RunPod tunnel URL rotations) and `request_sha256`
     so reconnecting on a fresh HTTPS URL checks `/reelforge/receipts/<request_sha256>` before ever re-submitting.
-  - Tracks per-project USD spend (`submitting` / `submitted` / `succeeded` / `failed` count; `rejected` costs 0).
+  - Defaults to `state_dir() / "cloud_ledger.json"` so changing `--out` never resets project budget tracking.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -25,6 +27,10 @@ from reelforge.media import atomic_write_json, sha256_json
 from reelforge.publish.receipts import Receipts, state_dir
 
 from .base import BackendError
+
+
+class BudgetLimitError(BackendError):
+    """Raised when estimated or cumulative project spend exceeds the configured --max-usd budget lock."""
 
 
 def _to_usd(val: Any) -> Decimal:
@@ -86,7 +92,7 @@ class CloudJobLedger:
         request_sha256: str,
         worker_instance_id: str = "",
     ) -> dict[str, Any] | None:
-        """Find latest non-rejected entry matching request_sha256 (optionally bound to worker_instance_id)."""
+        """Find latest non-rejected entry matching (job_id, project, request_sha256)."""
         with self.edit() as rows:
             for r in reversed(rows):
                 if r.get("status") == "rejected":
@@ -108,16 +114,32 @@ class CloudJobLedger:
         max_usd: Decimal,
         worker_instance_id: str = "",
         endpoint_host: str = "",
+        force_resend: bool = False,
     ) -> dict[str, Any]:
-        """Atomically verify project budget and persist a `submitting` row BEFORE touching the network."""
+        """Atomically verify non-duplicate + project budget and persist a `submitting` row BEFORE network dispatch."""
+        if max_usd <= 0:
+            raise BudgetLimitError(
+                f"{job_id}: --max-usd budget lock ({max_usd} USD) must be positive to submit paid cloud jobs"
+            )
+        if usd <= 0:
+            raise ValueError(f"{job_id}: estimated USD cost must be positive, got {usd}")
         req_hash = sha256_json(request_payload)
         with self.edit() as rows:
+            if not force_resend:
+                for r in reversed(rows):
+                    if r.get("status") == "rejected":
+                        continue
+                    if r.get("request_sha256") == req_hash and r.get("project") == project and r.get("job_id") == job_id:
+                        raise BackendError(
+                            f"{job_id}: already recorded in {self.path.name} with status={r.get('status')!r}; "
+                            "resume it or pass force_resend=True to pay again"
+                        )
             already = sum(
                 (_to_usd(r.get("usd", "0")) for r in rows if r.get("project") == project and r.get("status") != "rejected"),
                 Decimal("0"),
             )
             if already + usd > max_usd:
-                raise BackendError(
+                raise BudgetLimitError(
                     f"{job_id}: projected project spend {already + usd} USD exceeds --max-usd budget lock ({max_usd} USD)"
                 )
             row = {
@@ -157,10 +179,7 @@ def probe_worker_receipt(
     headers: dict[str, str] | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any] | None:
-    """Query `/reelforge/receipts/<request_sha256>` on a reconnected HTTPS worker after URL rotation.
-
-    Returns parsed JSON receipt dict when the worker already completed or queued this request, else None on 404.
-    """
+    """Query `/reelforge/receipts/<request_sha256>` on a reconnected HTTPS worker after URL rotation."""
     url = base_url.rstrip("/") + f"/reelforge/receipts/{urllib.parse.quote(request_sha256, safe='')}"
     req = urllib.request.Request(url, headers={"Accept": "application/json", **(headers or {})}, method="GET")
     try:
@@ -172,7 +191,7 @@ def probe_worker_receipt(
         if e.code == 404:
             return None
         raise BackendError(f"worker receipt probe HTTP {e.code}") from None
-    except (OSError, ValueError):
+    except (OSError, http.client.HTTPException, ValueError):
         return None
 
 
@@ -183,7 +202,7 @@ def probe_worker_instance_id(
     headers: dict[str, str] | None = None,
     timeout: float = 10.0,
 ) -> str:
-    """Read persistent `worker_instance_id` from `/reelforge/health` if exposed by a Colab Pro / RunPod worker."""
+    """Read persistent `worker_instance_id` from `/reelforge/health` on a ReelForge HTTPS Worker."""
     url = base_url.rstrip("/") + "/reelforge/health"
     req = urllib.request.Request(url, headers={"Accept": "application/json", **(headers or {})}, method="GET")
     try:
@@ -191,6 +210,6 @@ def probe_worker_instance_id(
             obj = json.loads(r.read(65536))
         if isinstance(obj, dict) and isinstance(obj.get("worker_instance_id"), str):
             return obj["worker_instance_id"].strip()
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError):
         pass
     return os.environ.get("REELFORGE_WORKER_INSTANCE_ID", "").strip()

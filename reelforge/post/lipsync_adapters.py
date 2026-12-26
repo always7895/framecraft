@@ -13,18 +13,19 @@ Hard Safety & Licensing Contract:
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Literal
 
 from reelforge.backends.base import BackendError
 from reelforge.backends.registry import liveportrait_license, local_gpu_disabled, model_license
-from reelforge.media import sha256_file
-from reelforge.net_guard import is_local, is_local_host, safe_opener
+from reelforge.media import is_media, sha256_file
+from reelforge.net_guard import safe_opener
+from reelforge.providers import _validate_safe_url
 from reelforge.qa import lip_sync_gate
 
 MAX_VIDEO_BYTES = 512 * 1024 * 1024  # 512 MB cap
@@ -33,24 +34,16 @@ DetectorKind = Literal["yunet", "mediapipe", "insightface"]
 
 
 def _safe_lipsync_url(base_url: str, path: str, *, allow_local_gpu: bool = False) -> str:
-    url = base_url.rstrip("/") + "/" + path.lstrip("/")
-    u = urllib.parse.urlsplit(url)
-    host = (u.hostname or "").lower()
-    local = is_local(url) or is_local_host(host)
-    if local:
-        if u.scheme not in ("http", "https"):
-            raise BackendError(f"lipsync adapter: unsupported scheme {u.scheme}://{u.netloc}")
-        if local_gpu_disabled() and not allow_local_gpu:
-            raise BackendError(
-                f"blocked local loopback lipsync endpoint {u.scheme}://{u.netloc} while local GPU is disabled "
-                "(--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
-            )
-        if u.scheme == "http" and not is_local_host(host):
-            raise BackendError(f"lipsync adapter: plain http only allowed on explicit loopback, got {u.netloc}")
-        return url
-    if u.scheme == "https":
-        return url
-    raise BackendError(f"lipsync adapter: non-local endpoint must use https://, got {u.scheme}://{u.netloc}")
+    try:
+        clean_base, loopback = _validate_safe_url(base_url, "lipsync base_url")
+    except ValueError as e:
+        raise BackendError(f"lipsync adapter: {e}") from None
+    if loopback and local_gpu_disabled() and not allow_local_gpu:
+        raise BackendError(
+            f"blocked local loopback lipsync endpoint {clean_base} while local GPU is disabled "
+            "(--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
+        )
+    return clean_base + "/" + path.lstrip("/")
 
 
 def _post_video(url: str, payload: dict[str, Any], *, token_env: str = "", timeout: float = 600.0) -> bytes:
@@ -63,8 +56,8 @@ def _post_video(url: str, payload: dict[str, Any], *, token_env: str = "", timeo
             raw = r.read(MAX_VIDEO_BYTES + 1)
     except urllib.error.HTTPError as e:
         raise BackendError(f"lipsync service HTTP {e.code}") from None
-    except urllib.error.URLError as e:
-        raise BackendError(f"lipsync service unreachable: {e.reason}") from None
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise BackendError(f"lipsync service unreachable: {e}") from None
     if len(raw) > MAX_VIDEO_BYTES:
         raise BackendError("lipsync response exceeded 512 MB safety cap")
     if not raw:
@@ -83,7 +76,10 @@ class _BaseLipSyncAdapter:
         self.allow_local_gpu = bool(allow_local_gpu)
 
     def _rights(self, detector: DetectorKind = "yunet") -> dict[str, str]:
-        lic = liveportrait_license(detector) if self.name == "liveportrait" else model_license(self.name)
+        if detector == "insightface" or self.name == "liveportrait":
+            lic = liveportrait_license(detector)
+        else:
+            lic = model_license(self.name)
         return {
             "commercial_use": lic.commercial_use,
             "license_id": lic.license_id,
@@ -130,7 +126,14 @@ class _BaseLipSyncAdapter:
         )
         out = Path(out)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(raw)
+        part = out.with_name(f"{out.stem}.part{out.suffix or '.mp4'}")
+        try:
+            part.write_bytes(raw)
+            if not is_media(part):
+                raise BackendError(f"{self.name}: service returned non-media bytes (not a valid video container)")
+            os.replace(part, out)
+        finally:
+            part.unlink(missing_ok=True)
         qa = lip_sync_gate.run_gate(out, max_lag_ms=max_lag_ms) if run_qa else {"verdict": "SKIPPED"}
         return {
             "provider": self.name,

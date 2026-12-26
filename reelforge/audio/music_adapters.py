@@ -13,6 +13,7 @@ Strict license & ToS guarantees:
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import urllib.error
@@ -25,8 +26,9 @@ from reelforge.backends.base import BackendError
 from reelforge.backends.registry import local_gpu_disabled, model_license
 from reelforge.clip.beatsync import find_beats
 from reelforge.media import audio_seconds, is_media, sha256_file
-from reelforge.net_guard import is_local, is_local_host, safe_opener
+from reelforge.net_guard import safe_opener
 from reelforge.post.audio_master import prepare_bed
+from reelforge.providers import _validate_safe_url
 
 MAX_MUSIC_BYTES = 256 * 1024 * 1024  # 256 MB cap
 _open = safe_opener().open
@@ -34,28 +36,20 @@ LicenseTier = Literal["unknown", "basic_free", "pro", "premier"]
 
 
 def _safe_music_url(base_url: str, path: str, *, allow_local_gpu: bool = False) -> str:
-    url = base_url.rstrip("/") + "/" + path.lstrip("/")
-    u = urllib.parse.urlsplit(url)
-    host = (u.hostname or "").lower()
-    local = is_local(url) or is_local_host(host)
-    if local:
-        if u.scheme not in ("http", "https"):
-            raise BackendError(f"music adapter: unsupported scheme {u.scheme}://{u.netloc}")
-        if local_gpu_disabled() and not allow_local_gpu:
-            raise BackendError(
-                f"blocked local loopback music endpoint {u.scheme}://{u.netloc} while local GPU is disabled "
-                "(--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
-            )
-        if u.scheme == "http" and not is_local_host(host):
-            raise BackendError(f"music adapter: plain http only allowed on explicit loopback, got {u.netloc}")
-        return url
-    if u.scheme == "https":
-        return url
-    raise BackendError(f"music adapter: non-local endpoint must use https://, got {u.scheme}://{u.netloc}")
+    try:
+        clean_base, loopback = _validate_safe_url(base_url, "music base_url")
+    except ValueError as e:
+        raise BackendError(f"music adapter: {e}") from None
+    if loopback and local_gpu_disabled() and not allow_local_gpu:
+        raise BackendError(
+            f"blocked local loopback music endpoint {clean_base} while local GPU is disabled "
+            "(--no-local-gpu / REELFORGE_DISABLE_LOCAL_GPU=1)"
+        )
+    return clean_base + "/" + path.lstrip("/")
 
 
 def _post_music(url: str, payload: dict[str, Any], *, token_env: str = "", timeout: float = 300.0) -> bytes:
-    headers = {"Content-Type": "application/json", "Accept": "audio/wav, application/octet-stream, application/json"}
+    headers = {"Content-Type": "application/json", "Accept": "audio/wav, application/octet-stream"}
     if token_env and url.startswith("https://") and (tok := os.environ.get(token_env, "").strip()):
         headers["Authorization"] = f"Bearer {tok}"
     req = urllib.request.Request(url, json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers, method="POST")
@@ -64,13 +58,28 @@ def _post_music(url: str, payload: dict[str, Any], *, token_env: str = "", timeo
             raw = r.read(MAX_MUSIC_BYTES + 1)
     except urllib.error.HTTPError as e:
         raise BackendError(f"music service HTTP {e.code}") from None
-    except urllib.error.URLError as e:
-        raise BackendError(f"music service unreachable: {e.reason}") from None
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise BackendError(f"music service unreachable: {e}") from None
     if len(raw) > MAX_MUSIC_BYTES:
         raise BackendError("music response exceeded 256 MB safety cap")
     if not raw:
         raise BackendError("music service returned empty audio")
     return raw
+
+
+def _write_verified_audio(out: Path, raw: bytes) -> Path:
+    """Write audio atomically to .part and verify container via is_media() before os.replace()."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name(f"{out.stem}.part{out.suffix or '.wav'}")
+    try:
+        part.write_bytes(raw)
+        if not is_media(part):
+            raise BackendError(f"music service returned non-media bytes (not a valid audio container) for {out.name}")
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+    return out
 
 
 class ACEStepMusicAdapter:
@@ -116,14 +125,12 @@ class ACEStepMusicAdapter:
             },
             token_env="REELFORGE_ACESTEP_KEY",
         )
-        out = Path(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(raw)
+        out = _write_verified_audio(Path(out), raw)
         return {
             "provider": self.name,
             "path": str(out),
             "sha256": sha256_file(out),
-            "seconds": round(audio_seconds(out), 3) if is_media(out) else float(seconds),
+            "seconds": round(audio_seconds(out), 3),
             "rights": dict(self.rights),
         }
 
@@ -171,14 +178,12 @@ class DiffRhythmMusicAdapter:
             },
             token_env="REELFORGE_DIFFRHYTHM_KEY",
         )
-        out = Path(out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(raw)
+        out = _write_verified_audio(Path(out), raw)
         return {
             "provider": self.name,
             "path": str(out),
             "sha256": sha256_file(out),
-            "seconds": round(audio_seconds(out), 3) if is_media(out) else float(seconds),
+            "seconds": round(audio_seconds(out), 3),
             "rights": dict(self.rights),
         }
 
@@ -214,9 +219,7 @@ class DemucsStemAdapter:
             token_env="REELFORGE_DEMUCS_KEY",
         )
         out_dir = Path(out_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_path = out_dir / f"{src.stem}.{stem}.wav"
-        out_path.write_bytes(raw)
+        out_path = _write_verified_audio(out_dir / f"{src.stem}.{stem}.wav", raw)
         return {
             "provider": self.name,
             "stem": stem,
@@ -256,7 +259,10 @@ def ingest_music_export(
     bed_path = prepare_bed(src, out_wav, total_s=target_s, loop=loop, fade_out_s=fade_out_s, seamless_loop=seamless_loop)
     beats_info = find_beats(bed_path)
 
-    lic = model_license("suno_pro" if license_tier in ("pro", "premier") else "suno_free")
+    lic_key = ("udio_pro" if license_tier in ("pro", "premier") else "udio_free") if platform == "udio_ingest" else (
+        "suno_pro" if license_tier in ("pro", "premier") else "suno_free"
+    )
+    lic = model_license(lic_key)
     return {
         "provider": platform,
         "source_name": src.name,
@@ -267,7 +273,7 @@ def ingest_music_export(
         "license_tier": license_tier,
         "rights": {
             "commercial_use": lic.commercial_use,
-            "license_id": lic.license_id if platform == "suno_ingest" else f"Udio-{license_tier}",
+            "license_id": lic.license_id,
             "caveat": lic.note,
         },
         "beats": beats_info,

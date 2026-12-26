@@ -7,8 +7,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
+import stat
 import sys
+import uuid
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -16,9 +19,9 @@ from typing import Any
 
 from pydantic import Field
 
-from reelforge.media import atomic_write_json, is_media, sha256_file
+from reelforge.media import atomic_write_json, is_media, read_image, sha256_file
 
-from .base import BackendError, JobSpec, RenderBackend, RenderResult, Strict
+from .base import SHA256, BackendError, JobSpec, RenderBackend, RenderResult, Strict
 from .comfy_remote import IMAGE_MODELS, VIDEO_MODELS, ComfyParams, build_workflow, comfy_errors, input_name
 from .threejs_fx import HEX
 
@@ -27,6 +30,11 @@ BLENDER, COMFY = TEMPLATES / "blender_3d_studio.ipynb", TEMPLATES / "comfyui_clo
 FREE_BATCH = TEMPLATES / "colab_free_t4_batch.ipynb"
 PRO_WORKER = TEMPLATES / "colab_pro_https_worker.ipynb"
 ALLOWED_IMPORT_EXTS = frozenset({".mp4", ".png", ".jpg", ".jpeg", ".webp", ".wav"})
+IMAGE_IMPORT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+MAX_MANIFEST_BYTES = 1 * 1024 * 1024
+MAX_SINGLE_FILE_BYTES = 512 * 1024 * 1024
+MAX_TOTAL_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
+_SHA256_RX = re.compile(SHA256)
 
 
 class BlenderParams(Strict):
@@ -121,8 +129,20 @@ def fill_batch(template: Path, manifest: dict[str, Any]) -> dict[str, Any]:
 def pack_colab_batch(brief_or_path: Any, out_dir: Path) -> dict[str, Any]:
     """Package an entire Brief into one ToS-safe offline Free T4 batch folder (zero tunnels, zero personal paths)."""
     from reelforge.pipeline.autopilot import Brief
+    from reelforge.pipeline.timing import resolve_timing
 
     brief = brief_or_path if isinstance(brief_or_path, Brief) else Brief.model_validate_json(Path(brief_or_path).read_bytes())
+    variants = "AB" if len(brief.hooks) == 2 else "A"
+    timings = resolve_timing(brief, variants)
+    shots_map = {s.id: s for s in (*brief.hooks, *brief.shots)}
+    shot_frames = {st.id: st.frames for t in timings.values() for st in t.shots}
+    handles: dict[str, int] = {}
+    for t in timings.values():
+        for a_st, b_st in zip(t.shots, t.shots[1:]):
+            tr = shots_map[b_st.id].transition
+            if tr and tr.handle:
+                handles[a_st.id] = max(handles.get(a_st.id, 0), tr.handle)
+
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     inputs_dir = out / "inputs"
@@ -143,6 +163,7 @@ def pack_colab_batch(brief_or_path: Any, out_dir: Path) -> dict[str, Any]:
                     shutil.copy2(ref.path, dest)
                 job_inputs[slot] = f"inputs/{fname}"
                 copied_inputs[f"inputs/{fname}"] = digest
+        need_frames = shot_frames.get(s.id, max(1, round(s.seconds * brief.fps))) + handles.get(s.id, 0)
         jobs.append({
             "job_id": s.id,
             "kind": s.kind,
@@ -150,7 +171,7 @@ def pack_colab_batch(brief_or_path: Any, out_dir: Path) -> dict[str, Any]:
             "width": brief.width,
             "height": brief.height,
             "fps": brief.fps,
-            "num_frames": max(1, round(s.seconds * brief.fps)),
+            "num_frames": need_frames,
             "ext": ".mp4",
             "inputs": job_inputs,
         })
@@ -206,7 +227,7 @@ def execute_batch_manifest(work_dir: Path, runner: Callable[[dict[str, Any], Pat
         jid = str(job["job_id"])
         ext = str(job.get("ext", ".mp4"))
         final_p = out / f"{jid}{ext}"
-        rcpt_p = out / f"{jid}.receipt.json"
+        rcpt_p = out / f"{jid}{ext}.receipt.json"
         if final_p.is_file() and rcpt_p.is_file():
             rcpt = json.loads(rcpt_p.read_text(encoding="utf-8"))
             if rcpt.get("sha256") == sha256_file(final_p):
@@ -243,45 +264,88 @@ def execute_batch_manifest(work_dir: Path, runner: Callable[[dict[str, Any], Pat
     }
 
 
+def _read_zip_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int, dest_fd: int | None = None) -> bytes | int:
+    """Stream a ZIP entry enforcing strict decompressed byte caps (blocks Zip Bombs) and rejecting symlinks."""
+    if stat.S_ISLNK(info.external_attr >> 16):
+        raise BackendError(f"refused symlink entry inside zip archive: {info.filename!r}")
+    if info.file_size > max_bytes:
+        raise BackendError(f"zip entry {info.filename!r} exceeds {max_bytes} byte safety cap")
+    total = 0
+    chunks: list[bytes] = []
+    with zf.open(info, "r") as src:
+        while True:
+            buf = src.read(1 << 20)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise BackendError(f"zip entry {info.filename!r} exceeded {max_bytes} byte decompressed limit (zip bomb guard)")
+            if dest_fd is not None:
+                os.write(dest_fd, buf)
+            else:
+                chunks.append(buf)
+    return total if dest_fd is not None else b"".join(chunks)
+
+
 def import_colab_deliverables(zip_path: Path, out_dir: Path, *, verify_media: bool = True) -> dict[str, Any]:
-    """Verify SHA-256 manifest, block Zip Slip traversal, and land verified Colab deliverables into `out_dir/clips/`."""
+    """Verify SHA-256 manifest, block Zip Slip/symlinks/Zip Bombs, and land verified Colab deliverables into `out_dir/clips/`."""
     zp = Path(zip_path)
     if not zp.is_file():
         raise FileNotFoundError(f"missing deliverables archive: {zp.name}")
-    dest_clips = Path(out_dir) / "clips"
+    out_root = Path(out_dir)
+    dest_clips = out_root / "clips"
+    if out_root.is_symlink() or dest_clips.is_symlink():
+        raise BackendError("refusing to import into symlink destination directory")
     dest_clips.mkdir(parents=True, exist_ok=True)
+    dest_resolved = dest_clips.resolve()
     imported: dict[str, str] = {}
+    total_bytes = 0
 
     with zipfile.ZipFile(zp, "r") as zf:
-        names = set(zf.namelist())
-        if "deliverables.sha256.json" not in names:
+        by_name = {info.filename: info for info in zf.infolist()}
+        if "deliverables.sha256.json" not in by_name:
             raise BackendError("deliverables.zip is missing deliverables.sha256.json")
-        manifest = json.loads(zf.read("deliverables.sha256.json").decode("utf-8"))
+        raw_manifest = _read_zip_bounded(zf, by_name["deliverables.sha256.json"], MAX_MANIFEST_BYTES)
+        assert isinstance(raw_manifest, bytes)
+        manifest = json.loads(raw_manifest.decode("utf-8"))
         expected_files = manifest.get("files")
         if not isinstance(expected_files, dict) or not expected_files:
             raise BackendError("deliverables.sha256.json has no files to import")
 
         for fname, expected_sha in expected_files.items():
-            # Strict Zip Slip & filename safety check
-            if "/" in fname or "\\" in fname or ".." in fname or Path(fname).name != fname:
+            if not isinstance(fname, str) or "/" in fname or "\\" in fname or ".." in fname or Path(fname).name != fname:
                 raise BackendError(f"unsafe deliverable filename rejected: {fname!r}")
+            if not isinstance(expected_sha, str) or not _SHA256_RX.fullmatch(expected_sha):
+                raise BackendError(f"invalid sha256 digest for deliverable {fname!r}")
             ext = Path(fname).suffix.lower()
             if ext not in ALLOWED_IMPORT_EXTS:
                 raise BackendError(f"unsupported deliverable extension: {fname!r}")
             arc = f"outputs/{fname}"
-            if arc not in names:
+            if arc not in by_name:
                 raise BackendError(f"deliverables.zip missing declared file {arc}")
-            target = (dest_clips / fname).resolve()
-            if not target.is_relative_to(dest_clips.resolve()):
-                raise BackendError(f"zip path escapes destination: {fname!r}")
-            part = target.with_name(f"{target.name}.part")
+            target = dest_clips / fname
+            if target.is_symlink() or not target.resolve().is_relative_to(dest_resolved):
+                raise BackendError(f"zip path escapes destination or targets symlink: {fname!r}")
+            part = dest_clips / f"{target.stem}.{uuid.uuid4().hex[:8]}.part{ext}"
+            fd = os.open(str(part), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
             try:
-                part.write_bytes(zf.read(arc))
+                try:
+                    n_written = _read_zip_bounded(zf, by_name[arc], min(MAX_SINGLE_FILE_BYTES, MAX_TOTAL_IMPORT_BYTES - total_bytes), dest_fd=fd)
+                    assert isinstance(n_written, int)
+                    total_bytes += n_written
+                finally:
+                    os.close(fd)
                 actual_sha = sha256_file(part)
                 if actual_sha != expected_sha:
                     raise BackendError(f"SHA-256 mismatch on {fname}: expected {expected_sha[:12]}, got {actual_sha[:12]}")
-                if verify_media and ext in (".mp4", ".wav") and not is_media(part):
-                    raise BackendError(f"deliverable {fname} is not a valid media container")
+                if verify_media:
+                    if ext in (".mp4", ".wav") and not is_media(part):
+                        raise BackendError(f"deliverable {fname} is not a valid media container")
+                    if ext in IMAGE_IMPORT_EXTS:
+                        try:
+                            read_image(part)
+                        except (OSError, ValueError) as e:
+                            raise BackendError(f"deliverable {fname} failed image verification: {e}") from e
                 os.replace(part, target)
             finally:
                 part.unlink(missing_ok=True)
